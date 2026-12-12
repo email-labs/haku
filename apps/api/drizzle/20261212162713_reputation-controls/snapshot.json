@@ -1,0 +1,993 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "90e9389b-5291-4cde-b301-68e874796ca1",
+  "prevIds": [
+    "4ab257ac-9280-44ca-bb40-4f26dc7ef07c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "operator_notification_kind"
+      ],
+      "writes": [
+        "s|enum|public.operator_notification_kind",
+        "n|enum|public.operator_notification_kind",
+        "e|enum|public.operator_notification_kind",
+        "n|type|public.operator_notification_kind"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_ip_pool"
+      ],
+      "writes": [
+        "s|enum|public.sending_ip_pool",
+        "n|enum|public.sending_ip_pool",
+        "e|enum|public.sending_ip_pool",
+        "n|type|public.sending_ip_pool"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_reputation_event_kind"
+      ],
+      "writes": [
+        "s|enum|public.sending_reputation_event_kind",
+        "n|enum|public.sending_reputation_event_kind",
+        "e|enum|public.sending_reputation_event_kind",
+        "n|type|public.sending_reputation_event_kind"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_state"
+      ],
+      "writes": [
+        "s|enum|public.sending_state",
+        "n|enum|public.sending_state",
+        "e|enum|public.sending_state",
+        "n|type|public.sending_state"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_suppression_reason"
+      ],
+      "writes": [
+        "s|enum|public.sending_suppression_reason",
+        "n|enum|public.sending_suppression_reason",
+        "e|enum|public.sending_suppression_reason",
+        "n|type|public.sending_suppression_reason"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "instance_sending_controls"
+      ],
+      "writes": [
+        "s|tbl|public.instance_sending_controls",
+        "n|tbl|public.instance_sending_controls",
+        "e|tbl|public.instance_sending_controls",
+        "n|rel|public.instance_sending_controls",
+        "n|type|public.instance_sending_controls",
+        "n|rel|public.instance_sending_controls_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.sending_ip_pool",
+        "n|enum|public.sending_state"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "operator_notifications"
+      ],
+      "writes": [
+        "s|tbl|public.operator_notifications",
+        "n|tbl|public.operator_notifications",
+        "e|tbl|public.operator_notifications",
+        "n|rel|public.operator_notifications",
+        "n|type|public.operator_notifications",
+        "n|rel|public.operator_notifications_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.operator_notification_kind"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_reputation_events"
+      ],
+      "writes": [
+        "s|tbl|public.sending_reputation_events",
+        "n|tbl|public.sending_reputation_events",
+        "e|tbl|public.sending_reputation_events",
+        "n|rel|public.sending_reputation_events",
+        "n|type|public.sending_reputation_events",
+        "n|rel|public.sending_reputation_events_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.sending_reputation_event_kind"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_suppressions"
+      ],
+      "writes": [
+        "s|tbl|public.sending_suppressions",
+        "n|tbl|public.sending_suppressions",
+        "e|tbl|public.sending_suppressions",
+        "n|rel|public.sending_suppressions",
+        "n|type|public.sending_suppressions",
+        "n|rel|public.sending_suppressions_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.sending_suppression_reason"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "operator_notifications",
+        "operator_notifications_instance_created"
+      ],
+      "writes": [
+        "s|idx|public.operator_notifications_instance_created",
+        "n|idx|public.operator_notifications_instance_created",
+        "e|idx|public.operator_notifications_instance_created",
+        "n|rel|public.operator_notifications_instance_created"
+      ],
+      "reads": [
+        "n|tbl|public.operator_notifications",
+        "n|sch|public",
+        "n|col|public.operator_notifications.instance_id",
+        "n|col|public.operator_notifications.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "sending_reputation_events",
+        "sending_reputation_events_instance_occurred"
+      ],
+      "writes": [
+        "s|idx|public.sending_reputation_events_instance_occurred",
+        "n|idx|public.sending_reputation_events_instance_occurred",
+        "e|idx|public.sending_reputation_events_instance_occurred",
+        "n|rel|public.sending_reputation_events_instance_occurred"
+      ],
+      "reads": [
+        "n|tbl|public.sending_reputation_events",
+        "n|sch|public",
+        "n|col|public.sending_reputation_events.instance_id",
+        "n|col|public.sending_reputation_events.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "instance_sending_controls"
+      ],
+      "writes": [
+        "s|fk|public.instance_sending_controls.instance_sending_controls_instance_id_instances_id_fkey",
+        "n|fk|public.instance_sending_controls.instance_sending_controls_instance_id_instances_id_fkey",
+        "e|fk|public.instance_sending_controls.instance_sending_controls_instance_id_instances_id_fkey",
+        "n|con|public.instance_sending_controls.instance_sending_controls_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.instance_sending_controls",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.instance_sending_controls.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "operator_notifications"
+      ],
+      "writes": [
+        "s|fk|public.operator_notifications.operator_notifications_instance_id_instances_id_fkey",
+        "n|fk|public.operator_notifications.operator_notifications_instance_id_instances_id_fkey",
+        "e|fk|public.operator_notifications.operator_notifications_instance_id_instances_id_fkey",
+        "n|con|public.operator_notifications.operator_notifications_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.operator_notifications",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.operator_notifications.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_reputation_events"
+      ],
+      "writes": [
+        "s|fk|public.sending_reputation_events.sending_reputation_events_instance_id_instances_id_fkey",
+        "n|fk|public.sending_reputation_events.sending_reputation_events_instance_id_instances_id_fkey",
+        "e|fk|public.sending_reputation_events.sending_reputation_events_instance_id_instances_id_fkey",
+        "n|con|public.sending_reputation_events.sending_reputation_events_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.sending_reputation_events",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.sending_reputation_events.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_suppressions"
+      ],
+      "writes": [
+        "s|fk|public.sending_suppressions.sending_suppressions_instance_id_instances_id_fkey",
+        "n|fk|public.sending_suppressions.sending_suppressions_instance_id_instances_id_fkey",
+        "e|fk|public.sending_suppressions.sending_suppressions_instance_id_instances_id_fkey",
+        "n|con|public.sending_suppressions.sending_suppressions_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.sending_suppressions",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.sending_suppressions.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "instance_sending_controls",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "operator_notifications",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_reputation_events",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_suppressions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "operator_notification_kind",
+        "values": [
+          "approaching_threshold",
+          "sending_throttled",
+          "sending_paused",
+          "sending_resumed"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_ip_pool",
+        "values": [
+          "probation_stage_1",
+          "probation_stage_2",
+          "standard",
+          "dedicated"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_reputation_event_kind",
+        "values": [
+          "accepted_external",
+          "hard_bounce",
+          "spam_complaint"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_state",
+        "values": [
+          "healthy",
+          "warning",
+          "throttled",
+          "paused"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "sending_suppression_reason",
+        "values": [
+          "hard_bounce",
+          "spam_complaint"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "ip_pool",
+        "type": "sending_ip_pool",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'probation_stage_1'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "sending_state",
+        "type": "sending_state",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'healthy'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "demoted_to_probation",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "pause_triggers",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "probation_started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "auto_pause_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "paused_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "kind",
+        "type": "operator_notification_kind",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "triggers",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "guidance",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "delivered_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "event_kind",
+        "type": "sending_reputation_event_kind",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "occurred_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "recipient_address",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "reason",
+        "type": "sending_suppression_reason",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "operator_notifications_instance_created",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "instance_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "sending_reputation_events_instance_occurred",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "instance_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "instance_sending_controls_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "operator_notifications_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "sending_reputation_events_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "sending_suppressions_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_suppressions",
+        "name": "sending_suppressions_pkey",
+        "columns": [
+          "instance_id",
+          "recipient_address"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instance_sending_controls",
+        "name": "instance_sending_controls_pkey",
+        "columns": [
+          "instance_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "operator_notifications",
+        "name": "operator_notifications_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sending_reputation_events",
+        "name": "sending_reputation_events_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}
