@@ -11,6 +11,7 @@ use haku_delivery::{
 };
 use haku_jobs::{
     activation::{ActivationVerifier, LoadedConnection},
+    reputation::ReputationPolicy,
     retry::RetryPolicy,
     submission::{AttemptOutcome, DeliveryClaim, HandoffRecord},
     test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
@@ -39,7 +40,13 @@ async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let verifier =
             ActivationVerifier::new(registry.clone(), worker, sending.loaded_connections(false));
-        let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+        let delivery = SubmissionDelivery::new(
+            registry.clone(),
+            directory.path().to_owned(),
+            verifier,
+            None,
+            &ReputationPolicy::self_hosted_disabled(),
+        );
         let queue = DeliveryQueue::new(
             &registry,
             worker,
@@ -185,7 +192,13 @@ async fn exercise_handoff_check(registry: PgPool, change: DuringData) -> Result<
     let storage = directory.path().join(instance.to_string());
     std::fs::create_dir(&storage)?;
     std::fs::write(storage.join(OBJECT), MESSAGE)?;
-    let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+    let delivery = SubmissionDelivery::new(
+        registry.clone(),
+        directory.path().to_owned(),
+        verifier,
+        None,
+        &ReputationPolicy::self_hosted_disabled(),
+    );
     assert_eq!(
         delivery
             .batch_connection(&queue, &claim)
@@ -207,7 +220,7 @@ async fn exercise_handoff_check(registry: PgPool, change: DuringData) -> Result<
     let authority = ClaimAuthority::new(Instant::now());
     let (outcome, received) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
-            delivery.exchange(&queue, &claim, &adapter, &authority),
+            delivery.exchange(&queue, &claim, &adapter, None, &authority),
             receive_until_handoff(&registry, listener, tls, change),
         )
     })

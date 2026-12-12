@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use haku_jobs::{
     activation::ActivationVerifier,
+    reputation::ReputationPolicy,
     retry::RetryPolicy,
     test_send::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
 };
@@ -71,7 +72,13 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let verifier =
         ActivationVerifier::new(registry.clone(), worker, sending.loaded_connections(false));
-    let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+    let delivery = SubmissionDelivery::new(
+        registry.clone(),
+        directory.path().to_owned(),
+        verifier,
+        None,
+        &ReputationPolicy::self_hosted_disabled(),
+    );
 
     let mut blocker = registry.begin().await?;
     // Stall the ownership check and every renewal, as if their replies were delayed.
@@ -242,5 +249,143 @@ fn grouped_attempt_and_deferral_logs_are_correlated_and_redacted() -> Result<()>
     ] {
         assert!(!events[1][field].is_null(), "missing {field}");
     }
+    Ok(())
+}
+
+#[test]
+fn suppressed_outcomes_merge_in_original_recipient_order() {
+    use std::collections::HashSet;
+
+    use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
+    use haku_telemetry::redact::ReplyStage;
+
+    use super::{merge_suppressed_outcomes, suppressed_outcome};
+
+    let all = vec![
+        "first@example.net".to_owned(),
+        "Blocked@Example.Net".to_owned(),
+        "third@example.net".to_owned(),
+    ];
+    let suppressed = HashSet::from(["blocked@example.net".to_owned()]);
+    let temp_failure = RecipientOutcome::Temporary(DeliveryFailure {
+        stage: ReplyStage::Rcpt,
+        reason: DeliveryReason::Rejected,
+        smtp_code: Some(450),
+        enhanced_status: None,
+        smtp_reply_summary: None,
+    });
+    let merged = merge_suppressed_outcomes(
+        &all,
+        &suppressed,
+        vec![RecipientOutcome::Accepted, temp_failure.clone()],
+    );
+    assert_eq!(
+        merged,
+        vec![
+            RecipientOutcome::Accepted,
+            suppressed_outcome(),
+            temp_failure,
+        ]
+    );
+}
+
+#[test]
+fn reputation_events_classify_only_accepted_and_permanent_5xx_hard_bounces() {
+    use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
+    use haku_jobs::reputation::ReputationEventKind;
+    use haku_telemetry::redact::ReplyStage;
+
+    use super::reputation_event_for_outcome;
+
+    let failure = |smtp_code| DeliveryFailure {
+        stage: ReplyStage::Rcpt,
+        reason: DeliveryReason::Rejected,
+        smtp_code,
+        enhanced_status: None,
+        smtp_reply_summary: None,
+    };
+
+    assert_eq!(
+        reputation_event_for_outcome("ok@example.net", &RecipientOutcome::Accepted),
+        Some((ReputationEventKind::AcceptedExternal, None))
+    );
+    assert_eq!(
+        reputation_event_for_outcome(
+            "bounce@example.net",
+            &RecipientOutcome::Permanent(failure(Some(550)))
+        ),
+        Some((ReputationEventKind::HardBounce, Some("bounce@example.net")))
+    );
+    assert_eq!(
+        reputation_event_for_outcome(
+            "no-code@example.net",
+            &RecipientOutcome::Permanent(failure(None))
+        ),
+        None
+    );
+    assert_eq!(
+        reputation_event_for_outcome(
+            "soft@example.net",
+            &RecipientOutcome::Temporary(failure(Some(451)))
+        ),
+        None
+    );
+    assert_eq!(
+        reputation_event_for_outcome(
+            "lost@example.net",
+            &RecipientOutcome::Unconfirmed(failure(None))
+        ),
+        None
+    );
+}
+
+#[tokio::test]
+async fn relay_message_stream_prepends_feedback_id_only_when_reputation_policy_enabled()
+-> Result<()> {
+    use haku_jobs::reputation::{IpPool, ProbationStage};
+    use tokio::io::AsyncReadExt as _;
+
+    use super::{open_message_stream, relay_feedback_id};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("prepared.eml");
+    let raw = b"DKIM-Signature: v=1; a=rsa-sha256\r\nFrom: sender@example.test\r\nTo: rcpt@example.net\r\nSubject: Hello\r\n\r\nBody text.\r\n";
+    tokio::fs::write(&path, raw).await?;
+    let raw_len = u64::try_from(raw.len())?;
+
+    let instance_id = Uuid::new_v4();
+    let pool = IpPool::Probation(ProbationStage::Stage1);
+
+    // Self-hosted default (enabled == false): message bytes and length are unchanged.
+    let disabled_id =
+        relay_feedback_id(&ReputationPolicy::self_hosted_disabled(), instance_id, pool);
+    assert_eq!(disabled_id, None);
+    let (mut stream, len) = open_message_stream(&path, raw_len, disabled_id.as_ref()).await?;
+    let mut delivered = Vec::new();
+    stream.read_to_end(&mut delivered).await?;
+    assert_eq!(len, raw_len);
+    assert_eq!(delivered, raw);
+
+    // Haku Cloud (enabled == true): Feedback-ID is prepended and length increases by header size.
+    let enabled_id = relay_feedback_id(&ReputationPolicy::haku_cloud(), instance_id, pool);
+    let expected_header = format!("Feedback-ID: {instance_id}:probation_stage_1:mail:haku\r\n");
+    let (mut stream, len) = open_message_stream(&path, raw_len, enabled_id.as_ref()).await?;
+    let mut delivered = Vec::new();
+    stream.read_to_end(&mut delivered).await?;
+    assert_eq!(len, u64::try_from(delivered.len())?);
+    assert!(delivered.starts_with(expected_header.as_bytes()));
+    assert_eq!(&delivered[expected_header.len()..], raw);
+
+    // Idempotent when a Feedback-ID header is already present on disk.
+    let existing_path = dir.path().join("already_tagged.eml");
+    tokio::fs::write(&existing_path, &delivered).await?;
+    let tagged_len = u64::try_from(delivered.len())?;
+    let (mut stream, len) =
+        open_message_stream(&existing_path, tagged_len, enabled_id.as_ref()).await?;
+    let mut redelivered = Vec::new();
+    stream.read_to_end(&mut redelivered).await?;
+    assert_eq!(len, tagged_len);
+    assert_eq!(redelivered, delivered);
+
     Ok(())
 }

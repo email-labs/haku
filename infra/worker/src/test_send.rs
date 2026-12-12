@@ -70,9 +70,11 @@ impl Worker {
         let release_url = config.compute_url.join(RELEASE_TEST_SEND_PATH)?;
         let storage = MessageStorage::new(config.message_directory.join(TEST_SEND_DIRECTORY));
         let submissions = SubmissionDelivery::new(
+            registry.clone(),
             config.message_directory.clone(),
             verifier,
             config.relay.clone(),
+            &config.reputation_policy,
         );
         let updates = ComputeUpdates::new(&config.compute_url, config.compute_secret.clone())?;
         Ok(Arc::new(Self {

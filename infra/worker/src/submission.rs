@@ -1,16 +1,28 @@
 //! Streams prepared Submissions through the active Sending Connection.
 
-use std::{borrow::Cow, collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+    io::{Cursor, SeekFrom},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use haku_core::{delivery::TerminalReason, email_address::EmailAddress};
 use haku_delivery::{
-    BatchOutcome, DeliveryAdapter, DeliveryBatch,
+    BatchOutcome, DeliveryAdapter, DeliveryBatch, DeliveryFailure, DeliveryReason,
+    RecipientOutcome,
     relay::{Correlation, RelayClient},
 };
 use haku_jobs::{
     activation::{ActivationRegistryError, ActivationVerifier, BatchActivation},
     authority::ClaimAuthority,
     progress::RecipientProgress,
+    reputation::{
+        FeedbackId, InstanceSendingControl, IpPool, ReputationEventKind, ReputationPolicy,
+        ReputationTransition, SendingState, filter_suppressed_recipients, has_feedback_id_header,
+        load_sending_state, record_delivery_event_and_evaluate,
+    },
     submission::{
         AttemptOutcome, Checkpointed, Completion, DeliveryClaim, DeliveryQueue, DomainCheckFailure,
         HandoffRecord, QUEUE_CHANNEL, RecoveredJob, Retry,
@@ -21,6 +33,7 @@ use haku_storage::MessageStorage;
 use haku_telemetry::redact::ReplyStage;
 use sqlx::{PgPool, postgres::PgListener};
 use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _},
     sync::{Mutex, Notify},
     time::Instant,
 };
@@ -35,6 +48,10 @@ use crate::{
 
 /// Pause before reconnecting after the queue listener's connection fails.
 const LISTENER_RETRY: Duration = Duration::from_secs(2);
+
+/// Maximum bytes scanned from the start of a prepared Message when checking whether a
+/// `Feedback-ID` header is already present before Relay handoff.
+const MAX_FEEDBACK_ID_HEADER_SCAN_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn listen(registry: &PgPool, wake: &Notify) {
     loop {
@@ -58,21 +75,27 @@ async fn forward_notifications(registry: &PgPool, wake: &Notify) -> Result<(), s
 }
 
 pub(crate) struct SubmissionDelivery {
+    registry: PgPool,
     storage: MessageStorage,
     verifier: Mutex<ActivationVerifier>,
     relay: Option<RelayClient>,
+    reputation_policy: ReputationPolicy,
 }
 
 impl SubmissionDelivery {
     pub(crate) fn new(
+        registry: PgPool,
         directory: PathBuf,
         verifier: ActivationVerifier,
         relay: Option<RelayClient>,
+        reputation_policy: &ReputationPolicy,
     ) -> Self {
         Self {
+            registry,
             storage: MessageStorage::new(directory),
             verifier: Mutex::new(verifier),
             relay,
+            reputation_policy: *reputation_policy,
         }
     }
 
@@ -167,33 +190,227 @@ impl SubmissionDelivery {
                         Err(SmtpSetupError(stage, reason)) => return whole_claim(failed(stage, reason)),
                     },
                 };
-                whole_claim(self.exchange(queue, claim, &adapter, authority).await)
+                whole_claim(self.exchange(queue, claim, &adapter, None, authority).await)
             }
-            ConnectionSettings::HakuRelay => {
-                if !claim.haku_dkim_signed {
-                    return whole_claim(AttemptOutcome::DeferredNotReady {
-                        reason: "dkim_required_for_relay",
-                    });
-                }
-                let Some(relay) = &self.relay else {
-                    return whole_claim(AttemptOutcome::DeferredNotReady {
-                        reason: "relay_unconfigured",
-                    });
-                };
-                let Some((batch, destination)) = claim.relay_batch() else {
-                    return whole_claim(failed(ReplyStage::Rcpt, "invalid_envelope_recipient"));
-                };
-                let adapter = relay.attempt(
+            ConnectionSettings::HakuRelay => self.deliver_via_relay(queue, claim, authority).await,
+        }
+    }
+
+    async fn deliver_via_relay<'a>(
+        &self,
+        queue: &DeliveryQueue<'_>,
+        claim: &'a DeliveryClaim,
+        authority: &ClaimAuthority,
+    ) -> (Cow<'a, DeliveryClaim>, AttemptOutcome) {
+        let whole_claim = |outcome| (Cow::Borrowed(claim), outcome);
+        if !claim.haku_dkim_signed {
+            return whole_claim(AttemptOutcome::DeferredNotReady {
+                reason: "dkim_required_for_relay",
+            });
+        }
+        let Some(relay) = &self.relay else {
+            return whole_claim(AttemptOutcome::DeferredNotReady {
+                reason: "relay_unconfigured",
+            });
+        };
+        let Some((batch, destination)) = claim.relay_batch() else {
+            return whole_claim(failed(ReplyStage::Rcpt, "invalid_envelope_recipient"));
+        };
+        tracing::Span::current().record("destination_domain", destination.as_str());
+        if !self.reputation_policy.enabled {
+            let outcome = self
+                .run_relay_exchange(queue, relay, &destination, &batch, None, authority)
+                .await;
+            return (Cow::Owned(batch), outcome);
+        }
+        let control = match self.check_reputation_gate(claim.instance_id).await {
+            Ok(control) => control,
+            Err(outcome) => return whole_claim(outcome),
+        };
+        let feedback_id =
+            relay_feedback_id(&self.reputation_policy, claim.instance_id, control.pool);
+        let suppressed = match self
+            .load_suppressed(claim.instance_id, &batch.recipients)
+            .await
+        {
+            Ok(suppressed) => suppressed,
+            Err(outcome) => return whole_claim(outcome),
+        };
+        if suppressed.is_empty() {
+            let outcome = self
+                .run_relay_exchange(
+                    queue,
+                    relay,
                     &destination,
-                    Correlation {
-                        submission_id: claim.job_id.to_string(),
-                        job_id: claim.job_id.to_string(),
-                        attempt_id: claim.attempt_id().to_string(),
-                    },
+                    &batch,
+                    feedback_id.as_ref(),
+                    authority,
+                )
+                .await;
+            self.record_relay_outcomes(&batch, &outcome).await;
+            return (Cow::Owned(batch), outcome);
+        }
+        self.deliver_filtered_relay_batch(
+            queue,
+            relay,
+            &destination,
+            batch,
+            &suppressed,
+            feedback_id.as_ref(),
+            authority,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal relay handoff helper carries queue, client, destination, batch, suppression set, optional Feedback-ID and claim authority"
+    )]
+    async fn deliver_filtered_relay_batch<'a>(
+        &self,
+        queue: &DeliveryQueue<'_>,
+        relay: &RelayClient,
+        destination: &str,
+        batch: DeliveryClaim,
+        suppressed: &HashSet<String>,
+        feedback_id: Option<&FeedbackId>,
+        authority: &ClaimAuthority,
+    ) -> (Cow<'a, DeliveryClaim>, AttemptOutcome) {
+        let active_batch = batch.filter_recipients(|address| {
+            !suppressed.contains(&address.trim().to_ascii_lowercase())
+        });
+        let suppressed_count = batch
+            .recipients
+            .len()
+            .saturating_sub(active_batch.recipients.len());
+        tracing::info!(
+            event = "reputation.recipients_suppressed",
+            suppressed_count,
+            "filtered suppressed recipients before Relay handoff"
+        );
+        if active_batch.recipients.is_empty() {
+            let outcomes = vec![suppressed_outcome(); batch.recipients.len()];
+            return (Cow::Owned(batch), AttemptOutcome::Recipients(outcomes));
+        }
+        let outcome = self
+            .run_relay_exchange(
+                queue,
+                relay,
+                destination,
+                &active_batch,
+                feedback_id,
+                authority,
+            )
+            .await;
+        self.record_relay_outcomes(&active_batch, &outcome).await;
+        match outcome {
+            AttemptOutcome::Recipients(active_outcomes)
+                if active_outcomes.len() == active_batch.recipients.len() =>
+            {
+                let merged =
+                    merge_suppressed_outcomes(&batch.recipients, suppressed, active_outcomes);
+                (Cow::Owned(batch), AttemptOutcome::Recipients(merged))
+            }
+            outcome @ (AttemptOutcome::Recipients(_)
+            | AttemptOutcome::Failed { .. }
+            | AttemptOutcome::DeferredNotReady { .. }
+            | AttemptOutcome::DomainCheckFailed { .. }
+            | AttemptOutcome::RelaySaturated) => (Cow::Owned(active_batch), outcome),
+        }
+    }
+
+    async fn run_relay_exchange(
+        &self,
+        queue: &DeliveryQueue<'_>,
+        relay: &RelayClient,
+        destination: &str,
+        batch: &DeliveryClaim,
+        feedback_id: Option<&FeedbackId>,
+        authority: &ClaimAuthority,
+    ) -> AttemptOutcome {
+        let adapter = relay.attempt(
+            destination,
+            Correlation {
+                submission_id: batch.job_id.to_string(),
+                job_id: batch.job_id.to_string(),
+                attempt_id: batch.attempt_id().to_string(),
+            },
+        );
+        self.exchange(queue, batch, &adapter, feedback_id, authority)
+            .await
+    }
+
+    async fn check_reputation_gate(
+        &self,
+        instance_id: uuid::Uuid,
+    ) -> Result<InstanceSendingControl, AttemptOutcome> {
+        let control = load_sending_state(&self.registry, instance_id)
+            .await
+            .map_err(|error| {
+                log_reputation_state_load_error(&error);
+                AttemptOutcome::DeferredNotReady {
+                    reason: "registry_unavailable",
+                }
+            })?;
+        if control.state == SendingState::Paused {
+            log_sending_paused(control.pool.as_str());
+            return Err(AttemptOutcome::DeferredNotReady {
+                reason: "sending_paused",
+            });
+        }
+        Ok(control)
+    }
+
+    async fn load_suppressed(
+        &self,
+        instance_id: uuid::Uuid,
+        recipients: &[String],
+    ) -> Result<HashSet<String>, AttemptOutcome> {
+        filter_suppressed_recipients(&self.registry, instance_id, recipients)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    event = "reputation.suppression_check_failed",
+                    sqlstate = error.sqlstate().as_deref(),
+                    "could not check suppressed recipients"
                 );
-                tracing::Span::current().record("destination_domain", destination.as_str());
-                let outcome = self.exchange(queue, &batch, &adapter, authority).await;
-                (Cow::Owned(batch), outcome)
+                AttemptOutcome::DeferredNotReady {
+                    reason: "registry_unavailable",
+                }
+            })
+    }
+
+    async fn record_relay_outcomes(&self, batch: &DeliveryClaim, outcome: &AttemptOutcome) {
+        let outcomes = match outcome {
+            AttemptOutcome::Recipients(outcomes)
+            | AttemptOutcome::DomainCheckFailed { outcomes, .. } => outcomes.as_slice(),
+            AttemptOutcome::Failed { .. }
+            | AttemptOutcome::DeferredNotReady { .. }
+            | AttemptOutcome::RelaySaturated => return,
+        };
+        for (recipient, recipient_outcome) in batch.recipients.iter().zip(outcomes) {
+            let Some((kind, suppressed_recipient)) =
+                reputation_event_for_outcome(recipient, recipient_outcome)
+            else {
+                continue;
+            };
+            match record_delivery_event_and_evaluate(
+                &self.registry,
+                &self.reputation_policy,
+                batch.instance_id,
+                kind,
+                suppressed_recipient,
+            )
+            .await
+            {
+                Ok(transition) => log_reputation_transition(&transition),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "reputation.record_failed",
+                        sqlstate = error.sqlstate().as_deref(),
+                        "could not record reputation event"
+                    );
+                }
             }
         }
     }
@@ -240,6 +457,7 @@ impl SubmissionDelivery {
         queue: &DeliveryQueue<'_>,
         claim: &DeliveryClaim,
         adapter: &dyn DeliveryAdapter,
+        feedback_id: Option<&FeedbackId>,
         authority: &ClaimAuthority,
     ) -> AttemptOutcome {
         let Ok(sender) = claim.envelope_sender.parse() else {
@@ -260,7 +478,9 @@ impl SubmissionDelivery {
             return failed(ReplyStage::Data, "invalid_message_object_reference");
         };
         let path = self.storage.object_path(claim.instance_id.into(), &key);
-        let Ok(mut message) = tokio::fs::File::open(path).await else {
+        let Ok((mut message, message_length)) =
+            open_message_stream(&path, message_length, feedback_id).await
+        else {
             return failed(ReplyStage::Data, "message_object_unavailable");
         };
         let mut domain_check_failure = None;
@@ -268,7 +488,7 @@ impl SubmissionDelivery {
         let batch = DeliveryBatch {
             envelope_sender: Some(&sender),
             recipients: &recipients,
-            message: &mut message,
+            message: &mut *message,
             message_length,
             has_8bit_body: claim.requires_8bit_mime,
             handoff_permission: Box::new(|indices| {
@@ -362,8 +582,145 @@ async fn record_handoff(
     }
 }
 
+fn relay_feedback_id(
+    policy: &ReputationPolicy,
+    instance_id: uuid::Uuid,
+    pool: IpPool,
+) -> Option<FeedbackId> {
+    policy
+        .enabled
+        .then(|| FeedbackId::for_relay(instance_id, pool))
+}
+
+async fn open_message_stream(
+    path: &Path,
+    message_length: u64,
+    feedback_id: Option<&FeedbackId>,
+) -> std::io::Result<(Box<dyn AsyncRead + Unpin + Send>, u64)> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let Some(feedback_id) = feedback_id else {
+        return Ok((Box::new(file), message_length));
+    };
+    let header_bytes = read_header_prefix(&mut file).await?;
+    file.seek(SeekFrom::Start(0)).await?;
+    if has_feedback_id_header(&header_bytes) {
+        return Ok((Box::new(file), message_length));
+    }
+    let prefix = format!("{}\r\n", feedback_id.format_header()).into_bytes();
+    let prefix_len = u64::try_from(prefix.len()).map_err(|_overflow| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Feedback-ID header length overflow",
+        )
+    })?;
+    let total_length = message_length.checked_add(prefix_len).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "message length overflow")
+    })?;
+    Ok((Box::new(Cursor::new(prefix).chain(file)), total_length))
+}
+
+async fn read_header_prefix(file: &mut tokio::fs::File) -> std::io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = vec![0u8; 4096];
+    while buffer.len() < MAX_FEEDBACK_ID_HEADER_SCAN_BYTES {
+        let remaining = MAX_FEEDBACK_ID_HEADER_SCAN_BYTES - buffer.len();
+        let to_read = remaining.min(chunk.len());
+        let read = file.read(&mut chunk[..to_read]).await?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.windows(4).any(|window| window == b"\r\n\r\n")
+            || buffer.windows(2).any(|window| window == b"\n\n")
+        {
+            break;
+        }
+    }
+    Ok(buffer)
+}
+
 fn failed(stage: ReplyStage, reason: &'static str) -> AttemptOutcome {
     AttemptOutcome::Failed { stage, reason }
+}
+
+fn suppressed_outcome() -> RecipientOutcome {
+    RecipientOutcome::Permanent(DeliveryFailure {
+        stage: ReplyStage::Rcpt,
+        reason: DeliveryReason::Rejected,
+        smtp_code: None,
+        enhanced_status: None,
+        smtp_reply_summary: None,
+    })
+}
+
+fn merge_suppressed_outcomes(
+    all_recipients: &[String],
+    suppressed: &HashSet<String>,
+    active_outcomes: Vec<RecipientOutcome>,
+) -> Vec<RecipientOutcome> {
+    let mut active = active_outcomes.into_iter();
+    all_recipients
+        .iter()
+        .map(|address| {
+            if suppressed.contains(&address.trim().to_ascii_lowercase()) {
+                suppressed_outcome()
+            } else {
+                active.next().unwrap_or_else(suppressed_outcome)
+            }
+        })
+        .collect()
+}
+
+fn reputation_event_for_outcome<'a>(
+    recipient: &'a str,
+    outcome: &RecipientOutcome,
+) -> Option<(ReputationEventKind, Option<&'a str>)> {
+    match outcome {
+        RecipientOutcome::Accepted => Some((ReputationEventKind::AcceptedExternal, None)),
+        RecipientOutcome::Permanent(failure) if is_hard_bounce(failure) => {
+            Some((ReputationEventKind::HardBounce, Some(recipient)))
+        }
+        RecipientOutcome::Permanent(_)
+        | RecipientOutcome::Temporary(_)
+        | RecipientOutcome::Unconfirmed(_) => None,
+    }
+}
+
+fn is_hard_bounce(failure: &DeliveryFailure) -> bool {
+    failure
+        .smtp_code
+        .is_some_and(|code| (500..600).contains(&code))
+}
+
+fn log_reputation_state_load_error(error: &haku_jobs::reputation::ReputationRegistryError) {
+    tracing::warn!(
+        event = "reputation.state_load_failed",
+        sqlstate = error.sqlstate().as_deref(),
+        "could not load Instance sending state"
+    );
+}
+
+fn log_sending_paused(ip_pool: &'static str) {
+    tracing::info!(
+        event = "reputation.sending_paused",
+        ip_pool,
+        "deferred outbound Relay attempt while Instance sending is paused"
+    );
+}
+
+fn log_reputation_transition(transition: &ReputationTransition) {
+    if transition.outcome.state == transition.previous_state && transition.notification.is_none() {
+        return;
+    }
+    tracing::info!(
+        event = "reputation.state_changed",
+        previous_state = transition.previous_state.as_str(),
+        sending_state = transition.outcome.state.as_str(),
+        ip_pool = transition.pool.as_str(),
+        notification_kind = transition.notification.as_ref().map(|n| n.kind.as_str()),
+        trigger_count = transition.outcome.triggers.len(),
+        "Instance sending reputation state changed"
+    );
 }
 
 /// Takes back the Jobs whose claim expired, from this Worker or another.

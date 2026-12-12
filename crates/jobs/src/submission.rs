@@ -115,6 +115,22 @@ impl DeliveryClaim {
         Some((batch, domain.to_owned()))
     }
 
+    /// Returns a subset of this claim keeping only recipients for which `keep` returns true,
+    /// preserving original envelope positions for handoff and checkpointing.
+    #[must_use]
+    pub fn filter_recipients(&self, mut keep: impl FnMut(&str) -> bool) -> Self {
+        let mut filtered = self.clone();
+        (filtered.positions, filtered.recipients) = self
+            .positions
+            .iter()
+            .copied()
+            .zip(&self.recipients)
+            .filter(|(_, address)| keep(address))
+            .map(|(position, address)| (position, address.clone()))
+            .unzip();
+        filtered
+    }
+
     /// Where an outcome leaves each claimed recipient, in the order of `recipients`.
     #[must_use]
     pub fn assess(&self, outcome: &AttemptOutcome) -> Vec<RecipientProgress> {

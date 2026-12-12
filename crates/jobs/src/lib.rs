@@ -5,6 +5,7 @@ pub mod authority;
 mod claims;
 
 pub mod progress;
+pub mod reputation;
 pub mod retry;
 pub mod submission;
 pub mod test_send;
