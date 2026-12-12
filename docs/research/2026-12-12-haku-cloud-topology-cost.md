@@ -26,6 +26,7 @@ Research date: 2026-12-12. Scope: **#106 — Haku Cloud deployment topology and 
    - **Operational constraint:** A single Cloudflare Worker script is capped at **~5,000 static D1 bindings**, and D1's HTTP REST API is subject to Cloudflare's global **1,200 requests / 5 minutes** rate limit. Running 10,000 D1 databases therefore requires sharded Pool Workers or Dynamic Worker Loaders—and **D1 cannot practically serve a native Rust Compute fallback**. Turso connects over HTTP/Hrana by per-Instance URL with no binding cap and works identically from both Workers and native Compute.
 3. **Avoid AWS EC2 for persistent Edge at scale:** AWS's $0.09/GB internet egress turns Edge's passthrough traffic (SMTP ingest → Compute, Compute/R2 → IMAP/JMAP clients) into **~$450/mo of egress fees** at 10,000 Instances—more than the entire Compute, R2, and Edge VPS bill combined. Hetzner Cloud includes **20 TB/server/month** (EU) for $0.
 4. **PostgreSQL cannot scale to zero in production:** Haku's Edge routing long-poll, `LISTEN`/`NOTIFY` hints (IMAP IDLE / JMAP EventSource), and Worker's 30-second `sending_catalog` heartbeat keep the Platform Registry awake continuously. Size and price PostgreSQL as an always-on Multi-AZ service from 100+ Instances onward.
+5. **Launch profile (0–100 Instances) costs ~$26–28/month** with Turso Free, PlanetScale Postgres `PS-5` HA and two OVHcloud Edge + Relay nodes. Neon Free and Aiven Free cannot carry the always-on Platform Registry. See [§5](#5-launch-profile-0100-instances).
 
 ---
 
@@ -231,3 +232,56 @@ If [`#105`](https://github.com/hotkeyemail/haku/issues/105) (Workers execution t
 3. Keep **Turso** via HTTP/Hrana (no static binding cap, identical schema/adapter)—note that **D1 is not viable under native Compute** due to the 1,200 req/5-min REST API cap.
 4. Connect directly to **PostgreSQL** over private/TLS pooling (eliminating Hyperdrive and enabling native `LISTEN`/`NOTIFY` for zero-poll IMAP IDLE and JMAP EventSource).
 5. Point Compute directly at the local **Unbound** resolver on the VPC, removing third-party DoH from the inbound mail auth path immediately.
+
+---
+
+## 5. Launch Profile (0–100 Instances)
+
+The scale-tier model above prices a production-shaped topology from day one. For launch, Haku Cloud trades some headroom for a lower floor while keeping every stateful service managed. Free-tier and entry-plan limits below were checked against the vendors' pricing pages on 2026-12-12.
+
+### 5.1 Profile
+
+| Component | Launch choice | Monthly |
+| --- | --- | ---: |
+| **Compute & Worker** | Cloudflare Workers Paid + Hyperdrive (Free's 10 ms CPU is unviable) | $5.00 |
+| **Message Objects** | Cloudflare R2 (≈25 GB at 100 Instances, net of free tier) | ~$0.28 |
+| **Instance metadata** | Turso Free | $0.00 |
+| **Platform Registry & Job Queue** | PlanetScale Postgres `PS-5` HA (1 primary + 2 replicas), storage and egress billed separately | $15.00 + storage |
+| **Edge + Relay** | 2× OVHcloud instances under Dokploy, both running Edge and Relay (one exists already) | ~€5–7 for the second |
+| **Total** | | **~$26–28 + Postgres storage** |
+
+That is roughly a third of the $84.60 the production-shaped model gives at 100 Instances.
+
+### 5.2 Instance metadata: Turso Free
+
+| Limit | Turso Free | Model at 100 Instances |
+| --- | --- | --- |
+| Databases | 100 | 100 (plus any staging or test databases) |
+| Storage | 5 GB | ≈5 GB (50 MB/Instance) |
+| Rows read / month | 500M | ≈60M |
+| Rows written / month | 10M | ≈1M |
+| Point-in-time restore | 1 day | — |
+
+Source: [Turso Pricing](https://turso.tech/pricing). Turso's [usage and billing docs](https://docs.turso.tech/help/usage-and-billing) say a query over a plan quota fails with `BLOCKED`. Under [ADR 0007](../adr/0007-accept-mail-only-after-durable-storage.md) that rejects new mail with temporary errors rather than losing it, but it is still an outage. Database count and storage both reach their limit at 100 Instances, so move to **Developer ($4.99/mo: unlimited databases, 9 GB, 10-day PITR)** at roughly 70–80 Instances.
+
+### 5.3 Platform Registry: why not a free tier
+
+PostgreSQL holds no mail content, but it holds routing, the job queue, Outbox flags and Sending Activations, so mail stops when it does ([architecture](../architecture.md#background-work)). It is never idle: Worker refreshes `sending_catalog` and each activation every 30 seconds, Edge long-polls for routing revisions, and IMAP IDLE and JMAP EventSource wait on `LISTEN`/`NOTIFY`.
+
+| Option | Price | Fit |
+| --- | ---: | --- |
+| **Neon Free** | $0 | **Not viable.** 100 CU-hours/project/month covers a 0.25 CU compute for 400 of 730 hours, and scale-to-zero (5 min) cannot fire under constant traffic. The allowance runs out around day 17, and the project is suspended until the next period. [Neon Plans](https://neon.com/docs/introduction/plans) |
+| **Aiven Free** | $0 | **Not for production.** 1 CPU, 1 GB RAM, 1 GB storage, `max_connections` 20, a single disaster-recovery backup, no SLA, and Aiven may change the cloud or region at any time. Developer ($5) and Hobbyist ($12) are single-node with a single backup; the first plan with a standby node is Business ($180). [Aiven Pricing](https://aiven.io/pricing?product=pg), [Aiven free tier](https://aiven.io/docs/products/postgresql/concepts/pg-free-tier) |
+| **PlanetScale Postgres `PS-5`** | $5 single node / **$15 HA** | **Recommended.** No free tier. `PS-5` is 1/16 vCPU and 512 MiB RAM; HA is 1 primary + 2 replicas. Backups run every 12 hours with 2-day retention and PITR in that window at no extra charge. `PS-10` HA (1/8 vCPU, 1 GiB) is $30 on arm64 when 512 MiB gets tight. Prices are for AWS `us-east-1`. [PlanetScale Pricing](https://planetscale.com/pricing), [Backups](https://planetscale.com/docs/postgres/backups) |
+
+PlanetScale's managed PgBouncer runs only in transaction pooling mode, which does not support `LISTEN`/`NOTIFY` or session-level advisory locks. Edge, Worker and any native Compute must connect directly to the primary on port 5432 for notifications; pooled traffic can use port 6432 or Hyperdrive ([PlanetScale connecting](https://planetscale.com/docs/postgres/connecting)). Whether `LISTEN` works over Hyperdrive was not verified.
+
+### 5.4 Edge and Relay on OVHcloud with Dokploy
+
+- **Port 25:** OVHcloud blocks outbound port 25 by default on Public Cloud and some VPS ranges, and blocks it automatically on abuse ([relay study](2026-12-12-haku-cloud-relay-reputation.md)). Confirm the product type and have the block lifted before the Relay sends.
+- **PTR:** self-serve for IPv4 and IPv6. Set it on both IPs and check each against Spamhaus ZEN and Microsoft SNDS before admitting it to a pool.
+- **Ports:** Edge needs raw TCP on 25, 465, 587, 143 and 993 and the client's address. Dokploy's Traefik holds 80 and 443, so route JMAP through Traefik or run Edge with host networking.
+- **Redundancy:**
+  - Inbound SMTP fails over through two MX records of equal priority.
+  - IMAP, JMAP and Submission have no load balancer. With DNS round-robin, a client that resolves to a failed node fails until DNS changes.
+- **IP warm-up:** each Relay IP builds its own reputation, so ramp both from low volume.

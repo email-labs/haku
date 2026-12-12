@@ -376,7 +376,7 @@ A deployment across several hosts uses a remote database backend or explicit sto
 
 ### Haku Cloud
 
-The same services and mail engine, with provider-backed storage and on-demand execution. Cloudflare is the execution provider for Haku Cloud and never a requirement for self-hosting, and the instance databases stay provider-agnostic. A native Compute or Worker deployment remains a fallback. How Compute and Worker run on Workers is still open ([#105](https://github.com/hotkeyemail/haku/issues/105)).
+The same services and mail engine, with provider-backed storage and on-demand execution. Cloudflare is the execution provider for Haku Cloud and never a requirement for self-hosting, and the instance databases stay provider-agnostic. A native Compute or Worker deployment remains a fallback. How Compute and Worker run on Workers is still open ([#105](https://github.com/hotkeyemail/haku/issues/105)). For its first 100 Instances, Haku Cloud runs the Platform Registry on PlanetScale Postgres, Instance Databases on Turso, and Edge and Relay on two OVHcloud instances ([ADR 0014](adr/0014-haku-cloud-launch-hosting.md)). Edge, Worker and native Compute reach PostgreSQL directly rather than through a transaction pooler, because `LISTEN`/`NOTIFY` needs a session.
 
 ```text
 Mail clients → Persistent Edge → Compute (Workers) → D1 or Turso + R2

@@ -24,6 +24,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Console | React, TanStack Start | Candidate |
 | Platform authentication | Better Auth | Direction |
 | Platform registry and job queue | PostgreSQL | Decided ([ADR 0009](adr/0009-postgresql-job-queue-with-instance-outbox.md)) |
+| Haku Cloud launch hosting | PlanetScale Postgres (`PS-5` with high availability), Turso, two OVHcloud Edge and Relay instances | Decided for launch ([ADR 0014](adr/0014-haku-cloud-launch-hosting.md)) |
 | Instance databases | SQLite; Cloudflare D1 and Turso as equal managed backends | Decided ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)), managed backends not yet validated |
 | Message storage | Filesystem or S3-compatible storage | Direction |
 | Managed message storage | Cloudflare R2 | Decided (Workers binding and S3-compatible API, zero egress) |
