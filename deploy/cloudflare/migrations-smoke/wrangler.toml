@@ -1,0 +1,14 @@
+name = "haku-migrations-smoke"
+main = "worker.mjs"
+compatibility_date = "2026-07-14"
+workers_dev = false
+
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "haku-migrations-smoke"
+database_id = "00000000-0000-4000-8000-000000000003"

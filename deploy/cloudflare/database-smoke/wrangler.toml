@@ -1,0 +1,14 @@
+name = "haku-database-smoke"
+main = "worker.mjs"
+compatibility_date = "2026-07-14"
+workers_dev = false
+
+[[d1_databases]]
+binding = "FIRST"
+database_name = "haku-smoke-first"
+database_id = "00000000-0000-4000-8000-000000000001"
+
+[[d1_databases]]
+binding = "SECOND"
+database_name = "haku-smoke-second"
+database_id = "00000000-0000-4000-8000-000000000002"
