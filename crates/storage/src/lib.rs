@@ -281,18 +281,32 @@ impl InstanceDatabases {
             .create_if_missing(create_if_missing)
             .busy_timeout(SQLITE_BUSY_TIMEOUT);
         let mut connection = SqliteConnection::connect_with(&options).await?;
-        let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
-            .fetch_one(&mut connection)
-            .await?;
-        if usize::try_from(version).is_ok_and(|version| version == MIGRATIONS.len()) {
+        if read_recorded_schema_version(&mut connection)
+            .await?
+            .and_then(|version| usize::try_from(version).ok())
+            .is_some_and(|version| version == MIGRATIONS.len())
+        {
             return Ok(connection);
         }
         // Reserve the write lock before reading the version again so two
         // Compute processes cannot both apply the same migration.
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
-            .fetch_one(&mut *transaction)
-            .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _haku_schema_version (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 version INTEGER NOT NULL
+             )",
+        )
+        .execute(&mut *transaction)
+        .await?;
+        let recorded =
+            sqlx::query_scalar::<_, i32>("SELECT version FROM _haku_schema_version WHERE id = 1")
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let version = match recorded {
+            Some(version) => version,
+            None => legacy_schema_version(&mut transaction).await?,
+        };
         let pending = usize::try_from(version)
             .ok()
             .and_then(|version| MIGRATIONS.get(version..))
@@ -300,15 +314,122 @@ impl InstanceDatabases {
         for migration in pending {
             sqlx::raw_sql(*migration).execute(&mut *transaction).await?;
         }
-        if !pending.is_empty() {
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "PRAGMA user_version = {}",
-                MIGRATIONS.len()
-            )))
+        if recorded.is_none() || !pending.is_empty() {
+            let target = i32::try_from(MIGRATIONS.len()).map_err(|_overflow| {
+                sqlx::Error::Protocol("migration count exceeds SQLite integer range".into())
+            })?;
+            sqlx::query(
+                "INSERT INTO _haku_schema_version (id, version) VALUES (1, ?)
+                 ON CONFLICT (id) DO UPDATE SET version = excluded.version",
+            )
+            .bind(target)
             .execute(&mut *transaction)
             .await?;
         }
         transaction.commit().await?;
         Ok(connection)
+    }
+}
+
+/// Reads the schema version from `_haku_schema_version` if that table exists.
+async fn read_recorded_schema_version(
+    connection: &mut SqliteConnection,
+) -> Result<Option<i32>, sqlx::Error> {
+    let has_table = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = '_haku_schema_version'
+         )",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !has_table {
+        return Ok(None);
+    }
+    sqlx::query_scalar::<_, i32>("SELECT version FROM _haku_schema_version WHERE id = 1")
+        .fetch_optional(connection)
+        .await
+}
+
+/// Returns the starting schema version when `_haku_schema_version` has no row yet.
+///
+/// Fresh databases start at version 0 without touching `PRAGMA user_version`
+/// (which managed SQLite providers like Cloudflare D1 block). Existing local
+/// SQLite databases created before the version table was introduced already
+/// have `mail_accounts` and fall back once to `PRAGMA user_version`.
+async fn legacy_schema_version(connection: &mut SqliteConnection) -> Result<i32, sqlx::Error> {
+    let has_existing_schema = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'mail_accounts'
+         )",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !has_existing_schema {
+        return Ok(0);
+    }
+    sqlx::query_scalar::<_, i32>("PRAGMA user_version")
+        .fetch_one(connection)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fresh_database_tracks_schema_version_in_table_without_user_version()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let databases = InstanceDatabases::new(directory.path().to_path_buf());
+        let instance_id = InstanceId::from(Uuid::new_v4());
+
+        let mut connection = databases.open(instance_id).await?;
+        let recorded =
+            sqlx::query_scalar::<_, i32>("SELECT version FROM _haku_schema_version WHERE id = 1")
+                .fetch_one(&mut connection)
+                .await?;
+        let user_version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await?;
+        assert_eq!(usize::try_from(recorded)?, MIGRATIONS.len());
+        assert_eq!(user_version, 0);
+        drop(connection);
+
+        // Re-opening takes the fast path and preserves the version row.
+        let mut reopened = databases.open(instance_id).await?;
+        let recorded_again =
+            sqlx::query_scalar::<_, i32>("SELECT version FROM _haku_schema_version WHERE id = 1")
+                .fetch_one(&mut reopened)
+                .await?;
+        assert_eq!(usize::try_from(recorded_again)?, MIGRATIONS.len());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_user_version_database_backfills_schema_version_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let databases = InstanceDatabases::new(directory.path().to_path_buf());
+        let instance_id = InstanceId::from(Uuid::new_v4());
+
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join(format!("{instance_id}.sqlite3")))
+            .create_if_missing(true);
+        let mut legacy = SqliteConnection::connect_with(&options).await?;
+        sqlx::raw_sql(MIGRATIONS[0]).execute(&mut legacy).await?;
+        sqlx::raw_sql("PRAGMA user_version = 1")
+            .execute(&mut legacy)
+            .await?;
+        drop(legacy);
+
+        let mut upgraded = databases.open(instance_id).await?;
+        let recorded =
+            sqlx::query_scalar::<_, i32>("SELECT version FROM _haku_schema_version WHERE id = 1")
+                .fetch_one(&mut upgraded)
+                .await?;
+        assert_eq!(usize::try_from(recorded)?, MIGRATIONS.len());
+        Ok(())
     }
 }
