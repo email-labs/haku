@@ -1,0 +1,97 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "1cee1d40-244c-4ba9-a382-36f3a14fed63",
+  "prevIds": [
+    "90e9389b-5291-4cde-b301-68e874796ca1"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "operator_notification_kind"
+      ],
+      "writes": [
+        "s|enum|public.operator_notification_kind",
+        "n|enum|public.operator_notification_kind",
+        "n|type|public.operator_notification_kind",
+        "s|enum|public.reputation_notification_kind",
+        "n|enum|public.reputation_notification_kind",
+        "n|type|public.reputation_notification_kind"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "operator_notifications"
+      ],
+      "writes": [
+        "s|tbl|public.operator_notifications",
+        "n|tbl|public.operator_notifications",
+        "n|rel|public.operator_notifications",
+        "n|type|public.operator_notifications",
+        "s|tbl|public.reputation_notifications",
+        "n|tbl|public.reputation_notifications",
+        "n|rel|public.reputation_notifications",
+        "n|type|public.reputation_notifications"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "reputation_notifications",
+        "operator_notifications_instance_created"
+      ],
+      "writes": [
+        "s|idx|public.operator_notifications_instance_created",
+        "n|idx|public.operator_notifications_instance_created",
+        "n|rel|public.operator_notifications_instance_created",
+        "s|idx|public.reputation_notifications_instance_created",
+        "n|idx|public.reputation_notifications_instance_created",
+        "n|rel|public.reputation_notifications_instance_created"
+      ],
+      "reads": [
+        "e|tbl|public.reputation_notifications",
+        "n|sch|public",
+        "e|col|public.reputation_notifications.instance_id",
+        "e|col|public.reputation_notifications.created_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "enums\u0000[\"public\",\"operator_notification_kind\"]",
+      "set": {
+        "name": "reputation_notification_kind"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "tables\u0000[\"public\",\"operator_notifications\"]",
+      "set": {
+        "name": "reputation_notifications"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"operator_notifications_instance_created\"]",
+      "set": {
+        "name": "reputation_notifications_instance_created"
+      }
+    }
+  ]
+}

@@ -89,7 +89,11 @@ impl FeedbackId {
         validate_token(&sender_id)?;
 
         // Canonical hyphenated UUID is always 36 ASCII bytes, plus 3 ':' separators.
-        let total_len = 36 + 3 + pool_or_tag.len() + mail_type.len() + sender_id.len();
+        let total_len = uuid::fmt::Hyphenated::LENGTH
+            + (FEEDBACK_ID_FIELD_COUNT - 1)
+            + pool_or_tag.len()
+            + mail_type.len()
+            + sender_id.len();
         if total_len > FEEDBACK_ID_MAX_VALUE_LEN {
             return Err(FeedbackIdError {
                 source: FeedbackIdErrorKind::ValueTooLong,
@@ -197,7 +201,6 @@ fn validate_token(token: &str) -> Result<(), FeedbackIdError> {
             source: FeedbackIdErrorKind::InvalidTokenCharacter,
         });
     }
-    let _ = FEEDBACK_ID_FIELD_COUNT;
     Ok(())
 }
 

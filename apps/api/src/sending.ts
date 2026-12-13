@@ -10,9 +10,9 @@ import { registryUrl, sendingStaleSeconds, testSendConfig } from "./config";
 import { Registry, registryLayer } from "./database";
 import {
   getInstanceReputationStatus,
-  listOperatorNotifications,
+  listReputationNotifications,
   listSendingSuppressions,
-  markOperatorNotificationDelivered,
+  markReputationNotificationDelivered,
   removeSendingSuppression,
   resumeInstanceSending,
 } from "./reputation";
@@ -205,20 +205,25 @@ await runCommand(
       args[0] !== undefined &&
       (args.length === 1 || (args.length === 2 && args[1] === "--undelivered"))
     ) {
-      const notifications = yield* listOperatorNotifications(args[0], {
+      const notifications = yield* listReputationNotifications(args[0], {
         undeliveredOnly: args[1] === "--undelivered",
       }).pipe(Effect.provide(registryLayer(url)));
       return yield* Console.log(JSON.stringify(notifications));
     }
-    if (command === "ack-notification" && args.length === 1 && args[0] !== undefined) {
-      const delivered = yield* markOperatorNotificationDelivered(args[0]).pipe(
+    if (
+      command === "ack-notification" &&
+      args.length === 2 &&
+      args[0] !== undefined &&
+      args[1] !== undefined
+    ) {
+      const delivered = yield* markReputationNotificationDelivered(args[0], args[1]).pipe(
         Effect.provide(registryLayer(url)),
       );
       return yield* Console.log(JSON.stringify(delivered));
     }
     return yield* new InvalidSendingCommand({
       message:
-        "Usage: sending status | sending queue | sending inspect <id> | sending test | sending reputation <instance-id> | sending resume <instance-id> | sending suppressions <instance-id> | sending unsuppress <instance-id> <address> | sending notifications <instance-id> [--undelivered] | sending ack-notification <notification-id>",
+        "Usage: sending status | sending queue | sending inspect <id> | sending test | sending reputation <instance-id> | sending resume <instance-id> | sending suppressions <instance-id> | sending unsuppress <instance-id> <address> | sending notifications <instance-id> [--undelivered] | sending ack-notification <instance-id> <notification-id>",
     });
   }),
 );

@@ -7,7 +7,7 @@ import { Registry } from "./database";
 import {
   instanceSendingControls,
   instances,
-  operatorNotifications,
+  reputationNotifications,
   sendingReputationEvents,
   sendingSuppressions,
 } from "./schema";
@@ -17,7 +17,7 @@ export const BASIS_POINTS_SCALE = 10_000;
 
 /** Default maximum number of notifications returned by `getInstanceReputationStatus`. */
 const RECENT_NOTIFICATIONS_LIMIT = 20;
-/** Default maximum number of notifications returned by `listOperatorNotifications`. */
+/** Default maximum number of notifications returned by `listReputationNotifications`. */
 const DEFAULT_NOTIFICATIONS_LIMIT = 50;
 /** Maximum allowed notification page size. */
 const MAX_NOTIFICATIONS_LIMIT = 200;
@@ -26,7 +26,7 @@ const DEFAULT_SUPPRESSIONS_LIMIT = 100;
 /** Maximum allowed suppression page size. */
 const MAX_SUPPRESSIONS_LIMIT = 1_000;
 
-/** Operator guidance written to `operator_notifications` when outbound sending resumes. */
+/** Resume guidance written to `reputation_notifications` when outbound sending resumes. */
 export const SENDING_RESUMED_GUIDANCE =
   "Outbound sending has been resumed and the Instance is healthy. Monitor hard bounce and spam complaint rates closely; any remaining probation pool assignment continues until graduation criteria are met.";
 
@@ -48,13 +48,13 @@ export const SuppressionReasonSchema = Schema.Literals(["hard_bounce", "spam_com
 export type SuppressionReason = typeof SuppressionReasonSchema.Type;
 
 /** Reputation state transition notification emitted for an Instance owner. */
-export const OperatorNotificationKindSchema = Schema.Literals([
+export const ReputationNotificationKindSchema = Schema.Literals([
   "approaching_threshold",
   "sending_throttled",
   "sending_paused",
   "sending_resumed",
 ]);
-export type OperatorNotificationKind = typeof OperatorNotificationKindSchema.Type;
+export type ReputationNotificationKind = typeof ReputationNotificationKindSchema.Type;
 
 /** Specific metric or circuit breaker that caused a reputation state transition. */
 export const ReputationTriggerSchema = Schema.Union([
@@ -99,11 +99,11 @@ export interface ReputationWindowMetrics extends ReputationWindowCounts {
   readonly complaintRateBps: number;
 }
 
-/** Durable operator notification emitted on a reputation state transition. */
-export interface OperatorNotification {
+/** Durable reputation notification emitted on a reputation state transition. */
+export interface ReputationNotification {
   readonly id: string;
   readonly instanceId: string;
-  readonly kind: OperatorNotificationKind;
+  readonly kind: ReputationNotificationKind;
   readonly triggers: readonly ReputationTrigger[];
   readonly guidance: string;
   readonly createdAt: Date;
@@ -136,11 +136,11 @@ export interface InstanceReputationStatus extends InstanceControlState {
   readonly window24h: ReputationWindowMetrics;
   readonly window7d: ReputationWindowMetrics;
   readonly suppressionCount: number;
-  readonly notifications: readonly OperatorNotification[];
+  readonly notifications: readonly ReputationNotification[];
 }
 
-/** Options for listing operator notifications. */
-export interface ListOperatorNotificationsOptions {
+/** Options for listing reputation notifications. */
+export interface ListReputationNotificationsOptions {
   readonly undeliveredOnly?: boolean;
   readonly limit?: number;
 }
@@ -196,7 +196,7 @@ export class InstanceSendingNotPaused extends Data.TaggedError("InstanceSendingN
   readonly message: string;
 }> {}
 
-/** Target operator notification does not exist. */
+/** Target reputation notification does not exist. */
 export class NotificationNotFound extends Data.TaggedError("NotificationNotFound")<{
   readonly notificationId: string;
   readonly message: string;
@@ -239,7 +239,7 @@ const countRowsSchema = Schema.Array(Schema.Struct({ total: Schema.Number }));
 const notificationRowSchema = Schema.Struct({
   id: UuidSchema,
   instanceId: UuidSchema,
-  kind: OperatorNotificationKindSchema,
+  kind: ReputationNotificationKindSchema,
   triggers: Schema.Array(ReputationTriggerSchema),
   guidance: Schema.String,
   createdAt: Schema.Date,
@@ -342,7 +342,7 @@ export function defaultInstanceControlState(): InstanceControlState {
  * Validates and plans an explicit sending resume transition.
  *
  * Only `paused` and `throttled` Instances can be resumed. Resuming transitions `sendingState` back
- * to `healthy` and preserves `probation_stage_2` if the Instance was previously demoted.
+ * to `healthy`. A paused Instance in the standard pool returns to probation.
  */
 export function planSendingResume(control: {
   readonly sendingState: SendingState;
@@ -356,12 +356,15 @@ export function planSendingResume(control: {
     };
   }
 
+  const returnToProbation = control.sendingState === "paused" && control.ipPool === "standard";
+  const demotedToProbation = control.demotedToProbation || returnToProbation;
+
   return {
     allowed: true,
     previousState: control.sendingState,
     nextState: "healthy",
-    nextIpPool: control.demotedToProbation ? "probation_stage_2" : control.ipPool,
-    nextDemotedToProbation: control.demotedToProbation,
+    nextIpPool: demotedToProbation ? "probation_stage_2" : control.ipPool,
+    nextDemotedToProbation: demotedToProbation,
     guidance: SENDING_RESUMED_GUIDANCE,
   };
 }
@@ -439,7 +442,7 @@ export const getInstanceReputationStatus = Effect.fn("getInstanceReputationStatu
       Effect.mapError(queryFailed("Could not count sending suppressions")),
     );
 
-  const notifications = yield* listOperatorNotifications(validInstanceId, {
+  const notifications = yield* listReputationNotifications(validInstanceId, {
     limit: RECENT_NOTIFICATIONS_LIMIT,
   });
 
@@ -466,10 +469,10 @@ export const getInstanceReputationStatus = Effect.fn("getInstanceReputationStatu
   return status;
 });
 
-/** Lists operator notifications for an Instance, ordered newest first. */
-export const listOperatorNotifications = Effect.fn("listOperatorNotifications")(function* (
+/** Lists reputation notifications for an Instance, ordered newest first. */
+export const listReputationNotifications = Effect.fn("listReputationNotifications")(function* (
   instanceId: string,
-  options?: ListOperatorNotificationsOptions,
+  options?: ListReputationNotificationsOptions,
 ) {
   const validInstanceId = yield* parseUuid(instanceId, "instance ID");
   const limit = yield* parseLimit(
@@ -481,67 +484,73 @@ export const listOperatorNotifications = Effect.fn("listOperatorNotifications")(
 
   const filter = options?.undeliveredOnly
     ? and(
-        eq(operatorNotifications.instanceId, validInstanceId),
-        isNull(operatorNotifications.deliveredAt),
+        eq(reputationNotifications.instanceId, validInstanceId),
+        isNull(reputationNotifications.deliveredAt),
       )
-    : eq(operatorNotifications.instanceId, validInstanceId);
+    : eq(reputationNotifications.instanceId, validInstanceId);
 
-  const rows: readonly OperatorNotification[] = yield* registry
+  const rows: readonly ReputationNotification[] = yield* registry
     .select({
-      id: operatorNotifications.id,
-      instanceId: operatorNotifications.instanceId,
-      kind: operatorNotifications.kind,
-      triggers: operatorNotifications.triggers,
-      guidance: operatorNotifications.guidance,
-      createdAt: operatorNotifications.createdAt,
-      deliveredAt: operatorNotifications.deliveredAt,
+      id: reputationNotifications.id,
+      instanceId: reputationNotifications.instanceId,
+      kind: reputationNotifications.kind,
+      triggers: reputationNotifications.triggers,
+      guidance: reputationNotifications.guidance,
+      createdAt: reputationNotifications.createdAt,
+      deliveredAt: reputationNotifications.deliveredAt,
     })
-    .from(operatorNotifications)
+    .from(reputationNotifications)
     .where(filter)
-    .orderBy(desc(operatorNotifications.createdAt), desc(operatorNotifications.id))
+    .orderBy(desc(reputationNotifications.createdAt), desc(reputationNotifications.id))
     .limit(limit)
     .pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(notificationRowsSchema)),
-      Effect.mapError(queryFailed("Could not list operator notifications")),
+      Effect.mapError(queryFailed("Could not list reputation notifications")),
     );
 
   return rows;
 });
 
-/** Marks an operator notification delivered idempotently by setting `delivered_at = coalesce(delivered_at, now())`. */
-export const markOperatorNotificationDelivered = Effect.fn("markOperatorNotificationDelivered")(
-  function* (notificationId: string) {
+/** Marks an Instance’s reputation notification delivered idempotently by setting `delivered_at = coalesce(delivered_at, now())`. */
+export const markReputationNotificationDelivered = Effect.fn("markReputationNotificationDelivered")(
+  function* (instanceId: string, notificationId: string) {
+    const validInstanceId = yield* parseUuid(instanceId, "instance ID");
     const validNotificationId = yield* parseUuid(notificationId, "notification ID");
     const registry = yield* Registry;
 
     const [updated] = yield* registry
-      .update(operatorNotifications)
+      .update(reputationNotifications)
       .set({
-        deliveredAt: sql`coalesce(${operatorNotifications.deliveredAt}, now())`,
+        deliveredAt: sql`coalesce(${reputationNotifications.deliveredAt}, now())`,
       })
-      .where(eq(operatorNotifications.id, validNotificationId))
+      .where(
+        and(
+          eq(reputationNotifications.instanceId, validInstanceId),
+          eq(reputationNotifications.id, validNotificationId),
+        ),
+      )
       .returning({
-        id: operatorNotifications.id,
-        instanceId: operatorNotifications.instanceId,
-        kind: operatorNotifications.kind,
-        triggers: operatorNotifications.triggers,
-        guidance: operatorNotifications.guidance,
-        createdAt: operatorNotifications.createdAt,
-        deliveredAt: operatorNotifications.deliveredAt,
+        id: reputationNotifications.id,
+        instanceId: reputationNotifications.instanceId,
+        kind: reputationNotifications.kind,
+        triggers: reputationNotifications.triggers,
+        guidance: reputationNotifications.guidance,
+        createdAt: reputationNotifications.createdAt,
+        deliveredAt: reputationNotifications.deliveredAt,
       })
       .pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(notificationRowsSchema)),
-        Effect.mapError(queryFailed("Could not mark operator notification as delivered")),
+        Effect.mapError(queryFailed("Could not mark reputation notification as delivered")),
       );
 
     if (!updated) {
       return yield* new NotificationNotFound({
         notificationId: validNotificationId,
-        message: `No operator notification found for ID ${validNotificationId}`,
+        message: `No reputation notification found for ID ${validNotificationId}`,
       });
     }
 
-    const notification: OperatorNotification = updated;
+    const notification: ReputationNotification = updated;
     return notification;
   },
 );
@@ -622,8 +631,7 @@ export const removeSendingSuppression = Effect.fn("removeSendingSuppression")(fu
  * Explicitly resumes outbound sending for a `paused` or `throttled` Instance.
  *
  * Runs in one transaction: verifies the Instance exists and is paused or throttled, clears
- * `paused_at` and `pause_triggers`, transitions `sending_state` to `healthy` (retaining
- * `probation_stage_2` if previously demoted), and inserts a `sending_resumed` notification.
+ * `paused_at` and `pause_triggers`, applies the resume plan, and inserts a `sending_resumed` notification.
  */
 export const resumeInstanceSending = Effect.fn("resumeInstanceSending")(function* (
   instanceId: string,
@@ -681,6 +689,9 @@ export const resumeInstanceSending = Effect.fn("resumeInstanceSending")(function
             sendingState: plan.nextState,
             ipPool: plan.nextIpPool,
             demotedToProbation: plan.nextDemotedToProbation,
+            ...(plan.nextIpPool !== currentControl.ipPool
+              ? { probationStartedAt: sql`now()` }
+              : {}),
             pausedAt: null,
             pauseTriggers: [],
             updatedAt: sql`now()`,
@@ -688,19 +699,19 @@ export const resumeInstanceSending = Effect.fn("resumeInstanceSending")(function
           .where(eq(instanceSendingControls.instanceId, validInstanceId));
 
         const [insertedNotification] = yield* transaction
-          .insert(operatorNotifications)
+          .insert(reputationNotifications)
           .values({
             instanceId: validInstanceId,
             kind: "sending_resumed",
             triggers: [],
             guidance: plan.guidance,
           })
-          .returning({ id: operatorNotifications.id })
+          .returning({ id: reputationNotifications.id })
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(instanceIdRowsSchema)));
 
         if (!insertedNotification) {
           return yield* new ReputationQueryFailed({
-            message: "Could not record sending_resumed operator notification",
+            message: "Could not record sending_resumed reputation notification",
             cause: "missing returning row",
           });
         }

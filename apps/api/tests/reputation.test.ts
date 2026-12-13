@@ -13,9 +13,9 @@ import {
   defaultInstanceControlState,
   formatRateBps,
   getInstanceReputationStatus,
-  listOperatorNotifications,
+  listReputationNotifications,
   listSendingSuppressions,
-  markOperatorNotificationDelivered,
+  markReputationNotificationDelivered,
   normalizeRecipientAddress,
   planSendingResume,
   removeSendingSuppression,
@@ -93,7 +93,7 @@ describe("reputation pure helpers", () => {
     });
   });
 
-  test("planSendingResume enforces paused/throttled precondition and retains probation_stage_2 when demoted", () => {
+  test("planSendingResume requires a pause or throttle and returns paused standard sending to probation", () => {
     expect(
       planSendingResume({
         sendingState: "healthy",
@@ -120,8 +120,8 @@ describe("reputation pure helpers", () => {
       allowed: true,
       previousState: "paused",
       nextState: "healthy",
-      nextIpPool: "standard",
-      nextDemotedToProbation: false,
+      nextIpPool: "probation_stage_2",
+      nextDemotedToProbation: true,
       guidance: SENDING_RESUMED_GUIDANCE,
     });
 
@@ -215,14 +215,14 @@ describe.skipIf(!registryUrl)("reputation registry operations", () => {
       INSERT INTO sending_suppressions (instance_id, recipient_address, reason) VALUES
         ('${pausedInstance}', 'bounced@example.test', 'hard_bounce'),
         ('${pausedInstance}', 'complained@example.test', 'spam_complaint');
-      INSERT INTO operator_notifications (id, instance_id, kind, triggers, guidance) VALUES
+      INSERT INTO reputation_notifications (id, instance_id, kind, triggers, guidance) VALUES
         ('${initialNotification}', '${pausedInstance}', 'sending_paused', '[]'::jsonb, 'Paused due to bounces.');
     `);
   });
 
   afterAll(() => {
     sql(`
-      DELETE FROM operator_notifications WHERE instance_id IN ('${freshInstance}', '${pausedInstance}');
+      DELETE FROM reputation_notifications WHERE instance_id IN ('${freshInstance}', '${pausedInstance}');
       DELETE FROM sending_suppressions WHERE instance_id IN ('${freshInstance}', '${pausedInstance}');
       DELETE FROM sending_reputation_events WHERE instance_id IN ('${freshInstance}', '${pausedInstance}');
       DELETE FROM instance_sending_controls WHERE instance_id IN ('${freshInstance}', '${pausedInstance}');
@@ -277,26 +277,48 @@ describe.skipIf(!registryUrl)("reputation registry operations", () => {
     expect(status.notifications[0]?.id).toBe(initialNotification);
   });
 
-  test("operator notifications list and idempotent delivery acknowledgement", async () => {
+  test("reputation notifications list and idempotent delivery acknowledgement", async () => {
     const undeliveredBefore = await Effect.runPromise(
-      listOperatorNotifications(pausedInstance, { undeliveredOnly: true }).pipe(
+      listReputationNotifications(pausedInstance, { undeliveredOnly: true }).pipe(
         Effect.provide(layer),
       ),
     );
     expect(undeliveredBefore.some((item) => item.id === initialNotification)).toBe(true);
 
+    const wrongInstance = await Effect.runPromise(
+      Effect.result(
+        markReputationNotificationDelivered(freshInstance, initialNotification).pipe(
+          Effect.provide(layer),
+        ),
+      ),
+    );
+    expect(wrongInstance._tag).toBe("Failure");
+    if (wrongInstance._tag === "Failure") {
+      expect(wrongInstance.failure).toBeInstanceOf(NotificationNotFound);
+    }
+    const stillUndelivered = await Effect.runPromise(
+      listReputationNotifications(pausedInstance, { undeliveredOnly: true }).pipe(
+        Effect.provide(layer),
+      ),
+    );
+    expect(stillUndelivered.some((item) => item.id === initialNotification)).toBe(true);
+
     const firstAck = await Effect.runPromise(
-      markOperatorNotificationDelivered(initialNotification).pipe(Effect.provide(layer)),
+      markReputationNotificationDelivered(pausedInstance, initialNotification).pipe(
+        Effect.provide(layer),
+      ),
     );
     expect(firstAck.deliveredAt).toBeInstanceOf(Date);
 
     const secondAck = await Effect.runPromise(
-      markOperatorNotificationDelivered(initialNotification).pipe(Effect.provide(layer)),
+      markReputationNotificationDelivered(pausedInstance, initialNotification).pipe(
+        Effect.provide(layer),
+      ),
     );
     expect(secondAck.deliveredAt?.getTime()).toBe(firstAck.deliveredAt?.getTime());
 
     const undeliveredAfter = await Effect.runPromise(
-      listOperatorNotifications(pausedInstance, { undeliveredOnly: true }).pipe(
+      listReputationNotifications(pausedInstance, { undeliveredOnly: true }).pipe(
         Effect.provide(layer),
       ),
     );
@@ -304,7 +326,9 @@ describe.skipIf(!registryUrl)("reputation registry operations", () => {
 
     const missingResult = await Effect.runPromise(
       Effect.result(
-        markOperatorNotificationDelivered(crypto.randomUUID()).pipe(Effect.provide(layer)),
+        markReputationNotificationDelivered(pausedInstance, crypto.randomUUID()).pipe(
+          Effect.provide(layer),
+        ),
       ),
     );
     expect(missingResult._tag).toBe("Failure");

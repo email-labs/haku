@@ -52,6 +52,9 @@ const LISTENER_RETRY: Duration = Duration::from_secs(2);
 /// Maximum bytes scanned from the start of a prepared Message when checking whether a
 /// `Feedback-ID` header is already present before Relay handoff.
 const MAX_FEEDBACK_ID_HEADER_SCAN_BYTES: usize = 64 * 1024;
+const HEADER_SCAN_CHUNK_BYTES: usize = 4 * 1024;
+/// RFC 5321 §4.2.1 defines 5yz as a permanent negative completion.
+const SMTP_PERMANENT_REPLY_CODES: std::ops::Range<u16> = 500..600;
 
 pub(crate) async fn listen(registry: &PgPool, wake: &Notify) {
     loop {
@@ -221,6 +224,8 @@ impl SubmissionDelivery {
             let outcome = self
                 .run_relay_exchange(queue, relay, &destination, &batch, None, authority)
                 .await;
+            self.record_relay_outcomes(&batch, &destination, &outcome)
+                .await;
             return (Cow::Owned(batch), outcome);
         }
         let control = match self.check_reputation_gate(claim.instance_id).await {
@@ -247,7 +252,8 @@ impl SubmissionDelivery {
                     authority,
                 )
                 .await;
-            self.record_relay_outcomes(&batch, &outcome).await;
+            self.record_relay_outcomes(&batch, &destination, &outcome)
+                .await;
             return (Cow::Owned(batch), outcome);
         }
         self.deliver_filtered_relay_batch(
@@ -302,7 +308,8 @@ impl SubmissionDelivery {
                 authority,
             )
             .await;
-        self.record_relay_outcomes(&active_batch, &outcome).await;
+        self.record_relay_outcomes(&active_batch, destination, &outcome)
+            .await;
         match outcome {
             AttemptOutcome::Recipients(active_outcomes)
                 if active_outcomes.len() == active_batch.recipients.len() =>
@@ -380,7 +387,41 @@ impl SubmissionDelivery {
             })
     }
 
-    async fn record_relay_outcomes(&self, batch: &DeliveryClaim, outcome: &AttemptOutcome) {
+    async fn is_external_relay_destination(
+        &self,
+        instance_id: uuid::Uuid,
+        destination: &str,
+    ) -> bool {
+        let internal = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM domain_routes WHERE domain = $1 AND instance_id = $2)",
+        )
+        .bind(destination)
+        .bind(instance_id)
+        .fetch_one(&self.registry)
+        .await;
+        match internal {
+            Ok(false) => true,
+            Ok(true) => false,
+            Err(error) => {
+                tracing::warn!(
+                    event = "reputation.destination_lookup_failed",
+                    sqlstate = error
+                        .as_database_error()
+                        .and_then(sqlx::error::DatabaseError::code)
+                        .as_deref(),
+                    "could not classify the Relay destination for reputation tracking"
+                );
+                false
+            }
+        }
+    }
+
+    async fn record_relay_outcomes(
+        &self,
+        batch: &DeliveryClaim,
+        destination: &str,
+        outcome: &AttemptOutcome,
+    ) {
         let outcomes = match outcome {
             AttemptOutcome::Recipients(outcomes)
             | AttemptOutcome::DomainCheckFailed { outcomes, .. } => outcomes.as_slice(),
@@ -388,6 +429,12 @@ impl SubmissionDelivery {
             | AttemptOutcome::DeferredNotReady { .. }
             | AttemptOutcome::RelaySaturated => return,
         };
+        if !self
+            .is_external_relay_destination(batch.instance_id, destination)
+            .await
+        {
+            return;
+        }
         for (recipient, recipient_outcome) in batch.recipients.iter().zip(outcomes) {
             let Some((kind, suppressed_recipient)) =
                 reputation_event_for_outcome(recipient, recipient_outcome)
@@ -621,7 +668,7 @@ async fn open_message_stream(
 
 async fn read_header_prefix(file: &mut tokio::fs::File) -> std::io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
-    let mut chunk = vec![0u8; 4096];
+    let mut chunk = vec![0u8; HEADER_SCAN_CHUNK_BYTES];
     while buffer.len() < MAX_FEEDBACK_ID_HEADER_SCAN_BYTES {
         let remaining = MAX_FEEDBACK_ID_HEADER_SCAN_BYTES - buffer.len();
         let to_read = remaining.min(chunk.len());
@@ -687,9 +734,12 @@ fn reputation_event_for_outcome<'a>(
 }
 
 fn is_hard_bounce(failure: &DeliveryFailure) -> bool {
-    failure
+    matches!(
+        failure.reason,
+        DeliveryReason::NoSuchDomain | DeliveryReason::NullMx
+    ) || failure
         .smtp_code
-        .is_some_and(|code| (500..600).contains(&code))
+        .is_some_and(|code| SMTP_PERMANENT_REPLY_CODES.contains(&code))
 }
 
 fn log_reputation_state_load_error(error: &haku_jobs::reputation::ReputationRegistryError) {

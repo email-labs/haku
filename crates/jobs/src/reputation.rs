@@ -1,8 +1,8 @@
-//! Reputation-based sending controls and operator notifications for Haku Cloud.
+//! Reputation-based sending controls and reputation notifications for Haku Cloud.
 //!
 //! Pure domain policy implementing the IP pool quotas, rolling-window bounce
 //! and complaint thresholds, compromised-account circuit breakers, and
-//! transition-based operator notifications defined by ADR 0005 (#100, #101).
+//! transition-based reputation notifications defined by ADR 0005 (#100, #101).
 //! Self-hosted deployments disable these thresholds by default.
 
 use serde::Serialize;
@@ -299,6 +299,11 @@ impl Default for ReputationPolicy {
     }
 }
 
+// Proposed graduation criteria from the Haku Cloud relay reputation study (§3.3).
+const PROBATION_MIN_ACTIVE_DAYS: u32 = 14;
+const PROBATION_MIN_ACCEPTED_MESSAGES: u64 = 100;
+const PROBATION_MIN_SENDING_DAYS: u32 = 3;
+
 impl ReputationPolicy {
     /// Returns the Haku Cloud default policy (thresholds enabled).
     #[must_use]
@@ -393,9 +398,9 @@ impl ReputationPolicy {
     /// Evaluates whether a probation Instance satisfies graduation to `Standard`.
     #[must_use]
     pub const fn can_graduate_to_standard(&self, history: &ProbationHistory) -> bool {
-        if history.active_days < 14
-            || history.accepted_external_messages < 100
-            || history.distinct_sending_days < 3
+        if history.active_days < PROBATION_MIN_ACTIVE_DAYS
+            || history.accepted_external_messages < PROBATION_MIN_ACCEPTED_MESSAGES
+            || history.distinct_sending_days < PROBATION_MIN_SENDING_DAYS
             || history.auto_pauses > 0
         {
             return false;
@@ -738,7 +743,7 @@ pub struct EvaluationOutcome {
     pub triggers: Vec<ReputationTrigger>,
 }
 
-/// Kind of operator/owner notification emitted on a reputation state transition.
+/// Kind of Instance owner notification emitted on a reputation state transition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotificationKind {
     /// Instance crossed a warning threshold.
@@ -764,46 +769,24 @@ impl NotificationKind {
     }
 }
 
-/// Delivery channels for a reputation notification (ADR 0005).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NotificationChannels {
-    /// Send via Haku's Transactional Email service (never the Relay Pool).
-    pub transactional_email: bool,
-    /// Display in the Console sending-status banner.
-    pub console: bool,
-    /// Emit as a structured API event for automation and webhooks.
-    pub api_event: bool,
-}
-
-impl NotificationChannels {
-    /// All three channels required by ADR 0005.
-    pub const ALL: Self = Self {
-        transactional_email: true,
-        console: true,
-        api_event: true,
-    };
-}
-
 /// Notification payload emitted when an Instance changes reputation state.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OperatorNotification {
+pub struct ReputationNotification {
     /// Event kind for routing and templates.
     pub kind: NotificationKind,
-    /// Delivery channels for this notification.
-    pub channels: NotificationChannels,
     /// Triggers explaining why the transition occurred (empty on resume).
     pub triggers: Vec<ReputationTrigger>,
     /// Actionable guidance shown to the Instance owner in the Console and email.
     pub guidance: &'static str,
 }
 
-/// Emits an [`OperatorNotification`] when `current` escalates beyond `previous`
+/// Emits an [`ReputationNotification`] when `current` escalates beyond `previous`
 /// or recovers from a paused/throttled state back to `Healthy`.
 #[must_use]
 pub fn notification_for_transition(
     previous: SendingState,
     current: &EvaluationOutcome,
-) -> Option<OperatorNotification> {
+) -> Option<ReputationNotification> {
     if current.state.severity() > previous.severity() {
         let (kind, guidance) = match current.state {
             SendingState::Healthy => return None,
@@ -828,9 +811,8 @@ pub fn notification_for_transition(
                 "Outbound sending is paused while inbound mail, IMAP and JMAP stay active. Audit compromised accounts, clean suppressed recipients and request review to resume.",
             ),
         };
-        return Some(OperatorNotification {
+        return Some(ReputationNotification {
             kind,
-            channels: NotificationChannels::ALL,
             triggers: current.triggers.clone(),
             guidance,
         });
@@ -842,9 +824,8 @@ pub fn notification_for_transition(
             SendingState::Throttled { .. } | SendingState::Paused
         )
     {
-        return Some(OperatorNotification {
+        return Some(ReputationNotification {
             kind: NotificationKind::SendingResumed,
-            channels: NotificationChannels::ALL,
             triggers: Vec::new(),
             guidance: "Outbound sending has resumed at the assigned pool's baseline limits.",
         });
@@ -1032,9 +1013,8 @@ mod tests {
         let notif = notification_for_transition(SendingState::Healthy, &paused);
         assert!(matches!(
             notif,
-            Some(OperatorNotification {
+            Some(ReputationNotification {
                 kind: NotificationKind::SendingPaused,
-                channels: NotificationChannels::ALL,
                 ..
             })
         ));
@@ -1046,7 +1026,7 @@ mod tests {
         let healthy = policy.evaluate(&clean_snapshot(IpPool::Standard));
         assert!(matches!(
             notification_for_transition(SendingState::Paused, &healthy),
-            Some(OperatorNotification {
+            Some(ReputationNotification {
                 kind: NotificationKind::SendingResumed,
                 ..
             })

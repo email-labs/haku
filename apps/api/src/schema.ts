@@ -293,7 +293,7 @@ export const sendingSuppressionReason = pgEnum("sending_suppression_reason", [
 ]);
 
 /** Reputation state transition notification emitted for an Instance owner. */
-export const operatorNotificationKind = pgEnum("operator_notification_kind", [
+export const reputationNotificationKind = pgEnum("reputation_notification_kind", [
   "approaching_threshold",
   "sending_throttled",
   "sending_paused",
@@ -347,21 +347,21 @@ export const sendingSuppressions = pgTable(
   (table) => [primaryKey({ columns: [table.instanceId, table.recipientAddress] })],
 );
 
-/** Durable operator notifications emitted on reputation state transitions. */
-export const operatorNotifications = pgTable(
-  "operator_notifications",
+/** Durable reputation notifications emitted on reputation state transitions. */
+export const reputationNotifications = pgTable(
+  "reputation_notifications",
   {
     id: uuid("id").defaultRandom().primaryKey(),
     instanceId: uuid("instance_id")
       .notNull()
       .references(() => instances.id),
-    kind: operatorNotificationKind("kind").notNull(),
+    kind: reputationNotificationKind("kind").notNull(),
     triggers: jsonb("triggers").default([]).notNull(),
     guidance: text("guidance").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },
   (table) => [
-    index("operator_notifications_instance_created").on(table.instanceId, table.createdAt),
+    index("reputation_notifications_instance_created").on(table.instanceId, table.createdAt),
   ],
 );

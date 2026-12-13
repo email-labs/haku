@@ -290,7 +290,7 @@ fn suppressed_outcomes_merge_in_original_recipient_order() {
 }
 
 #[test]
-fn reputation_events_classify_only_accepted_and_permanent_5xx_hard_bounces() {
+fn reputation_events_include_accepted_recipients_and_smtp_or_dns_hard_bounces() {
     use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
     use haku_jobs::reputation::ReputationEventKind;
     use haku_telemetry::redact::ReplyStage;
@@ -316,6 +316,21 @@ fn reputation_events_classify_only_accepted_and_permanent_5xx_hard_bounces() {
         ),
         Some((ReputationEventKind::HardBounce, Some("bounce@example.net")))
     );
+    for reason in [DeliveryReason::NoSuchDomain, DeliveryReason::NullMx] {
+        assert_eq!(
+            reputation_event_for_outcome(
+                "dns-bounce@example.net",
+                &RecipientOutcome::Permanent(DeliveryFailure {
+                    reason,
+                    ..failure(None)
+                }),
+            ),
+            Some((
+                ReputationEventKind::HardBounce,
+                Some("dns-bounce@example.net")
+            ))
+        );
+    }
     assert_eq!(
         reputation_event_for_outcome(
             "no-code@example.net",

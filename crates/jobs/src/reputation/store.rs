@@ -6,9 +6,9 @@ use sqlx::{PgPool, Postgres, Row, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::{
-    ArfParseError, EvaluationOutcome, IpPool, OneHourSpikeMetrics, OperatorNotification,
-    ProbationStage, ReputationPolicy, ReputationSnapshot, SendingState, WindowMetrics,
-    notification_for_transition, parse_arf_report,
+    ArfParseError, EvaluationOutcome, IpPool, OneHourSpikeMetrics, ProbationStage,
+    ReputationNotification, ReputationPolicy, ReputationSnapshot, SendingQuota, SendingState,
+    WindowMetrics, notification_for_transition, parse_arf_report,
 };
 
 /// A reputation control, suppression or notification registry operation failed.
@@ -112,8 +112,8 @@ pub struct ReputationTransition {
     pub pool: IpPool,
     /// Evaluation outcome for the updated rolling metrics.
     pub outcome: EvaluationOutcome,
-    /// Operator notification persisted when the state escalated or recovered.
-    pub notification: Option<OperatorNotification>,
+    /// Reputation notification persisted when the state escalated or recovered.
+    pub notification: Option<ReputationNotification>,
 }
 
 /// Loads the current sending state and IP pool for one Instance.
@@ -177,7 +177,7 @@ pub async fn filter_suppressed_recipients(
 }
 
 /// Records an external delivery event, updates suppressions, re-evaluates rolling reputation
-/// windows, persists the updated control state, and emits an operator notification on
+/// windows, persists the updated control state, and emits a reputation notification on
 /// transition.
 ///
 /// All writes execute in a single transaction scoped to `instance_id`.
@@ -195,12 +195,31 @@ pub async fn record_delivery_event_and_evaluate(
 ) -> Result<ReputationTransition, ReputationRegistryError> {
     let mut tx = pool.begin().await?;
     let current = lock_or_init_control(&mut tx, instance_id).await?;
+    let suppressed_recipient = suppressed_recipient.filter(|_| policy.enabled);
     insert_event_and_suppression(&mut tx, instance_id, event_kind, suppressed_recipient).await?;
+    if current.state == SendingState::Paused || !policy.enabled {
+        tx.commit().await?;
+        let effective_quota = match current.state {
+            SendingState::Paused => SendingQuota::paused(),
+            SendingState::Throttled { .. } => SendingQuota::for_pool(current.pool).halved(),
+            SendingState::Healthy | SendingState::Warning => SendingQuota::for_pool(current.pool),
+        };
+        return Ok(ReputationTransition {
+            previous_state: current.state,
+            pool: current.pool,
+            outcome: EvaluationOutcome {
+                state: current.state,
+                effective_quota,
+                triggers: Vec::new(),
+            },
+            notification: None,
+        });
+    }
     let snapshot = load_snapshot(&mut tx, instance_id, current.pool).await?;
     let outcome = policy.evaluate(&snapshot);
     let notification = notification_for_transition(current.state, &outcome);
     let next_pool = next_pool(current.pool, outcome.state);
-    update_control(&mut tx, instance_id, current.state, next_pool, &outcome).await?;
+    update_control(&mut tx, instance_id, next_pool, &outcome).await?;
     if let Some(notif) = &notification {
         insert_notification(&mut tx, instance_id, notif).await?;
     }
@@ -443,7 +462,6 @@ fn decode_window(
 async fn update_control(
     tx: &mut Transaction<'_, Postgres>,
     instance_id: Uuid,
-    previous_state: SendingState,
     pool: IpPool,
     outcome: &EvaluationOutcome,
 ) -> Result<(), ReputationRegistryError> {
@@ -454,7 +472,6 @@ async fn update_control(
         }
     );
     let is_paused = outcome.state == SendingState::Paused;
-    let newly_paused = is_paused && previous_state != SendingState::Paused;
 
     sqlx::query(
         "UPDATE instance_sending_controls
@@ -463,7 +480,7 @@ async fn update_control(
              demoted_to_probation = $4,
              pause_triggers = $5,
              auto_pause_count = auto_pause_count + CASE WHEN $6 THEN 1 ELSE 0 END,
-             paused_at = CASE WHEN $6 THEN now() WHEN $7 THEN paused_at ELSE NULL END,
+             paused_at = CASE WHEN $6 THEN now() ELSE NULL END,
              updated_at = now()
          WHERE instance_id = $1",
     )
@@ -472,7 +489,6 @@ async fn update_control(
     .bind(outcome.state.as_str())
     .bind(demoted)
     .bind(Json(&outcome.triggers))
-    .bind(newly_paused)
     .bind(is_paused)
     .execute(&mut **tx)
     .await?;
@@ -482,11 +498,11 @@ async fn update_control(
 async fn insert_notification(
     tx: &mut Transaction<'_, Postgres>,
     instance_id: Uuid,
-    notification: &OperatorNotification,
+    notification: &ReputationNotification,
 ) -> Result<(), ReputationRegistryError> {
     sqlx::query(
-        "INSERT INTO operator_notifications (instance_id, kind, triggers, guidance)
-         VALUES ($1, $2::operator_notification_kind, $3, $4)",
+        "INSERT INTO reputation_notifications (instance_id, kind, triggers, guidance)
+         VALUES ($1, $2::reputation_notification_kind, $3, $4)",
     )
     .bind(instance_id)
     .bind(notification.kind.as_str())
