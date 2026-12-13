@@ -261,6 +261,14 @@ pub(crate) struct Assignment {
     domains: BTreeMap<String, String>,
 }
 
+#[cfg(test)]
+impl SendingConfig {
+    /// Lets Worker tests load a Sending Connection file the way startup does.
+    pub(crate) fn read_for_test(path: &Path) -> Result<Self> {
+        Self::read(path)
+    }
+}
+
 impl SendingConfig {
     fn read(path: &Path) -> Result<Self> {
         let contents = fs::read(path).context("cannot read HAKU_SENDING_CONFIG")?;

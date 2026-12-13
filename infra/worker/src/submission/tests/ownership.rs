@@ -18,7 +18,7 @@ use haku_jobs::{
 use haku_telemetry::redact::ReplyStage;
 use rustls::{RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, postgres::PgConnectOptions, types::Json};
+use sqlx::types::Json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufStream},
     net::{TcpListener, TcpStream},
@@ -29,11 +29,12 @@ use uuid::Uuid;
 use super::super::{
     Checkpointed, ClaimAuthority, DeliveryQueue, Instant, PgPool, SendingConfig, SubmissionDelivery,
 };
+use super::{MESSAGE, OBJECT, SENDER_DOMAIN, setup_job, with_registry};
 
 #[tokio::test]
 async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
-    with_ownership_registry(|registry| async move {
-        setup_ownership_job(&registry, &["one@example.net"]).await?;
+    with_registry(|registry| async move {
+        setup_job(&registry, &["one@example.net"]).await?;
         let worker = Uuid::new_v4();
         let sending = SendingConfig::default();
         let directory = tempfile::tempdir()?;
@@ -68,8 +69,8 @@ async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
 
 #[tokio::test]
 async fn a_domain_move_before_relay_handoff_denies_the_entire_batch() -> Result<()> {
-    with_ownership_registry(|registry| async move {
-        setup_ownership_job(&registry, &["one@example.net", "two@example.net"]).await?;
+    with_registry(|registry| async move {
+        setup_job(&registry, &["one@example.net", "two@example.net"]).await?;
         let queue = DeliveryQueue::new(
             &registry,
             Uuid::new_v4(),
@@ -92,38 +93,8 @@ async fn a_domain_move_before_relay_handoff_denies_the_entire_batch() -> Result<
     .await
 }
 
-async fn with_ownership_registry<F, Fut>(test: F) -> Result<()>
-where
-    F: FnOnce(PgPool) -> Fut,
-    Fut: std::future::Future<Output = Result<()>> + Send + 'static,
-{
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
-        return Ok(());
-    };
-    let admin = PgPool::connect(&url).await?;
-    let schema = format!("worker_ownership_{}", Uuid::new_v4().simple());
-    sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .execute(&admin)
-        .await?;
-    let options: PgConnectOptions = url.parse()?;
-    let registry =
-        PgPool::connect_with(options.options([("search_path", format!("{schema},public"))]))
-            .await?;
-    let result = tokio::spawn(test(registry.clone())).await;
-    registry.close().await;
-    let cleanup = sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&admin)
-        .await;
-    result??;
-    cleanup?;
-    Ok(())
-}
-
-const SENDER_DOMAIN: &str = "ownership.example.test";
 const SMTP_NAME: &str = "smtp.example.test";
 const SMTP_PASSWORD: &str = "fixture-password";
-const MESSAGE: &str = "Hello\r\n";
-const OBJECT: &str = "0000000000000000000000000000000000000000000000000000000000000156";
 
 #[derive(Clone, Copy)]
 enum DuringData {
@@ -133,17 +104,16 @@ enum DuringData {
 
 #[tokio::test]
 async fn a_domain_move_during_smtp_blocks_the_data_terminator_and_ends_delivery() -> Result<()> {
-    with_ownership_registry(|registry| exercise_handoff_check(registry, DuringData::Move)).await
+    with_registry(|registry| exercise_handoff_check(registry, DuringData::Move)).await
 }
 
 #[tokio::test]
 async fn an_unavailable_handoff_check_blocks_the_terminator_and_defers_delivery() -> Result<()> {
-    with_ownership_registry(|registry| exercise_handoff_check(registry, DuringData::RegistryError))
-        .await
+    with_registry(|registry| exercise_handoff_check(registry, DuringData::RegistryError)).await
 }
 
 async fn exercise_handoff_check(registry: PgPool, change: DuringData) -> Result<()> {
-    let instance = setup_ownership_job(
+    let instance = setup_job(
         &registry,
         &[
             "delivered@example.net",
@@ -365,7 +335,7 @@ async fn script_envelope(stream: &mut BufStream<TlsStream<TcpStream>>) -> Result
         ),
         ("AUTH PLAIN ", "235 logged in\r\n"),
         (
-            "MAIL FROM:<sender@ownership.example.test>\r\n",
+            "MAIL FROM:<sender@sender.example.test>\r\n",
             "250 sender OK\r\n",
         ),
         (
@@ -432,43 +402,6 @@ async fn insert_ownership_activation(
         settings,
         password: Some(SMTP_PASSWORD.into()),
     })
-}
-
-async fn setup_ownership_job(registry: &PgPool, addresses: &[&str]) -> Result<Uuid> {
-    sqlx::raw_sql(
-        "CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL);
-         CREATE TABLE completed_jobs (LIKE public.completed_jobs INCLUDING ALL);
-         CREATE TABLE domains (LIKE public.domains INCLUDING ALL);
-         CREATE TABLE sending_activations (LIKE public.sending_activations INCLUDING ALL);
-         CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;
-         CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
-           AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$;",
-    )
-    .execute(registry)
-    .await?;
-    let (job, instance) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
-        .bind(SENDER_DOMAIN)
-        .bind(instance)
-        .execute(registry)
-        .await?;
-    sqlx::query(
-        "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
-                           outbox_version, message_object, message_size, envelope_sender,
-                           recipients, expires_at)
-         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 1,
-                 $4, $5, 'sender@ownership.example.test', $6,
-                 clock_timestamp() + interval '1 day')",
-    )
-    .bind(job)
-    .bind(instance)
-    .bind(SENDER_DOMAIN)
-    .bind(OBJECT)
-    .bind(i64::try_from(MESSAGE.len())?)
-    .bind(Json(json!({"addresses": addresses})))
-    .execute(registry)
-    .await?;
-    Ok(instance)
 }
 
 async fn move_domain(registry: &PgPool, new_owner: Uuid) -> Result<()> {

@@ -8,7 +8,8 @@ use haku_jobs::{
     retry::RetryPolicy,
     test_send::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
 };
-use sqlx::{AssertSqlSafe, postgres::PgConnectOptions};
+use serde_json::json;
+use sqlx::{AssertSqlSafe, postgres::PgConnectOptions, types::Json};
 use uuid::Uuid;
 
 use super::{Checkpointed, DeliveryQueue, Instant, PgPool, SendingConfig, SubmissionDelivery};
@@ -141,6 +142,78 @@ async fn assert_untouched_then_recovered(
 }
 
 mod ownership;
+mod relay_dkim;
+
+/// The Domain that owns the fixture Job.
+const SENDER_DOMAIN: &str = "sender.example.test";
+const MESSAGE: &str = "Hello\r\n";
+const OBJECT: &str = "0000000000000000000000000000000000000000000000000000000000000156";
+
+/// Runs `test` against a private Registry schema that is dropped afterwards, even on failure.
+async fn with_registry<F, Fut>(test: F) -> Result<()>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+{
+    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        return Ok(());
+    };
+    let admin = PgPool::connect(&url).await?;
+    let schema = format!("worker_{}", Uuid::new_v4().simple());
+    sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&admin)
+        .await?;
+    let options: PgConnectOptions = url.parse()?;
+    let registry =
+        PgPool::connect_with(options.options([("search_path", format!("{schema},public"))]))
+            .await?;
+    let result = tokio::spawn(test(registry.clone())).await;
+    registry.close().await;
+    let cleanup = sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await;
+    result??;
+    cleanup?;
+    Ok(())
+}
+
+/// Queues a Job for the fixture Domain, which its Instance owns, and returns that Instance.
+async fn setup_job(registry: &PgPool, addresses: &[&str]) -> Result<Uuid> {
+    sqlx::raw_sql(
+        "CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL);
+         CREATE TABLE completed_jobs (LIKE public.completed_jobs INCLUDING ALL);
+         CREATE TABLE domains (LIKE public.domains INCLUDING ALL);
+         CREATE TABLE sending_activations (LIKE public.sending_activations INCLUDING ALL);
+         CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;
+         CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
+           AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$;",
+    )
+    .execute(registry)
+    .await?;
+    let (job, instance) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
+        .bind(SENDER_DOMAIN)
+        .bind(instance)
+        .execute(registry)
+        .await?;
+    sqlx::query(
+        "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
+                           outbox_version, message_object, message_size, envelope_sender,
+                           recipients, expires_at)
+         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 1,
+                 $4, $5, 'sender@sender.example.test', $6,
+                 clock_timestamp() + interval '1 day')",
+    )
+    .bind(job)
+    .bind(instance)
+    .bind(SENDER_DOMAIN)
+    .bind(OBJECT)
+    .bind(i64::try_from(MESSAGE.len())?)
+    .bind(Json(json!({"addresses": addresses})))
+    .execute(registry)
+    .await?;
+    Ok(instance)
+}
 
 #[test]
 fn grouped_attempt_and_deferral_logs_are_correlated_and_redacted() -> Result<()> {
