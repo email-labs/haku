@@ -1,14 +1,23 @@
 //! Exercise the Worker-to-Relay adapter against a scripted HTTP peer.
 
-use std::{io, time::Duration};
+use std::{
+    io::{self, Write as _},
+    pin::Pin,
+    sync::mpsc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use haku_delivery::{
-    BatchOutcome, DeliveryAdapter, DeliveryBatch, RecipientOutcome,
+    BatchOutcome, DeliveryAdapter, DeliveryBatch, DeliveryFailure, DeliveryReason,
+    RecipientOutcome,
     relay::{Correlation, RelayClient},
 };
 use secrecy::SecretString;
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{
+        AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader, ReadBuf,
+    },
     net::{TcpListener, TcpStream},
     sync::oneshot,
 };
@@ -17,6 +26,10 @@ use tokio_util::sync::CancellationToken;
 const MESSAGE: &[u8] = b"Subject: Relay test\r\n\r\n.Dot\r\n";
 
 async fn headers(listener: &TcpListener) -> io::Result<BufReader<TcpStream>> {
+    headers_for(listener, MESSAGE.len() as u64).await
+}
+
+async fn headers_for(listener: &TcpListener, length: u64) -> io::Result<BufReader<TcpStream>> {
     let (stream, _) = listener.accept().await?;
     let mut stream = BufReader::new(stream);
     let mut headers = String::new();
@@ -28,7 +41,7 @@ async fn headers(listener: &TcpListener) -> io::Result<BufReader<TcpStream>> {
     }
     let headers = headers.to_ascii_lowercase();
     assert!(headers.starts_with("post /deliver http/1.1\r\n"));
-    assert!(headers.contains(&format!("content-length: {}\r\n", MESSAGE.len())));
+    assert!(headers.contains(&format!("content-length: {length}\r\n")));
     assert!(headers.contains("x-haku-destination-domain: recipient.test\r\n"));
     assert!(headers.contains("x-haku-submission-id: submission\r\n"));
     assert!(headers.contains("x-haku-job-id: job\r\n"));
@@ -210,5 +223,110 @@ async fn an_early_data_failure_is_read_while_the_upload_is_incomplete() -> io::R
     assert!(matches!(outcome, BatchOutcome::Recipients(ref outcomes)
         if matches!(&outcomes[..], [RecipientOutcome::Temporary(failure)]
             if failure.stage == haku_telemetry::redact::ReplyStage::Data)));
+    Ok(())
+}
+
+/// Bytes returned per read. It is small enough that the upload passes through many reads, so
+/// the peer's reply lands in the middle of the upload rather than after it.
+const UPLOAD_BLOCK: usize = 16 * 1024;
+
+/// A Message length far above the socket buffers on both sides. The peer departs while most of
+/// the upload is still unsent, so a write after its departure must hit a broken pipe or reset.
+const OVERSIZED_MESSAGE: u64 = 256 * 1024 * 1024;
+
+/// A Message that makes the peer reply and reset the connection from inside a read, so the
+/// adapter's next upload write fails with a broken pipe or reset before it can notice the reply.
+struct ReplyThenReset {
+    reads: usize,
+    peer: mpsc::Receiver<std::net::TcpStream>,
+}
+
+impl ReplyThenReset {
+    /// The read at which the peer sends its reply and closes.
+    const RESETS_AT: usize = 3;
+}
+
+impl AsyncRead for ReplyThenReset {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.reads += 1;
+        if self.reads == Self::RESETS_AT {
+            let mut peer = self
+                .peer
+                .try_recv()
+                .expect("the peer socket was handed over");
+            peer.set_nonblocking(false)?;
+            let result = br#"{"attempt_id":"attempt","outcomes":[{"outcome":"permanent","stage":"data","reason":"rejected","smtp_code":552}]}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                result.len()
+            );
+            peer.write_all(head.as_bytes())?;
+            peer.write_all(result)?;
+            // The earlier upload blocks are unread, so closing resets the connection.
+            drop(peer);
+        }
+        let count = buffer.remaining().min(UPLOAD_BLOCK);
+        buffer.put_slice(&vec![b'x'; count]);
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn an_early_reply_is_reported_when_the_upload_hits_a_broken_pipe() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let adapter = adapter(&listener)?;
+    let (handover, peer_socket) = mpsc::channel();
+    let peer = async {
+        let stream = headers_for(&listener, OVERSIZED_MESSAGE).await?;
+        let mut stream = stream.into_inner();
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        stream.flush().await?;
+        // The upload only starts after the 100 reply, so the Message holds the socket first.
+        handover
+            .send(stream.into_std()?)
+            .expect("the Message is waiting for the peer socket");
+        Ok::<(), io::Error>(())
+    };
+    let recipients = ["one@recipient.test".parse().expect("test address")];
+    let mut message = ReplyThenReset {
+        reads: 0,
+        peer: peer_socket,
+    };
+    let token = CancellationToken::new();
+    let outcome = adapter.deliver(DeliveryBatch {
+        envelope_sender: None,
+        recipients: &recipients,
+        message: &mut message,
+        message_length: OVERSIZED_MESSAGE,
+        has_8bit_body: false,
+        handoff_permission: Box::new(|_| panic!("early refusal must never authorize handoff")),
+        cancellation: &token,
+    });
+    let (outcome, peer) = tokio::join!(outcome, peer);
+    peer?;
+    assert!(
+        message.reads >= ReplyThenReset::RESETS_AT,
+        "the upload never reached the peer's departure"
+    );
+    // The Relay's reply, not the broken pipe (which would be a temporary `io` failure).
+    let BatchOutcome::Recipients(outcomes) = outcome else {
+        panic!("expected recipient outcomes, got {outcome:?}");
+    };
+    assert!(
+        matches!(
+            &outcomes[..],
+            [RecipientOutcome::Permanent(DeliveryFailure {
+                stage: haku_telemetry::redact::ReplyStage::Data,
+                reason: DeliveryReason::Rejected,
+                smtp_code: Some(552),
+                ..
+            })]
+        ),
+        "{outcomes:?}"
+    );
     Ok(())
 }

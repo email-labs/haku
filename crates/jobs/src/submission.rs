@@ -408,3 +408,58 @@ impl<'a> DeliveryQueue<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        num::NonZeroU32,
+        time::{Duration, SystemTime},
+    };
+
+    use uuid::Uuid;
+
+    use super::DeliveryQueue;
+    use crate::{
+        claims::{Eligibility, reserve},
+        retry::RetryPolicy,
+        test_registry::{MICROS_PER_SECOND, Result, WINDOW_SECONDS, insert_job, with_private_jobs},
+    };
+
+    #[tokio::test]
+    async fn allocate_refuses_a_job_whose_retry_window_closed_after_reserve() -> Result<()> {
+        with_private_jobs(|registry| async move {
+            let (job, instance) = insert_job(&registry, Some(0)).await?;
+            let policy = RetryPolicy {
+                window: Duration::from_secs(u64::from(WINDOW_SECONDS)),
+                ..RetryPolicy::default()
+            };
+            let queue_at = |seconds: u32| {
+                DeliveryQueue::new(&registry, Uuid::new_v4(), NonZeroU32::MIN, policy)
+                    .at(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(seconds)))
+            };
+            let open = queue_at(WINDOW_SECONDS - 1);
+            let closed = queue_at(WINDOW_SECONDS);
+
+            // The Job is reserved while the window is open, then the window closes.
+            let mut tx = registry.begin().await?;
+            let eligibility = Eligibility {
+                now: Some(i64::from(WINDOW_SECONDS - 1) * MICROS_PER_SECOND),
+                window: Some(f64::from(WINDOW_SECONDS)),
+            };
+            assert!(reserve(&mut tx, job, instance, eligibility).await?);
+            assert!(
+                closed.allocate(&mut tx, job, instance).await?.is_none(),
+                "a Job whose window closed after reserve is not delivered"
+            );
+            tx.rollback().await?;
+
+            // The same locked Job is claimed while the window is still open.
+            let mut tx = registry.begin().await?;
+            assert!(reserve(&mut tx, job, instance, eligibility).await?);
+            assert!(open.allocate(&mut tx, job, instance).await?.is_some());
+            tx.rollback().await?;
+            Ok(())
+        })
+        .await
+    }
+}

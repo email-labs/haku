@@ -8,3 +8,6 @@ pub mod progress;
 pub mod retry;
 pub mod submission;
 pub mod test_send;
+
+#[cfg(test)]
+mod test_registry;

@@ -163,76 +163,76 @@ pub(crate) async fn owns_domain(
 
 #[cfg(test)]
 mod tests {
-    use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions};
-    use uuid::Uuid;
+    use sqlx::AssertSqlSafe;
 
     use super::{Eligibility, JobKind, candidate, reserve};
+    use crate::test_registry::{
+        MICROS_PER_SECOND, Result, WINDOW_SECONDS, insert_job, with_private_jobs,
+    };
 
-    type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+    #[tokio::test]
+    async fn reserve_refuses_a_job_whose_retry_window_closed_after_selection() -> Result<()> {
+        with_private_jobs(|registry| async move {
+            let (job, instance) = insert_job(&registry, Some(0)).await?;
+            // The injected clock reads the same instant in both steps except where the test
+            // moves it across the window's end.
+            let at = |seconds: u32| Eligibility {
+                now: Some(i64::from(seconds) * MICROS_PER_SECOND),
+                window: Some(f64::from(WINDOW_SECONDS)),
+            };
+            let mut tx = registry.begin().await?;
+            let picked =
+                candidate(&mut tx, &[], 1, JobKind::Submission, at(WINDOW_SECONDS - 1)).await?;
+            assert_eq!(picked, Some((job, instance)), "selected inside the window");
+            // The window closes between selection and locking: the Job is not claimed.
+            assert!(
+                !reserve(&mut tx, job, instance, at(WINDOW_SECONDS)).await?,
+                "reserve is authoritative once the window has closed"
+            );
+            tx.rollback().await?;
+
+            // The same Job is reservable while the window is still open.
+            let mut tx = registry.begin().await?;
+            assert!(reserve(&mut tx, job, instance, at(WINDOW_SECONDS - 1)).await?);
+            tx.rollback().await?;
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn reserve_refuses_a_candidate_that_stopped_being_eligible() -> Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
-            return Ok(());
-        };
-        let admin = PgPool::connect(&url).await?;
-        // A private queue keeps other tests' claims away from the Job.
-        let schema = format!("claims_{}", Uuid::new_v4().simple());
-        sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-            .execute(&admin)
-            .await?;
-        let options: PgConnectOptions = url.parse()?;
-        let registry =
-            PgPool::connect_with(options.options([("search_path", format!("{schema},public"))]))
+        with_private_jobs(|registry| async move {
+            // What another Worker or the clock can commit between selection and locking.
+            for change in [
+                "due_at = 'infinity', claimed_by = NULL, claim_expires_at = NULL",
+                "due_at = clock_timestamp() + interval '30 minutes'",
+                "expires_at = clock_timestamp()",
+                "created_at = clock_timestamp() - interval '2 hours'",
+            ] {
+                let (job, instance) = insert_job(&registry, None).await?;
+                let eligibility = Eligibility {
+                    now: None,
+                    window: Some(f64::from(WINDOW_SECONDS)),
+                };
+                let mut tx = registry.begin().await?;
+                let picked = candidate(&mut tx, &[], 1, JobKind::Submission, eligibility).await?;
+                assert_eq!(picked, Some((job, instance)), "{change}");
+                sqlx::query(AssertSqlSafe(format!(
+                    "UPDATE jobs SET {change} WHERE job_id = $1"
+                )))
+                .bind(job)
+                .execute(&registry)
                 .await?;
-        sqlx::query("CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL)")
-            .execute(&registry)
-            .await?;
-
-        // What another Worker or the clock can commit between selection and locking.
-        for change in [
-            "due_at = 'infinity', claimed_by = NULL, claim_expires_at = NULL",
-            "due_at = clock_timestamp() + interval '30 minutes'",
-            "expires_at = clock_timestamp()",
-            "created_at = clock_timestamp() - interval '2 hours'",
-        ] {
-            let (job, instance) = (Uuid::new_v4(), Uuid::new_v4());
-            sqlx::query(
-                "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
-                                   message_object, message_size, envelope_sender, recipients,
-                                   expires_at)
-                 VALUES ($1, $2, 'jobs.example.test', 'synthetic', $1::uuid::text, 'object', 12,
-                         'from@jobs.example.test', '{}', clock_timestamp() + interval '1 hour')",
-            )
-            .bind(job)
-            .bind(instance)
-            .execute(&registry)
-            .await?;
-            let eligibility = Eligibility {
-                now: None,
-                window: Some(3600.0),
-            };
-            let mut tx = registry.begin().await?;
-            let picked = candidate(&mut tx, &[], 1, JobKind::Submission, eligibility).await?;
-            assert_eq!(picked, Some((job, instance)), "{change}");
-            sqlx::query(AssertSqlSafe(format!(
-                "UPDATE jobs SET {change} WHERE job_id = $1"
-            )))
-            .bind(job)
-            .execute(&registry)
-            .await?;
-            assert!(
-                !reserve(&mut tx, job, instance, eligibility).await?,
-                "{change}"
-            );
-            tx.rollback().await?;
-            sqlx::query("DELETE FROM jobs").execute(&registry).await?;
-        }
-
-        registry.close().await;
-        sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-            .execute(&admin)
-            .await?;
-        Ok(())
+                assert!(
+                    !reserve(&mut tx, job, instance, eligibility).await?,
+                    "{change}"
+                );
+                tx.rollback().await?;
+                sqlx::query("DELETE FROM jobs").execute(&registry).await?;
+            }
+            Ok(())
+        })
+        .await
     }
 }
