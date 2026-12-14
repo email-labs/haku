@@ -13,7 +13,7 @@ export function StatTileFigures() {
         trendLabel="Mail received per day, last 14 days"
       />
       <StatTile
-        label="Bounce rate"
+        label="Failure rate"
         value="1.2%"
         delta={-8}
         deltaGood="down"

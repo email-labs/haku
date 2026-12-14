@@ -120,7 +120,7 @@ const activityMore: typeof activity = [
   { at: "08:55", text: "support@mail.studio created", state: "ok" },
   { at: "08:30", text: "SPF record verified on acme.dev", state: "ok" },
   { at: "08:12", text: "Mail for unknown@example.com was rejected", state: "info" },
-  { at: "07:40", text: "DKIM key rotated for acme.dev", state: "ok" },
+  { at: "07:40", text: "DKIM selector rotated for acme.dev", state: "ok" },
   { at: "07:02", text: "billing@example.com changed its password", state: "info" },
   { at: "Tue", text: "mail.studio added", state: "ok" },
   { at: "Tue", text: "MX record not found on mail.studio", state: "failing" },
