@@ -210,6 +210,8 @@ A source Message with a CR not followed by LF, or an LF not preceded by CR, is r
 
 ### Submission validation and replies
 
+Submission refuses a Message with a space or tab between any top-level header field name and its colon, such as `Subject : hi`. Compute checks the source before preparing or signing the Message because DKIM header selection can omit fields written in this obsolete form. [RFC 5322 §4.5](https://www.rfc-editor.org/rfc/rfc5322#section-4.5)
+
 For SMTP, validate the envelope sender at `MAIL FROM` and each recipient at `RCPT TO`. Check the Message's `From` after `DATA`. Require the envelope sender and the single `From` address to match the authenticated Mail Account. The SMTP client can continue with the recipients accepted at `RCPT TO`.
 
 JMAP exposes one read-only `Identity` with a stable ID and the Mail Account address. It supports creating a draft with `Email/set` and sending it with `EmailSubmission/set`, and advertises `maxDelayedSend: 0`. The Identity uses the Mail Account ID, and the session advertises an empty `submissionExtensions` map. When the client supplies an envelope, validate it. When it omits the envelope or sends null, derive recipients from `To`, `Cc` and `Bcc`. Derive the envelope sender from `Sender` if present, or from `From`. Use the Identity address if the derived sender is disallowed. The Message still needs one `From` address that matches the Mail Account. An invalid recipient prevents acceptance of that Submission. Drafts use 7-bit-compatible MIME: body values get CRLF line endings, uploaded parts are base64-encoded so their octets survive, and an attached `message/rfc822` must already be 7-bit, since MIME forbids encoding it. Haku hands a Submission off at once, so cancelling one returns `cannotUnsend`. [JMAP submission rules](https://www.rfc-editor.org/rfc/rfc8621.html#section-7)
@@ -224,6 +226,7 @@ A recipient written with an address literal (`user@[192.0.2.1]`) is invalid. Ded
 | More than 100 distinct recipients | `452` for each excess recipient | `tooManyRecipients` with `maxRecipients` |
 | Message exceeds the size limit | `552` | `tooLarge` with `maxSize` |
 | Bare CR or LF in the Message | `550 5.6.0` | `invalidEmail` with a description |
+| Whitespace before a header field colon | `550 5.6.0` | `invalidEmail` with a description |
 | Rolling sending limit reached | `451` | `rateLimit` |
 | Domain sending setup is incomplete | `451` with the reason | `forbiddenToSend` with the reason |
 | Dependency fails before acceptance | `451` | `serverUnavailable` if the method made no changes |

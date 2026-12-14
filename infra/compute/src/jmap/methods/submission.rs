@@ -891,6 +891,14 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
                 reason.as_str(),
             );
         }
+        SubmissionRejection::WhitespaceBeforeHeaderColon => {
+            return item_error(
+                &SetError::invalid_email(
+                    "the Email contains whitespace before a header field colon",
+                ),
+                reason.as_str(),
+            );
+        }
         SubmissionRejection::RateLimit => json!({"type":"rateLimit"}),
         SubmissionRejection::Unavailable => {
             return CreateError::Method(unavailable("prepare_submission"));

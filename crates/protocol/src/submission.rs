@@ -29,8 +29,8 @@ impl fmt::Debug for PreparedMessage {
 ///
 /// # Errors
 ///
-/// Returns a refusal unless the source has only CRLF line endings and there is exactly one From
-/// field with one matching Mail Account address.
+/// Returns a refusal for bare line endings, whitespace before a header field colon, or a
+/// missing, ambiguous or mismatched From address.
 pub fn prepare_submission(
     mail_account: &EmailAddress,
     source: &[u8],
@@ -41,6 +41,9 @@ pub fn prepare_submission(
     // signature exist, on exactly the bytes the sender supplied.
     if has_bare_line_ending(source) {
         return Err(SubmissionRejection::BareLineEnding);
+    }
+    if has_whitespace_before_header_colon(source) {
+        return Err(SubmissionRejection::WhitespaceBeforeHeaderColon);
     }
     let message = MessageParser::new()
         .parse_headers(source)
@@ -73,6 +76,20 @@ pub fn prepare_submission(
         bytes,
         has_8bit_body: !source[message.root_part().offset_body() as usize..].is_ascii(),
     })
+}
+
+// DKIM selects headers by field name before canonicalizing them. Obsolete field names
+// with trailing whitespace can escape selection (RFC 5322 §4.5).
+fn has_whitespace_before_header_colon(source: &[u8]) -> bool {
+    source
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| !line.is_empty() && *line != b"\r")
+        .filter(|line| !matches!(line.first(), Some(b' ' | b'\t')))
+        .any(|line| {
+            line.iter()
+                .position(|&byte| byte == b':')
+                .is_some_and(|colon| matches!(line[..colon].last(), Some(b' ' | b'\t')))
+        })
 }
 
 /// Makes the final CRLF part of the bytes before signing or storage (RFC 5321 §4.1.1.4).
