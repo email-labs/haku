@@ -22,6 +22,8 @@ jobs:
         run: |
           git switch -c "$BRANCH"
           scripts/check-branch-name.sh
+      - name: No merge commits
+        run: scripts/check-no-merges.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
       - name: Commit format
         run: bunx commitlint --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}"
       - name: DCO sign-off
