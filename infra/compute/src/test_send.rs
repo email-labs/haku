@@ -156,7 +156,7 @@ async fn store_job(
         .map_err(|error| internal_error_caused_by("cannot encode Test Send size", error))?;
     let key = compute
         .test_message_storage
-        .put(owner.into(), &bytes)
+        .put_owned(owner.into(), bytes.into())
         .await
         .map_err(|error| internal_error_caused_by("cannot store the Test Send Message", error))?;
     sqlx::query(

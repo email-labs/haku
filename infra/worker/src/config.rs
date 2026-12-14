@@ -11,13 +11,15 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use haku_contract::{
-    DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_DELAY_SECONDS_LIMIT, MAX_RETRY_WINDOW_DAYS_LIMIT,
+    DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_DELAY_SECONDS_LIMIT,
+    MAX_RETRY_WINDOW_DAYS_LIMIT,
 };
+use haku_core::submission::PREPARED_MESSAGE_OVERHEAD;
 use haku_delivery::relay::RelayClient;
 use haku_jobs::{
     activation::LoadedConnection, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
-use haku_storage::MessageStorage;
+use haku_storage::{MessageStorage, parse_http_origin};
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -55,18 +57,8 @@ impl Config {
             .map_err(|_url_error| {
                 anyhow::anyhow!("HAKU_REGISTRY_URL must be a PostgreSQL connection URL")
             })?;
-        let compute_url = reqwest::Url::parse(&setting("HAKU_COMPUTE_URL")?)
-            .context("HAKU_COMPUTE_URL must be an HTTP origin")?;
-        ensure!(
-            matches!(compute_url.scheme(), "http" | "https")
-                && compute_url.host().is_some()
-                && compute_url.username().is_empty()
-                && compute_url.password().is_none()
-                && compute_url.path() == "/"
-                && compute_url.query().is_none()
-                && compute_url.fragment().is_none(),
-            "HAKU_COMPUTE_URL must be an HTTP origin without credentials"
-        );
+        let compute_url = parse_http_origin(&setting("HAKU_COMPUTE_URL")?)
+            .context("HAKU_COMPUTE_URL must be an HTTP(S) origin without credentials")?;
         let compute_secret = SecretString::from(setting("HAKU_WORKER_SECRET")?);
         ensure!(
             compute_secret.expose_secret().len() == SERVICE_SECRET_HEX_LENGTH
@@ -106,9 +98,22 @@ impl Config {
 }
 
 fn message_storage() -> Result<MessageStorage> {
-    if let Some(store) =
-        MessageStorage::s3_from_settings(optional_setting, std::time::SystemTime::now)?
-    {
+    let max_message_size = optional_setting("HAKU_MAX_MESSAGE_SIZE")?.map_or(
+        Ok(DEFAULT_MAX_MESSAGE_SIZE),
+        |size| {
+            size.parse()
+                .context("HAKU_MAX_MESSAGE_SIZE must be a number of octets")
+        },
+    )?;
+    ensure!(
+        max_message_size > 0,
+        "HAKU_MAX_MESSAGE_SIZE must be positive"
+    );
+    if let Some(store) = MessageStorage::s3_from_settings(
+        env::vars_os(),
+        std::time::SystemTime::now,
+        max_message_size.saturating_add(PREPARED_MESSAGE_OVERHEAD),
+    )? {
         return Ok(store);
     }
     let directory = PathBuf::from(setting("HAKU_MESSAGE_DIRECTORY")?);

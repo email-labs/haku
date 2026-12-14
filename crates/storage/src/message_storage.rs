@@ -3,6 +3,7 @@
 mod s3;
 
 use std::{
+    ffi::OsString,
     fmt,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -14,6 +15,8 @@ use std::{
     time::SystemTime,
 };
 
+use bytes::Bytes;
+use reqwest::Url;
 use sha2::{Digest, Sha256};
 use tokio::{
     fs,
@@ -100,8 +103,56 @@ struct Filesystem {
 
 /// A message object operation failed.
 #[derive(Debug, thiserror::Error)]
-#[error("message storage failed")]
+#[error("Message Storage failed ({:?}).", .0.kind())]
 pub struct MessageStorageError(#[from] std::io::Error);
+
+impl MessageStorageError {
+    /// Reports whether the Message Object was missing.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        self.0.kind() == ErrorKind::NotFound
+    }
+
+    /// Reports whether the backend denied access.
+    #[must_use]
+    pub fn is_permission_denied(&self) -> bool {
+        self.0.kind() == ErrorKind::PermissionDenied
+    }
+
+    /// Reports whether the backend returned invalid or oversized bytes.
+    #[must_use]
+    pub fn is_invalid_data(&self) -> bool {
+        self.0.kind() == ErrorKind::InvalidData
+    }
+
+    /// Reports whether the operation failed with a retryable I/O condition.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.0.kind(),
+            ErrorKind::TimedOut
+                | ErrorKind::WouldBlock
+                | ErrorKind::Interrupted
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionRefused
+        )
+    }
+}
+
+/// Parses an HTTP(S) origin without credentials, a path, a query or a fragment.
+#[must_use]
+pub fn parse_http_origin(value: &str) -> Option<Url> {
+    Url::parse(value).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
 
 impl MessageStorage {
     /// Uses a directory writable by Compute, created on first write.
@@ -113,18 +164,21 @@ impl MessageStorage {
         })))
     }
 
-    /// Configures a remote store when `HAKU_S3_BUCKET` is set.
+    /// Configures S3 Message Storage when `HAKU_S3_BUCKET` is set.
     ///
-    /// The caller owns setting reads and the clock.
+    /// The caller owns setting reads and the clock. The byte limit applies to
+    /// the complete stored Message Object, including any prepared headers.
     ///
     /// # Errors
     ///
     /// Returns an error if settings cannot be read or S3 configuration is invalid.
-    pub fn s3_from_settings<E: From<S3ConfigError>>(
-        setting: impl Fn(&str) -> Result<Option<String>, E>,
+    pub fn s3_from_settings(
+        settings: impl IntoIterator<Item = (OsString, OsString)>,
         now: fn() -> SystemTime,
-    ) -> Result<Option<Self>, E> {
-        Ok(S3::from_settings(setting, now)?.map(|store| Self(Backend::S3(store))))
+        max_message_size: u64,
+    ) -> Result<Option<Self>, S3ConfigError> {
+        Ok(S3::from_settings(settings, now, max_message_size)?
+            .map(|store| Self(Backend::S3(store))))
     }
 
     /// Uses a separate namespace for Test Send objects.
@@ -133,7 +187,7 @@ impl MessageStorage {
         let namespace = haku_contract::TEST_SEND_DIRECTORY;
         match &self.0 {
             Backend::Filesystem(store) => Self::new(store.directory.join(namespace)),
-            Backend::S3(store) => Self(Backend::S3(store.in_namespace(namespace))),
+            Backend::S3(store) => Self(Backend::S3(store.test_sends())),
         }
     }
 
@@ -150,9 +204,33 @@ impl MessageStorage {
         let key = MessageObjectKey::of(bytes);
         match &self.0 {
             Backend::Filesystem(store) => store.put(instance_id, &key, bytes).await?,
-            Backend::S3(store) => store.put(instance_id, &key, bytes).await?,
+            Backend::S3(store) => {
+                store
+                    .put(instance_id, &key, Bytes::copy_from_slice(bytes))
+                    .await?;
+            }
         }
         Ok(key)
+    }
+
+    /// Stores owned bytes durably without copying the bytes for an S3 upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backend cannot store the bytes durably.
+    pub async fn put_owned(
+        &self,
+        instance_id: InstanceId,
+        bytes: Bytes,
+    ) -> Result<MessageObjectKey, MessageStorageError> {
+        match &self.0 {
+            Backend::Filesystem(_) => self.put(instance_id, &bytes).await,
+            Backend::S3(store) => {
+                let key = MessageObjectKey::of(&bytes);
+                store.put(instance_id, &key, bytes).await?;
+                Ok(key)
+            }
+        }
     }
 
     /// Reads a message object of the instance.

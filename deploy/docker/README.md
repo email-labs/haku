@@ -46,15 +46,20 @@ Compose defaults to filesystem Message Storage. To use a bucket, configure the
 same bucket, region and endpoint for Compute and Worker. Compute still uses
 `HAKU_INSTANCE_DIRECTORY` for its SQLite databases. A standalone Worker using
 the filesystem needs `HAKU_MESSAGE_DIRECTORY`. A standalone Worker using S3
-only needs the S3 settings for Message Storage.
+uses the S3 settings below. Set the same `HAKU_MAX_MESSAGE_SIZE` on Compute
+and Worker so Worker can read all accepted Messages, including prepared
+headers. Leave all `HAKU_S3_*` settings unset to use the filesystem.
 
 | Setting | Value |
 | --- | --- |
 | `HAKU_S3_BUCKET` | Existing bucket name. Leave unset for the filesystem. Use a private bucket. |
 | `HAKU_S3_REGION` | AWS bucket region, `auto` for R2, or the configured MinIO region (usually `us-east-1`). |
-| `HAKU_S3_ENDPOINT` | HTTP(S) origin for path-style requests. Defaults to `https://s3.<region>.amazonaws.com`. For R2 use `https://<account-id>.r2.cloudflarestorage.com`. |
+| `HAKU_S3_ENDPOINT` | HTTP(S) origin for path-style requests. Defaults to `https://s3.<region>.amazonaws.com`. Required with region `auto`. For R2 use `https://<account-id>.r2.cloudflarestorage.com`. |
 | `HAKU_S3_ACCESS_KEY_ID`, `HAKU_S3_SECRET_ACCESS_KEY` | Required credentials when the bucket is set. Use HTTPS for remote endpoints. |
 | `HAKU_S3_SESSION_TOKEN` | Include when using temporary credentials. Restart the services with fresh credentials before they expire. |
+
+AWS deployments currently require static or externally rotated credentials.
+Restart Compute and Worker when replacing their credentials.
 
 Provision the bucket before starting Haku. Compute needs GetObject and PutObject
 under `messages/`, plus DeleteObject under `messages/test-sends/`. Worker needs
@@ -62,7 +67,35 @@ GetObject under `messages/`. When deploying the services separately, give them
 credentials scoped to their respective permissions. Existing deployments switching
 backends must copy their Message Objects to the new backend with the same keys
 before switching both services. Native Worker buffers each S3 object to verify
-its SHA-256 digest before streaming it to the destination.
+its SHA-256 digest before streaming it to the destination. The read limit
+includes the prepared Message headers. Compute also allows for JMAP uploads and MIME
+encoding in stored drafts.
+
+### Run MinIO with Compose
+
+Add these settings to the deployment's `.env`. Choose a private bucket name
+and your own access key and secret key.
+
+```dotenv
+HAKU_S3_BUCKET=haku-messages
+HAKU_S3_REGION=us-east-1
+HAKU_S3_ENDPOINT=http://minio:9000
+HAKU_S3_ACCESS_KEY_ID=<minio-root-user>
+HAKU_S3_SECRET_ACCESS_KEY=<minio-root-password>
+```
+
+Leave `HAKU_S3_SESSION_TOKEN` unset. Start MinIO and wait for it to provision
+the bucket before starting Haku.
+
+```sh
+docker compose --profile minio up -d --wait minio
+docker compose --profile minio up -d
+```
+
+MinIO uses the Compose network and stores its data in the `minio-data` volume.
+The profile uses the configured S3 credentials as MinIO root credentials.
+For a remotely managed bucket, leave the profile disabled and provision
+separate service credentials with the permissions above.
 
 ### Test the S3 adapter with MinIO
 

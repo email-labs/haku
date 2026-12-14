@@ -90,7 +90,7 @@ Constraints:
 | Native async runtime | Tokio | Direction |
 | Native HTTP services | Axum | Direction |
 | HTTP client | reqwest for service requests, or a target-specific fetch adapter | Direction |
-| Native Message Object requests | reqwest with rustls, using RustCrypto HMAC-SHA-256 and `time` for the S3 Signature Version 4 timestamp | Direction |
+| Native Message Storage requests | reqwest with rustls, RustCrypto HMAC-SHA-256 and `time` for S3 Signature Version 4, and `getrandom` for retry jitter | Direction |
 | Relay HTTP delivery | Tokio TCP with `http` for authority validation and `httparse` for bounded HTTP/1.1 response parsing. Worker keeps the read half available through upload write failures and waits for `100 Continue` before sending the prepared Message. | Direction |
 | TLS | rustls with the aws-lc-rs provider, for Compute’s PostgreSQL connection and, through tokio-rustls, Edge’s protocol services | Direction |
 | Test certificates | rcgen 0.13, in tests only; 0.14 would add a second `base64` | Direction |

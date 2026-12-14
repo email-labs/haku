@@ -13,11 +13,14 @@ use time::OffsetDateTime;
 
 use crate::message_storage::hex;
 
+use super::Region;
+
+/// Algorithm identifier in the `SigV4` authorization header and string to sign.
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 
 #[derive(Debug)]
 pub(super) struct Signer {
-    region: String,
+    region: Region,
     access_key: SecretString,
     secret_key: SecretString,
     session_token: Option<SecretString>,
@@ -26,7 +29,7 @@ pub(super) struct Signer {
 
 impl Signer {
     pub(super) fn new(
-        region: String,
+        region: Region,
         access_key: SecretString,
         secret_key: SecretString,
         session_token: Option<SecretString>,
@@ -84,12 +87,12 @@ impl Signer {
         }
         let request = format!(
             "{method}\n{}\n\n{header_lines}\n{signed}\n{payload}",
-            url.path()
+            canonical_path(url)?
         );
         let signature = self.signature(&request, &date, &timestamp);
-        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let scope = format!("{date}/{}/s3/aws4_request", self.region.0);
         let authorization = format!(
-            "{ALGORITHM} Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
+            "{ALGORITHM} Credential={}/{scope},SignedHeaders={signed},Signature={signature}",
             self.access_key.expose_secret(),
         );
 
@@ -102,17 +105,29 @@ impl Signer {
     }
 
     fn signature(&self, request: &str, date: &str, timestamp: &str) -> String {
-        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let scope = format!("{date}/{}/s3/aws4_request", self.region.0);
         let request_hash = hex(&Sha256::digest(request));
         let to_sign = format!("{ALGORITHM}\n{timestamp}\n{scope}\n{request_hash}");
-        let mut key = hmac(
-            format!("AWS4{}", self.secret_key.expose_secret()).as_bytes(),
-            date,
-        );
-        for component in [self.region.as_str(), "s3", "aws4_request"] {
+        let secret = SecretString::from(format!("AWS4{}", self.secret_key.expose_secret()));
+        let mut key = hmac(secret.expose_secret().as_bytes(), date);
+        for component in [self.region.0.as_str(), "s3", "aws4_request"] {
             key = hmac(&key, component);
         }
         hex(&hmac(&key, &to_sign))
+    }
+}
+
+fn canonical_path(url: &Url) -> io::Result<&str> {
+    let path = url.path();
+    if path.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+    }) {
+        Ok(path)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "S3 Message Storage paths must contain only unreserved URI characters and separators.",
+        ))
     }
 }
 
@@ -124,7 +139,64 @@ fn hmac(key: &[u8], message: &str) -> [u8; 32] {
 
 fn header_value(value: &str, sensitive: bool) -> io::Result<HeaderValue> {
     let mut header = HeaderValue::from_str(value)
-        .map_err(|_error| io::Error::other("invalid S3 signing header"))?;
+        .map_err(|cause| io::Error::other(SigningHeaderError(cause)))?;
     header.set_sensitive(sensitive);
     Ok(header)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Could not encode an S3 Message Storage signing header.")]
+struct SigningHeaderError(#[source] reqwest::header::InvalidHeaderValue);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message_storage::s3::EMPTY_SHA256;
+
+    #[test]
+    fn signatures_match_aws_s3_examples() {
+        // https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html
+        let signer = Signer::new(
+            Region("us-east-1".into()),
+            SecretString::from("AKIAIOSFODNN7EXAMPLE"),
+            SecretString::from("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            None,
+            || SystemTime::UNIX_EPOCH,
+        );
+        let date = "20130524";
+        let timestamp = "20130524T000000Z";
+        let common = format!("x-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{timestamp}\n");
+        let get = format!(
+            "GET\n/test.txt\n\nhost:examplebucket.s3.amazonaws.com\nrange:bytes=0-9\n{common}\nhost;range;x-amz-content-sha256;x-amz-date\n{EMPTY_SHA256}"
+        );
+        let lifecycle = format!(
+            "GET\n/\nlifecycle=\nhost:examplebucket.s3.amazonaws.com\n{common}\nhost;x-amz-content-sha256;x-amz-date\n{EMPTY_SHA256}"
+        );
+        for (request, signature) in [
+            (
+                get,
+                "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
+            ),
+            (
+                lifecycle,
+                "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543",
+            ),
+        ] {
+            assert_eq!(signer.signature(&request, date, timestamp), signature);
+        }
+    }
+
+    #[test]
+    fn canonical_path_allows_unreserved_segments_only() -> Result<(), Box<dyn std::error::Error>> {
+        let origin = "https://example.test";
+        let path = "/test-bucket/messages/test-sends/a-Z_~.0";
+        assert_eq!(
+            canonical_path(&Url::parse(&format!("{origin}{path}"))?)?,
+            path
+        );
+        for path in ["/test sends", "/a+b", "/a%2Fb", "/café", "/a:b"] {
+            assert!(canonical_path(&Url::parse(&format!("{origin}{path}"))?).is_err());
+        }
+        Ok(())
+    }
 }

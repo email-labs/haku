@@ -265,7 +265,7 @@ async fn upload_for(
     let media_type = upload_media_type(headers);
     let key = compute
         .message_storage
-        .put(signed_in.instance_id, &bytes)
+        .put_owned(signed_in.instance_id, bytes)
         .await
         .map_err(|cause| {
             internal_error_caused_by("cannot store uploaded blob", cause).into_response()

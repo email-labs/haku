@@ -900,6 +900,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
  "haku-contract",
  "haku-core",
  "hmac",

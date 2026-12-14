@@ -259,8 +259,12 @@ impl SubmissionDelivery {
         ) else {
             return failed(ReplyStage::Data, "invalid_message_object_reference");
         };
-        let Ok(mut message) = self.storage.open(claim.instance_id.into(), &key).await else {
-            return failed(ReplyStage::Data, "message_object_unavailable");
+        let mut message = match self.storage.open(claim.instance_id.into(), &key).await {
+            Ok(message) => message,
+            Err(error) => {
+                let reason = crate::message_storage_failure(claim.instance_id, &error);
+                return failed(ReplyStage::Data, reason);
+            }
         };
         let mut domain_check_failure = None;
         let failure = &mut domain_check_failure;

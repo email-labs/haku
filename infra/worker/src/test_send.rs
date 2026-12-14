@@ -302,8 +302,12 @@ impl Worker {
         let Ok(message_length) = u64::try_from(claim.message_size) else {
             return failed(ReplyStage::Data, "invalid_message_size");
         };
-        let Ok(mut message) = self.storage.open(claim.instance_id.into(), &key).await else {
-            return failed(ReplyStage::Data, "message_object_unavailable");
+        let mut message = match self.storage.open(claim.instance_id.into(), &key).await {
+            Ok(message) => message,
+            Err(error) => {
+                let reason = crate::message_storage_failure(claim.instance_id, &error);
+                return failed(ReplyStage::Data, reason);
+            }
         };
         let batch = DeliveryBatch {
             envelope_sender: Some(&envelope.sender),

@@ -28,6 +28,17 @@ pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
 pub(crate) const DEFAULT_SUBMISSION_RETENTION: u64 =
     DEFAULT_SUBMISSION_RETENTION_DAYS as u64 * SECONDS_PER_DAY.unsigned_abs();
 
+/// Allows for quoted-printable escapes and MIME line wrapping in stored JMAP drafts.
+const MIME_ENCODING_EXPANSION: u64 = 4;
+
+fn message_object_limit(max_message_size: u64) -> u64 {
+    let limits = crate::jmap::LIMITS;
+    let jmap_draft = (limits.max_size_request + limits.max_size_upload) * MIME_ENCODING_EXPANSION;
+    max_message_size
+        .saturating_add(haku_core::submission::PREPARED_MESSAGE_OVERHEAD)
+        .max(jmap_draft)
+}
+
 /// Compute's deployment settings.
 pub(crate) struct Config {
     pub(crate) bind: SocketAddr,
@@ -62,8 +73,6 @@ impl Config {
                 anyhow::anyhow!("HAKU_REGISTRY_URL must be a PostgreSQL connection URL")
             })?;
         let instance_directory = PathBuf::from(setting("HAKU_INSTANCE_DIRECTORY")?);
-        let remote_message_storage =
-            MessageStorage::s3_from_settings(optional_setting, std::time::SystemTime::now)?;
         let control_plane_secret = service_secret("HAKU_CONTROL_PLANE_SECRET")?;
         let edge_secret = service_secret("HAKU_EDGE_SECRET")?;
         ensure!(
@@ -77,6 +86,11 @@ impl Config {
             "HAKU_WORKER_SECRET must differ from the control-plane and Edge secrets"
         );
         let max_message_size = message_size(optional_setting("HAKU_MAX_MESSAGE_SIZE")?)?;
+        let remote_message_storage = MessageStorage::s3_from_settings(
+            env::vars_os(),
+            std::time::SystemTime::now,
+            message_object_limit(max_message_size),
+        )?;
         let key_encryption_key =
             key_encryption_key(optional_setting("HAKU_DKIM_KEY_ENCRYPTION_KEY")?)?;
         let dns_server = optional_setting("HAKU_DKIM_DNS_SERVER")?
