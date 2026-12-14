@@ -1,0 +1,43 @@
+# Deferred dependency and mail compatibility questions
+
+Research date: 2026-12-14. This note records evidence for four GitHub issues. Haku's current policies are in the [stack](../stack.md), [architecture](../architecture.md) and [ADRs](../adr/).
+
+## Remix Icon licensing ([#170](https://github.com/hotkeyemail/haku/issues/170))
+
+Haku pins `@remixicon/react` 4.9.0 in [the UI package](../../packages/ui/package.json) and [the website](../../apps/www/package.json). The published package declares Remix Icon License 1.0, and the matching source tag carries the licence text. Sections 2.1–2.3 allow functional or decorative icons in larger software products. Sections 3.1–3.3 restrict standalone distribution, competing icon sets and brand-identity uses. Upstream dates the new terms to January 2026 and describes its previous terms as Apache 2.0 with supplemental terms, so an earlier 4.x version would require its own licence review. [Package metadata](https://registry.npmjs.org/@remixicon/react/4.9.0) · [Tagged licence](https://github.com/Remix-Design/RemixIcon/blob/v4.9.0/License) · [Upstream notice](https://github.com/Remix-Design/RemixIcon/issues/1069)
+
+AGPL-3.0 §§5(c), 7 and 10 require AGPL rights for the combined covered work and limit additional restrictions. The restrictions on standalone redistribution and competing icon sets conflict with those rights for icons incorporated into the covered work. The separate-work aggregation provision in §5 is fact-specific. Permission for ordinary app use under Remix's own terms leaves Haku's compatibility requirement unresolved for any proposed separate-asset distribution. Haku currently imports the React icons directly and [ADR 0003](../adr/0003-agpl-with-apache-sdk.md) requires compatible dependencies before adoption. [AGPL-3.0 licence text](../../LICENSE)
+
+**Triage — ready for a maintainer decision.** The current licence fails the compatibility requirement for treating the icons as part of the AGPL-covered work. Choose a replacement under compatible terms or obtain an explicit compatible grant for the installed version before promoting the dependency. The maintainer owns the icon-set choice.
+
+### Watching
+
+A compatible upstream licence or an explicit alternate grant would change the adoption decision.
+
+## Obsolete header whitespace and outbound DKIM ([#188](https://github.com/hotkeyemail/haku/issues/188))
+
+RFC 5322 §4 and §4.5 require conformant receivers to parse obsolete syntax, including optional spaces or tabs between the field name and colon. Conformant generators use the modern syntax. DKIM relaxed header canonicalization removes whitespace around the colon for hashing. DKIM selects fields by name, signs From, and can protect against addition of repeated fields by listing a name more times than it occurs. [RFC 5322 §4](https://www.rfc-editor.org/rfc/rfc5322#section-4) · [RFC 5322 §4.5](https://www.rfc-editor.org/rfc/rfc5322#section-4.5) · [RFC 6376 §3.4.2](https://www.rfc-editor.org/rfc/rfc6376#section-3.4.2) · [RFC 6376 §5.4](https://www.rfc-editor.org/rfc/rfc6376#section-5.4)
+
+Haku uses relaxed canonicalization and builds `h=` inputs from parsed header presence. The pinned `mail-auth` 0.17.0 iterator returns the raw name up to the colon. The signer compares that name case-insensitively with the configured names before canonicalization, and the verifier also makes literal case-insensitive name comparisons when selecting fields. Changing only Haku's presence lookup would leave the downstream mismatch. This follows from source inspection. [Haku signer](../../crates/auth/src/dkim.rs) · [Pinned parser](https://docs.rs/crate/mail-auth/0.17.0/source/src/headers/parse.rs) · [Pinned signer selection](https://docs.rs/crate/mail-auth/0.17.0/source/src/dkim/canonicalize.rs) · [Pinned verifier selection](https://docs.rs/crate/mail-auth/0.17.0/source/src/dkim/verify.rs)
+
+**Triage — ready for a maintainer decision.** Preserving the submitted bytes requires whitespace-aware selection and interoperable verification, with canonical names in `h=`. Normalizing before signing requires delivering those same normalized bytes on every outbound path and deciding how to handle existing signatures. Rejecting obsolete syntax is a Submission policy choice with client compatibility consequences. For either signing approach, extend the [existing SMTP verification fixture](../../crates/auth/tests/dkim_smtp.rs) with a pre-colon whitespace field, assert that the field is covered and the critical-name oversigning count is correct, and verify that changing its value invalidates the signature.
+
+## Bare CR and LF on inbound SMTP ([#187](https://github.com/hotkeyemail/haku/issues/187))
+
+RFC 5321 §2.3.8 requires SMTP clients to avoid bare CR and LF in text and implementations to recognize only CRLF as the line terminator. Section 4.1.1.4 specifically forbids treating a bare-LF sequence as the DATA terminator. RFC 5322 separately requires CRLF in the modern body grammar and provides an obsolete body grammar for parsers. Postfix's default `normalize` preserves strict DATA termination and treats other bare LF as line endings. Its configurable `reject` mode rejects bare LF. The setting documents LF handling and leaves bare CR as a separate question for Haku. [RFC 5321 §2.3.8](https://www.rfc-editor.org/rfc/rfc5321#section-2.3.8) · [RFC 5321 §4.1.1.4](https://www.rfc-editor.org/rfc/rfc5321#section-4.1.1.4) · [RFC 5322 §3.5](https://www.rfc-editor.org/rfc/rfc5322#section-3.5) · [RFC 5322 §4.1](https://www.rfc-editor.org/rfc/rfc5322#section-4.1) · [Postfix configuration reference](https://www.postfix.org/postconf.5.html#smtpd_forbid_bare_newline)
+
+Edge already uses strict DATA framing, while inbound storage can receive nonconforming bytes inside the framed DATA. Rejection would improve conformance and cost delivery for affected senders. Normalization would change the bytes Compute authenticates or stores, depending on placement, with possible effects on DKIM verification. Retaining those bytes preserves input for inbound authentication and leaves downstream interpretation dependent on the consumer. Haku's outbound validation already refuses such content. [Inbound architecture](../architecture.md#inbound-mail) · [Outbound validation](../../crates/protocol/src/submission.rs) · [RFC 6376 §3.4](https://www.rfc-editor.org/rfc/rfc6376#section-3.4)
+
+**Triage — keep deferred.** The issue explicitly waits for an affected sender or operator request, and the issue record contains neither. The current framing already addresses the terminator requirement. Evidence of an interoperability problem would inform whether to reject, normalize, or retain the bytes.
+
+## Exact Effect and Drizzle pins ([#137](https://github.com/hotkeyemail/haku/issues/137))
+
+The [API manifest](../../apps/api/package.json) pins `effect` and `@effect/sql-pg` at 4.2.0 and `drizzle-orm` and `drizzle-kit` at 1.0.0-rc.6. Effect 4 is released as stable, while the v4 migration guide explicitly lists `http-api` and `sql` as unstable and allows breaking changes in minor releases for unstable APIs. It also recommends matching Effect and adapter versions. The Effect 4.1 notes give a concrete SQL import move. The 4.2.0 PostgreSQL adapter's `^4.2.0` peer range describes install eligibility. The guide's matching-version recommendation gives a stronger integration constraint. [Effect v4 migration guide](https://github.com/Effect-TS/effect/blob/main/MIGRATION.md) · [Effect 4.1 notes](https://effect.website/blog/releases/effect/41) · [PostgreSQL adapter package metadata](https://registry.npmjs.org/@effect/sql-pg/4.2.0)
+
+Drizzle's joint ORM and Kit release notes identify 1.0.0-rc.6 as a release candidate. On the research date, npm still reports that version under the `rc` tags, with `latest` at ORM 0.45.4 and Kit 0.31.11. The ORM's broad Effect peer ranges allow installing it with Effect 4 but give no stable Drizzle 1.0 release or stable HttpApi/SQL contract. [Drizzle rc.6 release notes](https://orm.drizzle.team/docs/latest-releases/drizzle-orm-v1rc6) · [ORM registry](https://registry.npmjs.org/drizzle-orm) · [Kit registry](https://registry.npmjs.org/drizzle-kit) · [ORM rc.6 metadata](https://registry.npmjs.org/drizzle-orm/1.0.0-rc.6)
+
+**Triage — keep deferred.** The stability trigger in the issue remains unmet. Keep the four coordinated pins described in the [stack](../stack.md#control-plane).
+
+### Watching
+
+Revisit when Effect promotes the HttpApi and SQL surfaces Haku uses to stable and Drizzle ships stable 1.0 releases for ORM and Kit. At that point, check the matched adapter versions, Drizzle peer dependencies and migration tooling before choosing version ranges.
