@@ -2,6 +2,8 @@
 
 `@haku/ui` is licensed AGPL-3.0-only. Parts of it are derived from the projects below, which keep their own licences. Any build that ships these files, such as the console, must carry this notice.
 
+A build carries it by adding the `thirdPartyNotices()` plugin from [`src/vite/third-party-notices.ts`](src/vite/third-party-notices.ts) to its Vite config. The plugin copies this file to `THIRD_PARTY_NOTICES.md` at the root of the client build. `apps/www` does this, so `apps/www/dist/client/THIRD_PARTY_NOTICES.md` is this notice.
+
 ## dithercn
 
 Source: <https://github.com/opencoredev/dithercn> at commit `8fcfc1955abca346b4bff62bdbd8fc609ede80f6`, installed through its shadcn registry (<https://dithercn.dev>) and since modified.
