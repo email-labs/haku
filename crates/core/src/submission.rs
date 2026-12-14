@@ -63,6 +63,8 @@ pub enum SubmissionRejection {
     TooLarge,
     /// The Message contains a CR not followed by LF or an LF not preceded by CR.
     BareLineEnding,
+    /// A Message header field name is followed by whitespace before the colon.
+    WhitespaceBeforeHeaderColon,
     /// A Mail Account or Instance reached its rolling sending limit.
     RateLimit,
     /// The Domain has no Sending Activation.
@@ -99,6 +101,7 @@ impl SubmissionRejection {
             Self::TooManyRecipients => "too_many_recipients",
             Self::TooLarge => "too_large",
             Self::BareLineEnding => "bare_line_ending",
+            Self::WhitespaceBeforeHeaderColon => "whitespace_before_header_colon",
             Self::RateLimit => "rate_limit",
             Self::NoActivation => "no_activation",
             Self::NotVerified => "not_verified",

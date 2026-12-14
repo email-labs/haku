@@ -216,6 +216,39 @@ fn a_bare_line_ending_refusal_is_permanent_after_data() {
 }
 
 #[test]
+fn whitespace_before_a_header_colon_is_refused_after_data() {
+    use haku_core::submission::SubmissionOutcome;
+    use haku_protocol::submission::prepare_submission;
+
+    let mut session = submission(true);
+    reply(&mut session, "EHLO client.example\r\n");
+    sign_in(&mut session);
+    let account = "mail@example.test".parse().expect("valid address");
+
+    for header in ["Subject : hi", "X-Example\t: hi"] {
+        assert!(reply(&mut session, "MAIL FROM:<mail@example.test>\r\n").starts_with("250 "));
+        assert!(reply(&mut session, "RCPT TO:<a@outside.test>\r\n").starts_with("250 "));
+        exchange(&mut session, "DATA\r\n");
+        let input = format!("From: mail@example.test\r\n{header}\r\n\r\nbody\r\n.\r\n");
+        let events = exchange(&mut session, &input);
+        let [Event::MessageData(source), Event::MessageEnded] = events.as_slice() else {
+            panic!("expected complete DATA, got {events:?}");
+        };
+        let reason = prepare_submission(&account, source, b"")
+            .expect_err("whitespace before a field colon must be refused");
+        session.submission_finished(SubmissionOutcome::Rejected(reason));
+        assert_eq!(
+            reply(&mut session, ""),
+            "550 5.6.0 Message contains whitespace before a header field colon\r\n"
+        );
+    }
+
+    let source =
+        b"From: mail@example.test\r\nSubject: hi\r\n\tcontinued : text\r\n\r\nSubject : body\r\n";
+    assert!(prepare_submission(&account, source, b"").is_ok());
+}
+
+#[test]
 fn size_is_checked_for_both_declared_and_undeclared_data() {
     let mut session = submission(true);
     reply(&mut session, "EHLO client.example\r\n");
