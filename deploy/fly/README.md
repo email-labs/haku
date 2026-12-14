@@ -246,7 +246,7 @@ bun src/sending.ts status
 
 ## Changing this template
 
-From the repository root, run `python3 deploy/fly/check-config.py` and
-`bash -n deploy/fly/start.sh`. With Fly credentials, also run
+From the repository root, run `python3 deploy/fly/check-config.py` (needs
+Python 3.11 or newer) and `bash -n deploy/fly/start.sh`. With Fly credentials, also run
 `fly config validate --strict --config deploy/fly/fly.toml`, then repeat the
 checks in [step 5](#5-point-dns-at-haku) against a test deployment.
