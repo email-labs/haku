@@ -7,7 +7,7 @@ use haku_auth::dkim::KeyEncryptionKey;
 use haku_contract::{
     DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_WINDOW_DAYS_LIMIT,
 };
-use haku_storage::{RetentionSeconds, SendingLimits};
+use haku_storage::{MessageStorage, RetentionSeconds, SendingLimits};
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgConnectOptions;
@@ -33,6 +33,7 @@ pub(crate) struct Config {
     pub(crate) bind: SocketAddr,
     pub(crate) registry: PgConnectOptions,
     pub(crate) instance_directory: PathBuf,
+    pub(crate) remote_message_storage: Option<MessageStorage>,
     pub(crate) control_plane_secret: SecretString,
     pub(crate) edge_secret: SecretString,
     pub(crate) worker_secret: SecretString,
@@ -61,6 +62,8 @@ impl Config {
                 anyhow::anyhow!("HAKU_REGISTRY_URL must be a PostgreSQL connection URL")
             })?;
         let instance_directory = PathBuf::from(setting("HAKU_INSTANCE_DIRECTORY")?);
+        let remote_message_storage =
+            MessageStorage::s3_from_settings(optional_setting, std::time::SystemTime::now)?;
         let control_plane_secret = service_secret("HAKU_CONTROL_PLANE_SECRET")?;
         let edge_secret = service_secret("HAKU_EDGE_SECRET")?;
         ensure!(
@@ -101,6 +104,7 @@ impl Config {
             bind,
             registry,
             instance_directory,
+            remote_message_storage,
             control_plane_secret,
             edge_secret,
             worker_secret,

@@ -36,7 +36,7 @@ pub use jmap_write::{
 };
 pub use mailboxes::{MailboxContents, MailboxEntry, ReadMailboxError};
 pub use message_storage::{
-    InvalidMessageObjectKey, MessageObjectKey, MessageStorage, MessageStorageError,
+    InvalidMessageObjectKey, MessageObjectKey, MessageStorage, MessageStorageError, S3ConfigError,
 };
 pub use read::{
     ChangeLog, DataType, EmailFilter, EmailQuery, EmailQueryResult, EmailRow, EmailSnapshot,

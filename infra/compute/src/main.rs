@@ -78,11 +78,16 @@ struct Compute {
 async fn main() -> Result<()> {
     let config = Config::read()?;
     config.logging.install()?;
-    let message_directory = config.instance_directory.join("messages");
-    let test_message_directory = message_directory.join(haku_contract::TEST_SEND_DIRECTORY);
-    tokio::fs::create_dir_all(&test_message_directory)
-        .await
-        .context("cannot create Message Storage under HAKU_INSTANCE_DIRECTORY")?;
+    let message_storage = if let Some(store) = config.remote_message_storage {
+        store
+    } else {
+        let directory = config.instance_directory.join("messages");
+        tokio::fs::create_dir_all(directory.join(haku_contract::TEST_SEND_DIRECTORY))
+            .await
+            .context("cannot create Message Storage under HAKU_INSTANCE_DIRECTORY")?;
+        MessageStorage::new(directory)
+    };
+    let test_message_storage = message_storage.test_sends();
     // Driver errors can include deployment credentials or connection details.
     let registry = PgPoolOptions::new()
         .acquire_timeout(REGISTRY_ACQUIRE_TIMEOUT)
@@ -115,8 +120,8 @@ async fn main() -> Result<()> {
         ),
         mail_changes: changes::listen(registry.clone()),
         registry,
-        message_storage: MessageStorage::new(message_directory),
-        test_message_storage: MessageStorage::new(test_message_directory),
+        message_storage,
+        test_message_storage,
         databases: InstanceDatabases::new(config.instance_directory),
         max_message_size: config.max_message_size,
         stand_in_password_hash,

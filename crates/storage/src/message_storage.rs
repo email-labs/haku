@@ -1,15 +1,27 @@
-//! Message objects on the local filesystem.
+//! Content-addressed Message Objects on the filesystem or an S3-compatible service.
+
+mod s3;
 
 use std::{
     fmt,
     io::ErrorKind,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::SystemTime,
 };
 
 use sha2::{Digest, Sha256};
-use tokio::{fs, io::AsyncWriteExt};
+use tokio::{
+    fs,
+    io::{AsyncRead, AsyncWriteExt},
+};
+
+use s3::S3;
+pub use s3::S3ConfigError;
 
 use crate::InstanceId;
 
@@ -35,15 +47,17 @@ impl MessageObjectKey {
     }
 
     fn of(bytes: &[u8]) -> Self {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        Self(
-            Sha256::digest(bytes)
-                .iter()
-                .flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xf)]])
-                .map(char::from)
-                .collect(),
-        )
+        Self(hex(Sha256::digest(bytes).as_slice()))
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xf)]])
+        .map(char::from)
+        .collect()
 }
 
 impl FromStr for MessageObjectKey {
@@ -68,14 +82,23 @@ impl fmt::Display for MessageObjectKey {
     }
 }
 
-/// Message storage on a local filesystem, one directory per instance.
+/// Message storage, scoped to an Instance on every operation.
+#[derive(Clone, Debug)]
+pub struct MessageStorage(Backend);
+
+#[derive(Clone, Debug)]
+enum Backend {
+    Filesystem(Arc<Filesystem>),
+    S3(S3),
+}
+
 #[derive(Debug)]
-pub struct MessageStorage {
+struct Filesystem {
     directory: PathBuf,
     next_partial: AtomicU64,
 }
 
-/// A message object could not be written or read.
+/// A message object operation failed.
 #[derive(Debug, thiserror::Error)]
 #[error("message storage failed")]
 pub struct MessageStorageError(#[from] std::io::Error);
@@ -84,34 +107,123 @@ impl MessageStorage {
     /// Uses a directory writable by Compute, created on first write.
     #[must_use]
     pub fn new(directory: PathBuf) -> Self {
-        Self {
+        Self(Backend::Filesystem(Arc::new(Filesystem {
             directory,
             next_partial: AtomicU64::new(0),
+        })))
+    }
+
+    /// Configures a remote store when `HAKU_S3_BUCKET` is set.
+    ///
+    /// The caller owns setting reads and the clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if settings cannot be read or S3 configuration is invalid.
+    pub fn s3_from_settings<E: From<S3ConfigError>>(
+        setting: impl Fn(&str) -> Result<Option<String>, E>,
+        now: fn() -> SystemTime,
+    ) -> Result<Option<Self>, E> {
+        Ok(S3::from_settings(setting, now)?.map(|store| Self(Backend::S3(store))))
+    }
+
+    /// Uses a separate namespace for Test Send objects.
+    #[must_use]
+    pub fn test_sends(&self) -> Self {
+        let namespace = haku_contract::TEST_SEND_DIRECTORY;
+        match &self.0 {
+            Backend::Filesystem(store) => Self::new(store.directory.join(namespace)),
+            Backend::S3(store) => Self(Backend::S3(store.in_namespace(namespace))),
         }
     }
 
     /// Stores the bytes durably and returns their key.
     ///
-    /// The object and its directory entry are flushed to disk before this
-    /// returns, so the key can be committed to the instance database.
-    ///
     /// # Errors
     ///
-    /// Returns an error if the object cannot be written or flushed.
+    /// Returns an error if the backend cannot store the bytes durably.
     pub async fn put(
         &self,
         instance_id: InstanceId,
         bytes: &[u8],
     ) -> Result<MessageObjectKey, MessageStorageError> {
         let key = MessageObjectKey::of(bytes);
+        match &self.0 {
+            Backend::Filesystem(store) => store.put(instance_id, &key, bytes).await?,
+            Backend::S3(store) => store.put(instance_id, &key, bytes).await?,
+        }
+        Ok(key)
+    }
+
+    /// Reads a message object of the instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the instance has no such object or it cannot be read.
+    pub async fn get(
+        &self,
+        instance_id: InstanceId,
+        key: &MessageObjectKey,
+    ) -> Result<Vec<u8>, MessageStorageError> {
+        Ok(match &self.0 {
+            Backend::Filesystem(store) => fs::read(store.object_path(instance_id, key)).await?,
+            Backend::S3(store) => store.get(instance_id, key).await?,
+        })
+    }
+
+    /// Opens a message for delivery, verifying remote bytes before SMTP can read them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object is missing, unreadable or has invalid remote bytes.
+    pub async fn open(
+        &self,
+        instance_id: InstanceId,
+        key: &MessageObjectKey,
+    ) -> Result<Box<dyn AsyncRead + Send + Unpin>, MessageStorageError> {
+        Ok(match &self.0 {
+            Backend::Filesystem(store) => {
+                Box::new(fs::File::open(store.object_path(instance_id, key)).await?)
+            }
+            Backend::S3(store) => {
+                Box::new(std::io::Cursor::new(store.get(instance_id, key).await?))
+            }
+        })
+    }
+
+    /// Removes an object after the caller has determined that it is no longer referenced.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backend cannot complete the removal.
+    pub async fn remove(
+        &self,
+        instance_id: InstanceId,
+        key: &MessageObjectKey,
+    ) -> Result<(), MessageStorageError> {
+        match &self.0 {
+            Backend::Filesystem(store) => store.remove(instance_id, key).await?,
+            Backend::S3(store) => store.remove(instance_id, key).await?,
+        }
+        Ok(())
+    }
+}
+
+impl Filesystem {
+    async fn put(
+        &self,
+        instance_id: InstanceId,
+        key: &MessageObjectKey,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
         let directory = self.instance_directory(instance_id);
         let path = directory.join(key.as_str());
         match fs::File::open(&path).await {
             Ok(file) => file.sync_all().await?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                self.write_object(&directory, &path, &key, bytes).await?;
+                self.write_object(&directory, &path, key, bytes).await?;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         }
         // A visible object or directory may belong to a writer that has not synced it yet.
         sync_directory(&directory).await?;
@@ -124,7 +236,7 @@ impl MessageStorage {
             };
             sync_directory(path).await?;
         }
-        Ok(key)
+        Ok(())
     }
 
     async fn write_object(
@@ -154,22 +266,20 @@ impl MessageStorage {
         fs::remove_file(partial).await
     }
 
-    /// Reads a message object of the instance.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the instance has no such object or it cannot be read.
-    pub async fn get(
-        &self,
-        instance_id: InstanceId,
-        key: &MessageObjectKey,
-    ) -> Result<Vec<u8>, MessageStorageError> {
-        Ok(fs::read(self.object_path(instance_id, key)).await?)
+    async fn remove(&self, instance_id: InstanceId, key: &MessageObjectKey) -> std::io::Result<()> {
+        match fs::remove_file(self.object_path(instance_id, key)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match sync_directory(&self.instance_directory(instance_id)).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
-    /// Locates a validated Message Object within the given Instance's storage.
-    #[must_use]
-    pub fn object_path(&self, instance_id: InstanceId, key: &MessageObjectKey) -> PathBuf {
+    fn object_path(&self, instance_id: InstanceId, key: &MessageObjectKey) -> PathBuf {
         self.instance_directory(instance_id).join(key.as_str())
     }
 

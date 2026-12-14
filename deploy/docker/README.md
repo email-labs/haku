@@ -40,6 +40,43 @@ needs read access to both files.
 Set `HAKU_EDGE_JMAP_ORIGIN` to the shared hostname's HTTPS origin. Forward
 JMAP traffic to the loopback JMAP port using TLS.
 
+## Message Storage
+
+Compose defaults to filesystem Message Storage. To use a bucket, configure the
+same bucket, region and endpoint for Compute and Worker. Compute still uses
+`HAKU_INSTANCE_DIRECTORY` for its SQLite databases. A standalone Worker using
+the filesystem needs `HAKU_MESSAGE_DIRECTORY`. A standalone Worker using S3
+only needs the S3 settings for Message Storage.
+
+| Setting | Value |
+| --- | --- |
+| `HAKU_S3_BUCKET` | Existing bucket name. Leave unset for the filesystem. Use a private bucket. |
+| `HAKU_S3_REGION` | AWS bucket region, `auto` for R2, or the configured MinIO region (usually `us-east-1`). |
+| `HAKU_S3_ENDPOINT` | HTTP(S) origin for path-style requests. Defaults to `https://s3.<region>.amazonaws.com`. For R2 use `https://<account-id>.r2.cloudflarestorage.com`. |
+| `HAKU_S3_ACCESS_KEY_ID`, `HAKU_S3_SECRET_ACCESS_KEY` | Required credentials when the bucket is set. Use HTTPS for remote endpoints. |
+| `HAKU_S3_SESSION_TOKEN` | Include when using temporary credentials. Restart the services with fresh credentials before they expire. |
+
+Provision the bucket before starting Haku. Compute needs GetObject and PutObject
+under `messages/`, plus DeleteObject under `messages/test-sends/`. Worker needs
+GetObject under `messages/`. When deploying the services separately, give them
+credentials scoped to their respective permissions. Existing deployments switching
+backends must copy their Message Objects to the new backend with the same keys
+before switching both services. Native Worker buffers each S3 object to verify
+its SHA-256 digest before streaming it to the destination.
+
+### Test the S3 adapter with MinIO
+
+From the repository root, start the disposable bucket and run the integration test.
+
+```sh
+docker compose -p haku-s3-test -f deploy/docker/minio-test.compose.yaml up -d --wait
+HAKU_S3_ENDPOINT=http://127.0.0.1:19000 HAKU_S3_REGION=us-east-1 \
+  HAKU_S3_BUCKET=haku-message-test HAKU_S3_ACCESS_KEY_ID=haku-test \
+  HAKU_S3_SECRET_ACCESS_KEY=haku-test-password \
+  cargo test -p haku-storage --test s3_message_storage -- --ignored
+docker compose -p haku-s3-test -f deploy/docker/minio-test.compose.yaml down
+```
+
 ## Prebuilt Edge and Compute
 
 CI publishes Linux amd64 images to GitHub Container Registry after pushes to

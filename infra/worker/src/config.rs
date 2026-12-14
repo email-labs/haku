@@ -17,6 +17,7 @@ use haku_delivery::relay::RelayClient;
 use haku_jobs::{
     activation::LoadedConnection, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
+use haku_storage::MessageStorage;
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,7 @@ pub(crate) struct Config {
     pub(crate) diagnostic_retention: Duration,
     pub(crate) compute_url: reqwest::Url,
     pub(crate) compute_secret: SecretString,
-    pub(crate) message_directory: PathBuf,
+    pub(crate) message_storage: MessageStorage,
 }
 
 impl Config {
@@ -75,11 +76,7 @@ impl Config {
                     .all(|byte| byte.is_ascii_hexdigit()),
             "HAKU_WORKER_SECRET must contain 64 hexadecimal digits"
         );
-        let message_directory = PathBuf::from(setting("HAKU_MESSAGE_DIRECTORY")?);
-        ensure!(
-            message_directory.is_dir(),
-            "HAKU_MESSAGE_DIRECTORY must be an accessible directory"
-        );
+        let message_storage = message_storage()?;
         let instance_claim_limit =
             instance_claim_limit(optional_setting("HAKU_WORKER_INSTANCE_CLAIM_LIMIT")?)?;
         let retry = retry_policy(optional_setting)?;
@@ -101,11 +98,25 @@ impl Config {
                 diagnostic_retention,
                 compute_url,
                 compute_secret,
-                message_directory,
+                message_storage,
             },
             logging,
         ))
     }
+}
+
+fn message_storage() -> Result<MessageStorage> {
+    if let Some(store) =
+        MessageStorage::s3_from_settings(optional_setting, std::time::SystemTime::now)?
+    {
+        return Ok(store);
+    }
+    let directory = PathBuf::from(setting("HAKU_MESSAGE_DIRECTORY")?);
+    ensure!(
+        directory.is_dir(),
+        "HAKU_MESSAGE_DIRECTORY must be an accessible directory"
+    );
+    Ok(MessageStorage::new(directory))
 }
 
 fn instance_claim_limit(value: Option<String>) -> Result<NonZeroU32> {

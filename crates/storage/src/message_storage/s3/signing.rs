@@ -1,0 +1,130 @@
+//! S3 Signature Version 4 for requests with an empty query and a hashed body.
+
+use std::{collections::BTreeMap, io, time::SystemTime};
+
+use hmac::{Hmac, KeyInit, Mac};
+use reqwest::{
+    Method, Url,
+    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+};
+use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+
+use crate::message_storage::hex;
+
+const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+
+#[derive(Debug)]
+pub(super) struct Signer {
+    region: String,
+    access_key: SecretString,
+    secret_key: SecretString,
+    session_token: Option<SecretString>,
+    now: fn() -> SystemTime,
+}
+
+impl Signer {
+    pub(super) fn new(
+        region: String,
+        access_key: SecretString,
+        secret_key: SecretString,
+        session_token: Option<SecretString>,
+        now: fn() -> SystemTime,
+    ) -> Self {
+        Self {
+            region,
+            access_key,
+            secret_key,
+            session_token,
+            now,
+        }
+    }
+
+    pub(super) fn headers(
+        &self,
+        method: &Method,
+        url: &Url,
+        payload: &str,
+        create_once: bool,
+    ) -> io::Result<HeaderMap> {
+        let now = OffsetDateTime::from((self.now)());
+        let date = format!(
+            "{:04}{:02}{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day()
+        );
+        let timestamp = format!(
+            "{date}T{:02}{:02}{:02}Z",
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+        let host = url.authority();
+        let mut canonical = BTreeMap::from([
+            ("host", host),
+            ("x-amz-content-sha256", payload),
+            ("x-amz-date", timestamp.as_str()),
+        ]);
+        if create_once {
+            canonical.insert("if-none-match", "*");
+        }
+        if let Some(token) = &self.session_token {
+            canonical.insert("x-amz-security-token", token.expose_secret());
+        }
+
+        let signed = canonical.keys().copied().collect::<Vec<_>>().join(";");
+        let mut header_lines = String::new();
+        for (name, value) in &canonical {
+            header_lines.push_str(name);
+            header_lines.push(':');
+            header_lines.push_str(value);
+            header_lines.push('\n');
+        }
+        let request = format!(
+            "{method}\n{}\n\n{header_lines}\n{signed}\n{payload}",
+            url.path()
+        );
+        let signature = self.signature(&request, &date, &timestamp);
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let authorization = format!(
+            "{ALGORITHM} Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
+            self.access_key.expose_secret(),
+        );
+
+        let mut headers = HeaderMap::new();
+        for (name, value) in canonical {
+            headers.insert(name, header_value(value, name == "x-amz-security-token")?);
+        }
+        headers.insert(AUTHORIZATION, header_value(&authorization, true)?);
+        Ok(headers)
+    }
+
+    fn signature(&self, request: &str, date: &str, timestamp: &str) -> String {
+        let scope = format!("{date}/{}/s3/aws4_request", self.region);
+        let request_hash = hex(&Sha256::digest(request));
+        let to_sign = format!("{ALGORITHM}\n{timestamp}\n{scope}\n{request_hash}");
+        let mut key = hmac(
+            format!("AWS4{}", self.secret_key.expose_secret()).as_bytes(),
+            date,
+        );
+        for component in [self.region.as_str(), "s3", "aws4_request"] {
+            key = hmac(&key, component);
+        }
+        hex(&hmac(&key, &to_sign))
+    }
+}
+
+fn hmac(key: &[u8], message: &str) -> [u8; 32] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac.update(message.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+fn header_value(value: &str, sensitive: bool) -> io::Result<HeaderValue> {
+    let mut header = HeaderValue::from_str(value)
+        .map_err(|_error| io::Error::other("invalid S3 signing header"))?;
+    header.set_sensitive(sensitive);
+    Ok(header)
+}
