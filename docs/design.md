@@ -11,9 +11,12 @@ Technical, between Render and PlanetScale, closest to OpenStatus. Unkey is the r
 - Monochrome with cool greys. No accent colour: colour only carries meaning (success, warning, error, info).
 - Square corners. Borders, not shadows. One medium density.
 - Two typefaces, both monospace: JetBrains Mono for headings, CommitMono for everything else.
-- Light and dark from day one. Light mode is provisional until its colours and glow get their own pass.
+- Dark first. Light mode follows the system or a manual override, but it is best effort until its colours and glow get their own pass ([#211](https://github.com/hotkeyemail/haku/issues/211)).
 - Sizes run one step above shadcn: the root font size is 112.5%, and buttons are about 40px tall with compact side padding.
 - Glow is rare: status dots, a faintly lit panel edge, the hover of a primary button, and the envelope on the website's home page.
+- The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states.
+- A check in progress, such as a DNS check, is a `StatusMark` with its bracketed `Spinner`, plus the indeterminate `ProgressBar` sweep when it takes a while. No scan lines or other one-off effects.
+- Icons are Haku's own ASCII or pixel drawings. Remix Icon leaves because of its licence; it stays in use until the prototype on [#210](https://github.com/hotkeyemail/haku/issues/210) picks the replacement.
 
 ## Words
 
@@ -251,4 +254,5 @@ Each item shows the mistake, then the fix.
 
 ## Not yet decided
 
-Open design questions are on [#58](https://github.com/hotkeyemail/haku/issues/58). Light mode's own colour pass is noted there too.
+- Icons: their form, size and motion ([#210](https://github.com/hotkeyemail/haku/issues/210)).
+- Light mode's colour and glow pass ([#211](https://github.com/hotkeyemail/haku/issues/211)).
