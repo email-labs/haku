@@ -24,7 +24,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Console | React, TanStack Start | Candidate |
 | Platform authentication | Better Auth | Direction |
 | Platform registry and job queue | PostgreSQL | Decided ([ADR 0009](adr/0009-postgresql-job-queue-with-instance-outbox.md)) |
-| Instance databases | SQLite; Cloudflare D1 and Turso as equal managed backends | Decided ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)), managed backends not yet validated |
+| Instance databases | SQLite preferred; Cloudflare D1, Turso and PostgreSQL (one schema per Instance) as equal managed backends | Decided ([ADR 0015](adr/0015-provider-agnostic-instance-databases.md)), managed backends not yet validated |
 | Message storage | Filesystem or S3-compatible storage | Direction |
 | Managed message storage | Cloudflare R2 | Direction |
 | Managed execution | Cloudflare Workers | Candidate |
