@@ -5,6 +5,7 @@ mod config;
 mod imap;
 mod jmap;
 mod jmap_tls;
+mod proxy_protocol;
 mod routing;
 mod sign_in;
 mod smtp;
@@ -37,7 +38,15 @@ async fn main() -> Result<()> {
     tokio::spawn(routing::signal_routing_changes(compute.clone()));
     let max_message_size = config.max_message_size;
     let limits = sign_in::SignInLimits::default();
-    start_smtp(config.smtp, &tls, &compute, routes, &limits).await?;
+    start_smtp(
+        config.smtp,
+        &tls,
+        &compute,
+        routes,
+        &limits,
+        config.proxy_protocol,
+    )
+    .await?;
     let imap = TcpListener::bind(config.imap_bind)
         .await
         .context("cannot listen on HAKU_EDGE_IMAP_BIND")?;
@@ -51,7 +60,7 @@ async fn main() -> Result<()> {
         .context("HAKU_EDGE_JMAP_ORIGIN must be a valid header value")?;
     let jmap_tls = tls.clone();
     let jmap = axum::serve(
-        jmap_tls::JmapTlsListener::new(jmap_listener, jmap_tls),
+        jmap_tls::JmapTlsListener::new(jmap_listener, jmap_tls, config.proxy_protocol),
         jmap::router(compute.clone(), origin, limits.clone())
             .into_make_service_with_connect_info::<jmap_tls::Peer>(),
     );
@@ -61,6 +70,7 @@ async fn main() -> Result<()> {
     tokio::spawn(accept(
         imap,
         "IMAP",
+        config.proxy_protocol,
         move |stream, peer: std::net::SocketAddr| {
             let compute = plain_compute.clone();
             let limits = plain_limits.clone();
@@ -82,6 +92,7 @@ async fn main() -> Result<()> {
     tokio::spawn(accept(
         imap_tls,
         "IMAPS",
+        config.proxy_protocol,
         move |stream, peer: std::net::SocketAddr| {
             let compute = compute.clone();
             let limits = limits.clone();
@@ -111,6 +122,7 @@ async fn start_smtp(
     compute: &Compute,
     routes: Routes,
     limits: &sign_in::SignInLimits,
+    proxy_protocol: bool,
 ) -> Result<()> {
     let smtp = TcpListener::bind(config.inbound)
         .await
@@ -124,7 +136,7 @@ async fn start_smtp(
     let session = config.session;
     let inbound = session.clone();
     let inbound_tls = tls.clone();
-    tokio::spawn(accept(smtp, "SMTP", move |stream, peer| {
+    tokio::spawn(accept(smtp, "SMTP", proxy_protocol, move |stream, peer| {
         let routes = routes.clone();
         let session = inbound.clone();
         let tls = inbound_tls.clone();
@@ -138,32 +150,37 @@ async fn start_smtp(
         let compute = compute.clone();
         let limits = limits.clone();
         let tls = tls.clone();
-        tokio::spawn(accept(listener, name, move |stream, peer| {
-            let session = session.clone();
-            let compute = compute.clone();
-            let limits = limits.clone();
-            let tls = tls.clone();
-            async move {
-                smtp::serve_submission(
-                    stream,
-                    peer.ip().to_canonical(),
-                    session,
-                    &compute,
-                    &limits,
-                    &tls,
-                    implicit_tls,
-                )
-                .await
-            }
-        }));
+        tokio::spawn(accept(
+            listener,
+            name,
+            proxy_protocol,
+            move |stream, peer| {
+                let session = session.clone();
+                let compute = compute.clone();
+                let limits = limits.clone();
+                let tls = tls.clone();
+                async move {
+                    smtp::serve_submission(
+                        stream,
+                        peer.ip().to_canonical(),
+                        session,
+                        &compute,
+                        &limits,
+                        &tls,
+                        implicit_tls,
+                    )
+                    .await
+                }
+            },
+        ));
     }
     Ok(())
 }
 
 /// Accepts connections forever, serving each in its own task.
-async fn accept<F, S>(listener: TcpListener, protocol: &'static str, serve: S)
+async fn accept<F, S>(listener: TcpListener, protocol: &'static str, proxy_protocol: bool, serve: S)
 where
-    S: Fn(TcpStream, std::net::SocketAddr) -> F,
+    S: Fn(TcpStream, std::net::SocketAddr) -> F + Clone + Send + 'static,
     F: Future<Output = std::io::Result<()>> + Send + 'static,
 {
     loop {
@@ -174,9 +191,15 @@ where
                 continue;
             }
         };
-        let connection = serve(stream, peer);
+        let serve = serve.clone();
         tokio::spawn(async move {
-            if let Err(error) = connection.await {
+            let result = async move {
+                let mut stream = stream;
+                let peer = proxy_protocol::peer(&mut stream, peer, proxy_protocol).await?;
+                serve(stream, peer).await
+            }
+            .await;
+            if let Err(error) = result {
                 tracing::debug!(event = "connection.failed", %error, protocol, "connection ended with an error");
             }
         });

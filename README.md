@@ -118,7 +118,7 @@ How the services behave is in the [architecture](docs/architecture.md), the tech
   Orchestration   Managed by Haku              Docker Compose, or your own cloud
   Mail engine     Haku                         Haku
 
-Haku Cloud can take advantage of serverless providers, while self-hosted Haku runs on conventional infrastructure. Both retain the same resource model and service boundaries. Docker Compose is the current deployment target. AWS, Cloudflare and hosted deployment templates are tracked in the [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4).
+Haku Cloud can take advantage of serverless providers, while self-hosted Haku runs on conventional infrastructure. Both retain the same resource model and service boundaries. Start with [Docker Compose](deploy/docker/README.md) or use the [Fly.io Deployment Template](deploy/fly/README.md). Additional platforms are tracked in the [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4).
 
 ## Scope
 

@@ -32,6 +32,8 @@ pub(crate) struct Config {
     pub(crate) jmap_origin: String,
     pub(crate) compute_url: Url,
     pub(crate) edge_secret: SecretString,
+    /// Require a PROXY v1 header on listeners behind a trusted TCP proxy.
+    pub(crate) proxy_protocol: bool,
     pub(crate) max_message_size: u64,
     pub(crate) certificate_files: CertificateFiles,
     pub(crate) logging: Logging,
@@ -104,6 +106,14 @@ impl Config {
             jmap_origin,
             compute_url,
             edge_secret,
+            proxy_protocol: optional_setting("HAKU_EDGE_PROXY_PROTOCOL")?.map_or(
+                Ok(false),
+                |value| {
+                    value
+                        .parse()
+                        .context("HAKU_EDGE_PROXY_PROTOCOL must be true or false")
+                },
+            )?,
             max_message_size,
             certificate_files,
             logging,

@@ -1,0 +1,18 @@
+{
+  "connections": {
+    "primary": {
+      "kind": "external_smtp",
+      "host": "smtp.provider.example",
+      "port": 587,
+      "tls": "starttls",
+      "username": "mailer",
+      "password_file": "smtp-password"
+    }
+  },
+  "assignments": {
+    "e1dd4615-2853-41cb-85fa-57f48d942fe0": {
+      "default": "primary",
+      "domains": {}
+    }
+  }
+}

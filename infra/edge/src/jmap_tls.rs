@@ -12,6 +12,8 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
+use crate::proxy_protocol;
+
 /// Maximum handshakes and completed connections waiting for the HTTP server.
 const MAX_PENDING: usize = 128;
 /// Time allowed for a client to complete its TLS handshake.
@@ -24,22 +26,24 @@ pub(crate) struct JmapTlsListener {
     listener: TcpListener,
     slots: Arc<Semaphore>,
     tls: TlsAcceptor,
+    proxy_protocol: bool,
     pending: mpsc::Receiver<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
     ready: mpsc::Sender<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
 }
 
 impl JmapTlsListener {
-    pub(crate) fn new(listener: TcpListener, tls: TlsAcceptor) -> Self {
+    pub(crate) fn new(listener: TcpListener, tls: TlsAcceptor, proxy_protocol: bool) -> Self {
         let (ready, pending) = mpsc::channel(MAX_PENDING);
         Self {
             listener,
             slots: Arc::new(Semaphore::new(MAX_PENDING)),
             tls,
+            proxy_protocol,
             pending,
             ready,
         }
     }
-    fn spawn_handshake(&self, stream: tokio::net::TcpStream, peer: SocketAddr) {
+    fn spawn_handshake(&self, mut stream: tokio::net::TcpStream, peer: SocketAddr) {
         let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() else {
             tracing::debug!(
                 event = "jmap_tls.handshakes_saturated",
@@ -49,8 +53,16 @@ impl JmapTlsListener {
         };
         let tls = self.tls.clone();
         let ready = self.ready.clone();
+        let proxy_protocol = self.proxy_protocol;
         tokio::spawn(async move {
             let _slot = slot;
+            let peer = match proxy_protocol::peer(&mut stream, peer, proxy_protocol).await {
+                Ok(peer) => peer,
+                Err(error) => {
+                    tracing::debug!(event = "jmap_tls.proxy_header_failed", %error, "cannot read PROXY header");
+                    return;
+                }
+            };
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await {
                 Ok(Ok(stream)) => {
                     if ready.send((stream, peer)).await.is_err() {
