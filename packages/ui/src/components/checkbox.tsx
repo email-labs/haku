@@ -14,7 +14,7 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
       data-slot="checkbox"
       className={cn(
         textVariants({ size: "sm", tone: "muted" }),
-        "group/checkbox peer relative inline-flex cursor-pointer shrink-0 items-center leading-none whitespace-nowrap transition-colors outline-none after:absolute after:-inset-x-3 after:-inset-y-2 hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none data-disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:fg-destructive data-checked:fg-foreground data-indeterminate:fg-foreground",
+        "group/checkbox peer relative inline-flex cursor-pointer select-none shrink-0 items-center leading-none whitespace-nowrap transition-colors outline-none after:absolute after:-inset-x-3 after:-inset-y-2 hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none data-disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:fg-destructive data-checked:fg-foreground data-indeterminate:fg-foreground",
         className,
       )}
       {...props}

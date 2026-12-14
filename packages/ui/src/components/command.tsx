@@ -19,7 +19,7 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
       data-slot="command"
       className={cn(
         textVariants({ tone: "foreground" }),
-        "flex size-full flex-col overflow-hidden bg-popover",
+        "flex size-full flex-col overflow-hidden bg-popover lit-edge-floating",
         className,
       )}
       {...props}

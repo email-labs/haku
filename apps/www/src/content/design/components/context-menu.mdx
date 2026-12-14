@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { ContextMenuBasic } from "../../../demos/context-menu/basic";
+import contextMenuBasicSource from "../../../demos/context-menu/basic.tsx?raw";
+import { ContextMenuCheckbox } from "../../../demos/context-menu/checkbox";
+import contextMenuCheckboxSource from "../../../demos/context-menu/checkbox.tsx?raw";
+
+# Context menu
+
+A menu of actions that appears when you right-click something. It is a shortcut for people who know it is there, so nothing in it should be reachable only this way.
+
+## Items
+
+Right-click the area for its actions, the destructive one last.
+
+<Demo label="Items" source={contextMenuBasicSource}>
+  <ContextMenuBasic />
+</Demo>
+
+## Checkbox items
+
+A setting that stays ticked each time you open the menu.
+
+<Demo label="Checkbox item" source={contextMenuCheckboxSource}>
+  <ContextMenuCheckbox />
+</Demo>
+
+## Best practices
+
+- Treat it as a shortcut, and make sure every action is also reachable another way.
+- Put the destructive action last and use the destructive style for it.
+- Keep it short, a handful of actions for that one item.
+- Use a checkbox item for a setting that stays on, so its state is visible.

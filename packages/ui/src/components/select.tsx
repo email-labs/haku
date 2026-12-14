@@ -88,7 +88,7 @@ function SelectContent({
           data-align-trigger={alignItemWithTrigger}
           className={cn(
             textVariants({ tone: "foreground" }),
-            "relative isolate z-50 max-h-available w-anchor min-w-36 origin-popup overflow-x-hidden overflow-y-auto bg-popover border border-input transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 data-[align-trigger=true]:data-ending-style:scale-100 data-[align-trigger=true]:data-starting-style:scale-100 motion-reduce:transition-none",
+            "relative isolate z-50 lit-edge-floating max-h-available w-anchor min-w-36 origin-popup overflow-x-hidden overflow-y-auto bg-popover border border-input transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 data-[align-trigger=true]:data-ending-style:scale-100 data-[align-trigger=true]:data-starting-style:scale-100 motion-reduce:transition-none",
             className,
           )}
           {...props}

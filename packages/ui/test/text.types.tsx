@@ -5,9 +5,6 @@ import { Text } from "@haku/ui/components/text";
 // @ts-expect-error a heading needs a level
 export const headingWithoutLevel = <Text variant="heading">Title</Text>;
 
-// @ts-expect-error a kicker needs a level
-export const kickerWithoutLevel = <Text variant="kicker">Section</Text>;
-
 export const levelSeven = (
   <Text
     variant="heading"
@@ -21,7 +18,7 @@ export const levelSeven = (
 export const bodyWithLevel = (
   <Text
     variant="body"
-    // @ts-expect-error only headings and kickers take a level
+    // @ts-expect-error only headings take a level
     level={2}
   >
     Text

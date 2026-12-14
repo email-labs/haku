@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { StatusStates } from "../../../demos/status/states";
+import statusStatesSource from "../../../demos/status/states.tsx?raw";
+
+# Status
+
+Shows the state of a resource with a small square dot that glows and a word that says what it is. The dot stays still; it never pulses.
+
+## States
+
+Online, degraded, offline and maintenance.
+
+<Demo label="States" source={statusStatesSource}>
+  <StatusStates />
+</Demo>
+
+## Best practices
+
+- Write what the state is next to the dot, like Online or Degraded.
+- Use it for the live state of a resource, like a server or a service.
+- Never rely on colour alone, always show the word.
+- Leave the dot still, it never pulses.

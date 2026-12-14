@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
@@ -8,13 +9,6 @@ import { useIsMobile } from "@haku/ui/hooks/use-mobile";
 import { Button } from "@haku/ui/components/button";
 import { Input } from "@haku/ui/components/input";
 import { Separator } from "@haku/ui/components/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@haku/ui/components/sheet";
 import { textVariants } from "@haku/ui/components/text";
 import { Skeleton } from "@haku/ui/components/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@haku/ui/components/tooltip";
@@ -160,30 +154,38 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
-        <SheetContent
-          dir={dir}
-          data-sidebar="sidebar"
-          data-slot="sidebar"
-          data-mobile="true"
-          className={cn(
-            textVariants({ tone: "foreground" }),
-            "w-sidebar bg-sidebar p-0 [&>button]:hidden",
-          )}
-          style={
-            {
-              "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
-            } as React.CSSProperties
-          }
-          side={side}
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
-          </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
-        </SheetContent>
-      </Sheet>
+      <DialogPrimitive.Root open={openMobile} onOpenChange={setOpenMobile} {...props}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Backdrop
+            data-slot="sidebar-overlay"
+            className="fixed inset-0 z-50 bg-background/80 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs"
+          />
+          <DialogPrimitive.Popup
+            dir={dir}
+            data-sidebar="sidebar"
+            data-slot="sidebar"
+            data-mobile="true"
+            data-side={side}
+            className={cn(
+              textVariants({ size: "xs", tone: "foreground" }),
+              "fixed inset-y-0 z-50 flex h-full w-sidebar flex-col bg-sidebar p-0 transition duration-200 ease-in-out data-ending-style:opacity-0 data-starting-style:opacity-0 data-[side=left]:left-0 data-[side=left]:border-r data-[side=left]:data-ending-style:-translate-x-10 data-[side=left]:data-starting-style:-translate-x-10 data-[side=right]:right-0 data-[side=right]:border-l data-[side=right]:data-ending-style:translate-x-10 data-[side=right]:data-starting-style:translate-x-10",
+            )}
+            style={
+              {
+                "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+              } as React.CSSProperties
+            }
+          >
+            <div className="sr-only">
+              <DialogPrimitive.Title>Sidebar</DialogPrimitive.Title>
+              <DialogPrimitive.Description>
+                Displays the mobile sidebar.
+              </DialogPrimitive.Description>
+            </div>
+            <div className="flex h-full w-full flex-col">{children}</div>
+          </DialogPrimitive.Popup>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     );
   }
 
@@ -224,7 +226,7 @@ function Sidebar({
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border"
+          className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:lit-edge"
         >
           {children}
         </div>

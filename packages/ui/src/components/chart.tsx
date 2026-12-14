@@ -105,7 +105,24 @@ ${colorConfig
   );
 };
 
-const ChartTooltip = RechartsPrimitive.Tooltip;
+/** The shared overlay layer, the same as `z-50` on popovers and tooltips. */
+const OVERLAY_Z_INDEX = 50;
+
+/**
+ * Recharts' tooltip. Its wrapper is absolutely positioned like the legend that follows it, so
+ * without a z-index the legend paints over it. It sits on the overlay layer instead.
+ */
+function ChartTooltip({
+  wrapperStyle,
+  ...props
+}: RechartsPrimitive.TooltipProps<TooltipValueType, TooltipNameType>) {
+  return (
+    <RechartsPrimitive.Tooltip
+      wrapperStyle={{ zIndex: OVERLAY_Z_INDEX, ...wrapperStyle }}
+      {...props}
+    />
+  );
+}
 
 function ChartTooltipContent({
   active,
@@ -173,7 +190,7 @@ function ChartTooltipContent({
     <div
       className={cn(
         textVariants({ size: "xs", tone: "foreground" }),
-        "grid min-w-32 items-start gap-1 border border-input bg-popover px-3 py-1.5 font-mono tabular-nums",
+        "grid min-w-32 items-start gap-1 border border-input lit-edge-floating bg-popover px-3 py-1.5 font-mono tabular-nums",
         className,
       )}
     >

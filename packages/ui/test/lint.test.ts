@@ -63,6 +63,7 @@ const cases: { name: string; code: string; messages: string[] }[] = [
   { name: "rounded", code: restricted, messages: ["rounded"] },
   { name: "shadow", code: restricted, messages: ["shadows"] },
   { name: "text-class", code: scoped, messages: ["<Text>"] },
+  { name: "text-style", code: scoped, messages: ["<Text>"] },
   { name: "fg-colour", code: scoped, messages: ["fg-*"] },
   { name: "spacing", code: restricted, messages: ["spacing"] },
   { name: "sizing", code: restricted, messages: ["integer steps"] },

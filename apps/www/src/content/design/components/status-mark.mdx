@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { StatusMarkStates } from "../../../demos/status-mark/states";
+import statusMarkStatesSource from "../../../demos/status-mark/states.tsx?raw";
+
+# StatusMark
+
+A state written inline, in a row or in a sentence: a bracketed mark and a word, like Verified. While it is still pending, the mark is a spinner.
+
+## States
+
+Verified, checking, missing and information, each with its word.
+
+<Demo label="States" source={statusMarkStatesSource}>
+  <StatusMarkStates />
+</Demo>
+
+## Best practices
+
+- Write the state in words, like Verified or Missing, next to the mark.
+- Use it inline in a row or a sentence, and Status for a resource's live state.
+- Show Checking while the result is pending, and replace it when known.
+- Keep the word to one or two.

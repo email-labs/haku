@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { SelectInstance } from "../../../demos/select/instance";
+import selectInstanceSource from "../../../demos/select/instance.tsx?raw";
+
+# Select
+
+Picks one value from a short list in a form, like an instance. It opens with a short fade and closes just as quickly.
+
+## Instance
+
+A select inside a field, with a default value.
+
+<Demo label="In a field" source={selectInstanceSource}>
+  <SelectInstance />
+</Demo>
+
+## Best practices
+
+- Use it for a short list in a form, and a Combobox when typing helps.
+- Wrap it in a Field so it has a label.
+- Preselect a sensible default when there is one.
+- Order the options in a way people expect, like alphabetically or by use.

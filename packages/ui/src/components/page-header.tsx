@@ -4,11 +4,7 @@ import { textVariants } from "@haku/ui/components/text";
 /** Top of a console page: breadcrumb slot, title, one-line description, actions on the right. */
 function PageHeader({ className, ...props }: React.ComponentProps<"header">) {
   return (
-    <header
-      data-slot="page-header"
-      className={cn("flex flex-col gap-4 border-b border-border pb-6", className)}
-      {...props}
-    />
+    <header data-slot="page-header" className={cn("flex flex-col gap-4", className)} {...props} />
   );
 }
 

@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { RadioOptions } from "../../../demos/radio-group/options";
+import radioOptionsSource from "../../../demos/radio-group/options.tsx?raw";
+
+# Radio group
+
+Pick exactly one of a few options, all in view. It is drawn with plain parentheses, empty or filled, in a fixed-size cell so nothing moves when you choose.
+
+## Options
+
+Two choices and one that is not configured, so it is disabled.
+
+<Demo label="With labels, and a disabled option" source={radioOptionsSource}>
+  <RadioOptions />
+</Demo>
+
+## Best practices
+
+- Use it when exactly one of a few options must be chosen, and keep all of them in view.
+- Use a Select when there are more than five or so choices.
+- Label every option, and preselect the safest default.
+- Disable an option that is not available, and say why nearby.

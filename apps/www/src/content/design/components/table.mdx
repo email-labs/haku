@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { TableAccounts } from "../../../demos/table/accounts";
+import tableAccountsSource from "../../../demos/table/accounts.tsx?raw";
+
+# Table
+
+Dense data in columns, one row per item and one column per value. It is for comparing, so values line up and are easy to scan down.
+
+## Basic
+
+Mail accounts with their size and last sign-in, inside a card.
+
+<Demo label="Inside a card" source={tableAccountsSource}>
+  <TableAccounts />
+</Demo>
+
+## Best practices
+
+- Use it to compare values across rows, and a Ledger for a simple list of resources.
+- Keep columns few, with a clear header on each.
+- Align numbers so they are easy to scan down.
+- Put the table in a card, and show an Empty state when there are no rows.

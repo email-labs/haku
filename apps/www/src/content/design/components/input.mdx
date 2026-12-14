@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { InputStates } from "../../../demos/input/states";
+import inputStatesSource from "../../../demos/input/states.tsx?raw";
+
+# Input
+
+A single line of text, like a name, a domain or an address. Put it in a Field so it has a label and a hint.
+
+## States
+
+The default, invalid and disabled states.
+
+<Demo label="Default, invalid and disabled" source={inputStatesSource}>
+  <InputStates />
+</Demo>
+
+## Best practices
+
+- Put it in a Field so it has a label and a hint.
+- Use it for a single line, and a Textarea for anything longer.
+- Never use the placeholder as the label, it disappears while typing.
+- Show what is wrong in the error text, not only in the red border.

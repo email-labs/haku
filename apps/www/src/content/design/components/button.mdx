@@ -1,0 +1,43 @@
+import { Demo } from "../../../design/demo";
+import { ButtonVariants } from "../../../demos/button/variants";
+import buttonVariantsSource from "../../../demos/button/variants.tsx?raw";
+import { ButtonSizes } from "../../../demos/button/sizes";
+import buttonSizesSource from "../../../demos/button/sizes.tsx?raw";
+import { ButtonStates } from "../../../demos/button/states";
+import buttonStatesSource from "../../../demos/button/states.tsx?raw";
+
+# Button
+
+How people start things. Every view has one main action, shown as a solid button, and everything else is quieter. Keeping that rule makes it obvious what to do next.
+
+## Variants
+
+The primary action, an outline, a destructive action and a link.
+
+<Demo label="Variants" source={buttonVariantsSource}>
+  <ButtonVariants />
+</Demo>
+
+## Sizes
+
+Three sizes with text, and two for icons alone. An icon button always needs a name for screen readers.
+
+<Demo label="Sizes" source={buttonSizesSource}>
+  <ButtonSizes />
+</Demo>
+
+## States
+
+A disabled button keeps its look but does not respond.
+
+<Demo label="Disabled" source={buttonStatesSource}>
+  <ButtonStates />
+</Demo>
+
+## Best practices
+
+- Keep one solid button per view so the main action is obvious.
+- Write the label as the action, like Add domain or Check again, not Submit or OK.
+- Give every icon-only button a name for screen readers, and a Tooltip for sighted people.
+- Use the destructive variant for removing things, and ask first with an Alert dialog when it cannot be undone.
+- Use a link button for navigation and a real button for actions.

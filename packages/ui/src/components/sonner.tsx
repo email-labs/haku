@@ -24,7 +24,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }
       toastOptions={{
         classNames: {
-          toast: "cn-toast font-mono!",
+          // Sonner paints its own unlayered `background`, which would reset the glow image: force it.
+          toast: "cn-toast font-mono! lit-edge-floating!",
           // The mark is wider than sonner's 16px icon slot: let it size itself and keep a gap.
           icon: "mr-3! ml-0! w-auto!",
         },

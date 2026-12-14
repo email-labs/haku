@@ -55,6 +55,10 @@
             "message": "Text size and colour are set by <Text> only. Use <Text variant size tone>."
           },
           {
+            "pattern": "(?:^|:)!?-?(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|leading-[a-z0-9]+|tracking-[a-z]+|uppercase|lowercase|capitalize|normal-case|tabular-nums|kicker)!?$",
+            "message": "Weight, line height, tracking, case and tabular figures come from <Text>. Use <Text variant numeric>, or textVariants({ variant })."
+          },
+          {
             "pattern": "(?:^|:)!?-?fg-",
             "message": "Text colour is set by <Text tone>. fg-* is for library components only (docs/design.md#type)."
           }
@@ -108,6 +112,49 @@
               {
                 "pattern": "(?:^|:)!?-?text-(?!(?:left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)!?$)",
                 "message": "Text size and colour are set by <Text> only. Use <Text variant size tone>."
+              },
+              {
+                "pattern": "(?:^|:)!?-?(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|leading-[a-z0-9]+|tracking-[a-z]+|uppercase|lowercase|capitalize|normal-case|tabular-nums|kicker)!?$",
+                "message": "Weight, line height, tracking, case and tabular figures come from <Text>. Use <Text variant numeric>, or textVariants({ variant })."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "src/components/button.tsx",
+        "src/components/badge.tsx",
+        "src/components/tabs.tsx",
+        "src/components/input.tsx",
+        "src/components/input-group.tsx",
+        "src/components/kbd.tsx",
+        "src/components/switch.tsx",
+        "src/components/sidebar.tsx",
+        "src/components/checkbox.tsx",
+        "src/components/radio-group.tsx",
+        "src/components/label.tsx",
+        "src/components/chart.tsx",
+        "src/components/spinner.tsx",
+        "src/components/status-glyph.tsx",
+        "src/components/code-block.tsx",
+        "src/components/table.tsx",
+        "src/components/combobox.tsx",
+        "src/components/select.tsx",
+        "src/components/dropdown-menu.tsx",
+        "src/components/context-menu.tsx",
+        "src/components/command.tsx",
+        "src/components/field.tsx"
+      ],
+      "rules": {
+        "scoped-classes/no-restricted-classes": [
+          "error",
+          {
+            "restrict": [
+              {
+                "pattern": "(?:^|:)!?-?text-(?!(?:left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)!?$)",
+                "message": "Text size and colour are set by <Text> only. Use <Text variant size tone>."
               }
             ]
           }
@@ -118,17 +165,6 @@
       "files": ["src/components/text.tsx"],
       "rules": {
         "scoped-classes/no-restricted-classes": "off"
-      }
-    },
-    {
-      "files": ["preview-app/**"],
-      "rules": {
-        "better-tailwindcss/no-unknown-classes": [
-          "error",
-          {
-            "entryPoint": "preview-app/preview.css"
-          }
-        ]
       }
     }
   ]

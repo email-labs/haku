@@ -116,7 +116,10 @@ function Step({
       )}
       <span
         aria-hidden
-        className="inline-flex h-5 w-ch-3 shrink-0 items-center justify-center tabular-nums"
+        className={cn(
+          textVariants({ numeric: true }),
+          "inline-flex h-5 w-ch-3 shrink-0 items-center justify-center",
+        )}
       >
         {state === "done" ? (
           <StatusGlyph kind="success" />
@@ -125,7 +128,7 @@ function Step({
             className={cn(
               "px-ch-half",
               state === "current" &&
-                cn(textVariants({ tone: "inverse" }), "bg-primary font-medium"),
+                cn(textVariants({ variant: "title", tone: "inverse" }), "bg-primary"),
             )}
           >
             {String(index + 1).padStart(2, "0")}
@@ -133,14 +136,17 @@ function Step({
         )}
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className={cn("leading-5", state === "current" && "font-medium")}>
+        <span
+          className={cn(
+            "inline-flex min-h-5 items-center",
+            state === "current" && textVariants({ variant: "title" }),
+          )}
+        >
           {label}
           <span className="sr-only"> ({stateText[state]})</span>
         </span>
         {vertical && description && (
-          <span className={cn(textVariants({ size: "xs", tone: "muted" }), "leading-snug")}>
-            {description}
-          </span>
+          <span className={textVariants({ variant: "caption", size: "xs" })}>{description}</span>
         )}
       </span>
     </li>

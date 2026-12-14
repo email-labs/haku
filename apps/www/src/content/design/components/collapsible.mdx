@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { CollapsibleClosed } from "../../../demos/collapsible/closed";
+import collapsibleClosedSource from "../../../demos/collapsible/closed.tsx?raw";
+import { CollapsibleOpen } from "../../../demos/collapsible/open";
+import collapsibleOpenSource from "../../../demos/collapsible/open.tsx?raw";
+
+# Collapsible
+
+Tucks away detail that most people never need, like advanced settings or raw headers. The title stays where it is and the rest opens right beneath it, with a small arrow that turns when it is open.
+
+## Closed by default
+
+The settings stay out of the way until the trigger is used.
+
+<Demo label="Closed by default" source={collapsibleClosedSource}>
+  <CollapsibleClosed />
+</Demo>
+
+## Open by default
+
+Raw headers that start open and can be folded away.
+
+<Demo label="Open by default" source={collapsibleOpenSource}>
+  <CollapsibleOpen />
+</Demo>
+
+## Best practices
+
+- Hide detail most people never need, like advanced settings or raw headers.
+- Do not hide anything required to finish the task.
+- Make the title say what is inside, so people can decide before opening.
+- Start open only when the content is something people usually look at.

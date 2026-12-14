@@ -71,7 +71,7 @@ function EmptyArt({
       aria-hidden
       className={cn(
         textVariants({ variant: "muted", size: "xs" }),
-        "text-left leading-tight select-none",
+        "art-leading text-left select-none",
         className,
       )}
       {...props}
@@ -140,7 +140,7 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<"p">) {
       data-slot="empty-description"
       className={cn(
         textVariants({ variant: "muted", size: "xs" }),
-        "leading-relaxed [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:fg-primary",
+        "[&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:fg-primary",
         className,
       )}
       {...props}

@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { CopyFieldFields } from "../../../demos/copy-field/fields";
+import copyFieldFieldsSource from "../../../demos/copy-field/fields.tsx?raw";
+
+# Copy field
+
+Shows a value someone will paste somewhere else, like a DNS record, an SMTP host or an API key, with a button that copies it and shows a tick when it has. Every copyable value in Haku looks like this.
+
+## With a label, and secret
+
+A labelled value, a secret one that stays hidden until you reveal it, and one with no visible label.
+
+<Demo label="With a label, and secret" source={copyFieldFieldsSource}>
+  <CopyFieldFields />
+</Demo>
+
+## Best practices
+
+- Use it for every value someone pastes elsewhere, like a DNS record or an SMTP host.
+- Label what the value is, and if the label is hidden, still give it a name for screen readers.
+- Mark secrets as secret so they stay hidden until revealed.
+- Show one value per field, and do not combine a host and a port in one.

@@ -59,7 +59,7 @@ function BreadcrumbPage({ className, ...props }: React.ComponentProps<"span">) {
     <span
       data-slot="breadcrumb-page"
       aria-current="page"
-      className={cn(textVariants({ tone: "foreground" }), "font-normal", className)}
+      className={cn(textVariants({ tone: "foreground" }), className)}
       {...props}
     />
   );

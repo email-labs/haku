@@ -1,0 +1,23 @@
+import { Demo } from "../../../design/demo";
+import { DialogConfirm } from "../../../demos/dialog/confirm";
+import dialogConfirmSource from "../../../demos/dialog/confirm.tsx?raw";
+
+# Dialog
+
+A small window over the page for a quick decision or a short form, so people do not have to leave what they were doing.
+
+## Confirmation
+
+A button opens a short question with its two answers in the footer.
+
+<Demo label="Confirmation" source={dialogConfirmSource}>
+  <DialogConfirm />
+</Demo>
+
+## Best practices
+
+- Use it for a quick decision or a short form.
+- Make the title the question or the task, and the buttons the answers.
+- Put the main action on the right of the footer and the cancel beside it.
+- Return focus to the button that opened it when it closes.
+- Do not stack dialogs on top of each other.

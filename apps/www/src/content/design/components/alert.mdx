@@ -1,0 +1,42 @@
+import { Demo } from "../../../design/demo";
+import { AlertVariants } from "../../../demos/alert/variants";
+import alertVariantsSource from "../../../demos/alert/variants.tsx?raw";
+import { AlertActions } from "../../../demos/alert/actions";
+import alertActionsSource from "../../../demos/alert/actions.tsx?raw";
+import { AlertTitles } from "../../../demos/alert/titles";
+import alertTitlesSource from "../../../demos/alert/titles.tsx?raw";
+
+# Alert
+
+A short notice that something affects what the person is doing, with one action when there is one. It stays on the page until the situation changes, and always carries a small mark that says what kind of notice it is.
+
+## Variants
+
+One alert of each variant, each with its own mark.
+
+<Demo label="Variants" source={alertVariantsSource}>
+  <AlertVariants />
+</Demo>
+
+## With an action
+
+A button on the right gives the person the one thing they can do about it.
+
+<Demo label="With an action" source={alertActionsSource}>
+  <AlertActions />
+</Demo>
+
+## Titles and lists
+
+A title can stand alone, or lead a short list of what was found.
+
+<Demo label="Title only, and with a list" source={alertTitlesSource}>
+  <AlertTitles />
+</Demo>
+
+## Best practices
+
+- Use an alert for something that affects what the person is doing right now, and a toast for a quick confirmation.
+- Say what happened in the title and what to do about it in one action.
+- Pick the variant for what the notice means, since the mark carries the kind as well as the colour.
+- Keep lists short, a few items that were found, not a full report.

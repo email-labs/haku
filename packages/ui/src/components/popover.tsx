@@ -39,7 +39,7 @@ function PopoverContent({
           data-slot="popover-content"
           className={cn(
             textVariants({ size: "xs", tone: "foreground" }),
-            "z-50 flex w-72 origin-popup flex-col gap-4 border border-input bg-popover p-4 outline-hidden transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 motion-reduce:transition-none",
+            "z-50 flex w-72 lit-edge-floating origin-popup flex-col gap-4 border border-input bg-popover p-4 outline-hidden transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 motion-reduce:transition-none",
             className,
           )}
           {...props}

@@ -21,7 +21,7 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
     >
       <span
         aria-hidden
-        className="fg-muted-foreground/60 transition-colors group-hover/switch:fg-foreground motion-reduce:transition-none group-data-checked/switch:fg-foreground"
+        className="fg-muted-foreground/60 group-hover/switch:fg-foreground group-data-checked/switch:fg-foreground"
       >
         [
       </span>
@@ -29,7 +29,7 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
         aria-hidden
         className={cn(
           textVariants({ tone: "muted" }),
-          "inline-block w-ch-3 bg-transparent px-1 box-content text-center transition-colors motion-reduce:transition-none group-data-checked/switch:bg-primary group-data-checked/switch:fg-primary-foreground",
+          "inline-block w-ch-3 bg-transparent px-1 box-content text-center group-data-checked/switch:bg-primary group-data-checked/switch:fg-primary-foreground",
         )}
       >
         <span className="group-data-checked/switch:hidden">Off</span>
@@ -37,7 +37,7 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
       </span>
       <span
         aria-hidden
-        className="fg-muted-foreground/60 transition-colors group-hover/switch:fg-foreground motion-reduce:transition-none group-data-checked/switch:fg-foreground"
+        className="fg-muted-foreground/60 group-hover/switch:fg-foreground group-data-checked/switch:fg-foreground"
       >
         ]
       </span>

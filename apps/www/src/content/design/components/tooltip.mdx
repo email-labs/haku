@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { TooltipIconButton } from "../../../demos/tooltip/icon-button";
+import tooltipIconButtonSource from "../../../demos/tooltip/icon-button.tsx?raw";
+
+# Tooltip
+
+A small label that appears when you hover or focus something. It names an icon-only button, or adds a short hint.
+
+## Icon button
+
+Hover or focus the button to read what it does.
+
+<Demo label="On an icon button" source={tooltipIconButtonSource}>
+  <TooltipIconButton />
+</Demo>
+
+## Best practices
+
+- Use it to name an icon-only button, or to add a short hint.
+- Keep it to a few words, since it disappears when focus moves.
+- Never put anything essential only in a tooltip, as touch screens cannot hover.
+- Make sure it shows on focus as well as hover.

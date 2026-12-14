@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { SparklineInteractive } from "../../../demos/sparkline/interactive";
+import sparklineInteractiveSource from "../../../demos/sparkline/interactive.tsx?raw";
+import { SparklineColours } from "../../../demos/sparkline/colours";
+import sparklineColoursSource from "../../../demos/sparkline/colours.tsx?raw";
+
+# Sparkline
+
+A tiny line that shows a trend at a glance, with no axes. It is a hint, not a chart: a solid line over a soft dithered fill.
+
+## Interactive
+
+Fourteen days of mail, readable on hover or with the arrow keys.
+
+<Demo label="Mail received over 14 days" source={sparklineInteractiveSource}>
+  <SparklineInteractive />
+</Demo>
+
+## Colours
+
+Success, destructive, and a line without its fill.
+
+<Demo label="Colours" source={sparklineColoursSource}>
+  <SparklineColours />
+</Demo>
+
+## Best practices
+
+- Use it as a hint of a trend next to a number, and a full chart when people need to read values.
+- Skip the axes and labels, and put the figure beside it.
+- Use success or destructive colour only when the direction means something.
+- Make sure the key values are also written as text nearby.

@@ -15,7 +15,7 @@ function Spinner({ className, ...props }: React.ComponentProps<"output">) {
     <output
       data-slot="spinner"
       aria-label="Loading"
-      className={cn("inline-block w-ch text-center leading-none", className)}
+      className={cn("inline-block w-ch text-center leading-none select-none", className)}
       {...props}
     >
       {FRAMES[frame]}

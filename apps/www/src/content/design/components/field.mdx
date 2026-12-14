@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { FieldStates } from "../../../demos/field/states";
+import fieldStatesSource from "../../../demos/field/states.tsx?raw";
+import { FieldGroupDemo } from "../../../demos/field/group";
+import fieldGroupSource from "../../../demos/field/group.tsx?raw";
+
+# Field
+
+Wraps a form control with its label, a hint, and an error when something is wrong. It makes every form in Haku read the same way.
+
+## States
+
+A field with a hint, and an invalid one with its error.
+
+<Demo label="Default and invalid" source={fieldStatesSource}>
+  <FieldStates />
+</Demo>
+
+## Group
+
+Related fields spaced evenly as a group.
+
+<Demo label="A group of fields" source={fieldGroupSource}>
+  <FieldGroupDemo />
+</Demo>
+
+## Best practices
+
+- Give every control a label, and use the hint for what is allowed, not what the label already says.
+- Show the error under the control and say how to fix it, not only that it is wrong.
+- Use a field group to space related fields evenly.
+- Ask only for what you need, so the form stays short.

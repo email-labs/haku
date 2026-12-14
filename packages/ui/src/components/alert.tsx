@@ -7,7 +7,7 @@ import { textVariants } from "@haku/ui/components/text";
 const alertVariants = cva(
   [
     textVariants({ size: "xs" }),
-    "group/alert relative grid w-full gap-0.5 border px-3 py-3 text-left has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-16 cols-auto-fill gap-x-3",
+    "group/alert grid w-full gap-0.5 border lit-edge px-3 py-3 text-left has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-16 cols-auto-fill gap-x-3",
   ],
   {
     variants: {
@@ -18,7 +18,7 @@ const alertVariants = cva(
         warning: cn(textVariants({ tone: "foreground" }), "border-warning/40 bg-card"),
         destructive: cn(
           textVariants({ tone: "destructive" }),
-          "border-destructive/40 bg-card *:data-[slot=alert-description]:fg-destructive",
+          "border-destructive/40 bg-card *:data-[slot=alert-description]:fg-destructive *:data-[slot=alert-title]:fg-destructive",
         ),
       },
     },
@@ -66,7 +66,8 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="alert-title"
       className={cn(
-        "col-start-2 font-medium [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:fg-foreground",
+        textVariants({ variant: "title" }),
+        "col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:fg-foreground",
         className,
       )}
       {...props}
@@ -79,8 +80,8 @@ function AlertDescription({ className, ...props }: React.ComponentProps<"div">) 
     <div
       data-slot="alert-description"
       className={cn(
-        textVariants({ size: "xs", tone: "muted" }),
-        "col-start-2 leading-relaxed text-balance md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:fg-foreground [&_p:not(:last-child)]:mb-2",
+        textVariants({ variant: "muted", size: "xs" }),
+        "col-start-2 text-balance md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:fg-foreground [&_p:not(:last-child)]:mb-2",
         className,
       )}
       {...props}

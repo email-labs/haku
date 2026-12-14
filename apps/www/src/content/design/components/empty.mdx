@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { EmptyVariants } from "../../../demos/empty/variants";
+import emptyVariantsSource from "../../../demos/empty/variants.tsx?raw";
+
+# Empty
+
+What to show when a list or a page has nothing in it yet. It says why it is empty and what to do next, with a little ASCII drawing that matches the reason.
+
+## Variants
+
+No mail yet, no search results, a failed load and a first domain. Each one points to a way forward.
+
+<Demo label="Mail, search, error and setup" source={emptyVariantsSource}>
+  <EmptyVariants />
+</Demo>
+
+## Best practices
+
+- Say why it is empty and what to do next, in one short line each.
+- Match the drawing to the reason, whether no mail yet, no results or a failure.
+- Offer one clear action, like adding the first domain.
+- Do not blame the person, and for errors say what can be tried again.

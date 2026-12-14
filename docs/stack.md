@@ -41,11 +41,13 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Management API | Effect HttpApi (`effect/http-api`) | Decided |
 | UI | React | Candidate |
 | Routing and application framework | TanStack Start | Candidate |
+| Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML, so hosting can be chosen later |
+| Website pages | MDX through `@mdx-js/rollup`, as a Vite plugin; each `.mdx` page is a route component | Candidate |
 | Server state | TanStack Query | Candidate |
 | UI primitives | Base UI | Candidate |
 | Styling | Tailwind CSS | Candidate |
 | Components | shadcn, Base UI style, generated into `packages/ui` (`@haku/ui`) with the shadcn CLI | Candidate |
-| Typeface | CommitMono, self-hosted through `@fontsource/commit-mono` | Candidate |
+| Typeface | CommitMono for all text, self-hosted through `@fontsource/commit-mono`; JetBrains Mono 5.3.1 for headings, through `@fontsource/jetbrains-mono` (weights 300 and 400 only) | Candidate |
 | Icons | Remix Icon (`@remixicon/react`) | Candidate; its licence is open on the [roadmap](roadmap.md#console-design) |
 | Syntax highlighting | Shiki 4.6.1 (JavaScript regex engine, a few grammars), behind `CodeBlock` in `@haku/ui` | Candidate |
 | Charts | Recharts 3.8.0 (exact), behind the shadcn `chart` primitive and `BarChart` in `@haku/ui` | Candidate; the shadcn chart component is built on it. It adds a sizeable bundle (D3 helpers, about 100 KB gzipped), so load chart screens lazily |
@@ -61,7 +63,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Formatting | oxfmt | Direction |
 | Linting | oxlint with type-aware rules, and `@effect/tsgo` | Direction |
 | Class linting | `eslint-plugin-better-tailwindcss` 4.12.0 (exact), loaded by oxlint 1.96.0 as a JS plugin | Candidate; oxlint's `jsPlugins` support is alpha and not subject to semver, so plugin and oxlint are upgraded together ([research](research/tailwind-design-lint.md)) |
-| UI tests | Vitest 5.1.2, `@testing-library/react` 16.3.3 with `@testing-library/dom` 10.4.2, and jsdom 31.0.1, in `packages/ui` | Candidate; they check `Text` and run the lint over fixtures |
+| UI tests | Vitest 5.1.2, `@testing-library/react` 16.3.3 with `@testing-library/dom` 10.4.2, and jsdom 31.0.1, in `packages/ui` and `apps/www` | Candidate; they check `Text` and run the lint over fixtures |
 
 Constraints:
 

@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { BadgeVariants } from "../../../demos/badge/variants";
+import badgeVariantsSource from "../../../demos/badge/variants.tsx?raw";
+
+# Badge
+
+A tiny label that sits beside a name or a number, like a plan or a tag. It is meant to be glanced at, so it holds a word or two and nothing more.
+
+## Variants
+
+The default fill, an outline, and destructive.
+
+<Demo label="Variants" source={badgeVariantsSource}>
+  <BadgeVariants />
+</Demo>
+
+## Best practices
+
+- Keep it to a word or two, like a plan or a tag.
+- Reserve the destructive variant for things that are wrong, not for anything that merely stands out.
+- Put it beside a name or a number, and use Status when the label is a live state.
+- Use few badges per row, because too many stop being glanceable.

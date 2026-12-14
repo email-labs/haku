@@ -197,12 +197,7 @@ export const Divider = ({
           })}
           className="min-w-0 flex-1"
         />
-        <span
-          className={cn(
-            textVariants({ size: "xs", tone: "muted" }),
-            "shrink-0 leading-none font-medium tracking-wide",
-          )}
-        >
+        <span className={cn(textVariants({ variant: "label", size: "xs" }), "shrink-0")}>
           {label}
         </span>
         <Rule

@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { ComboboxBasic } from "../../../demos/combobox/basic";
+import comboboxBasicSource from "../../../demos/combobox/basic.tsx?raw";
+
+# Combobox
+
+A select you can type into. Start typing and the list narrows down, then pick with the arrow keys and Enter. It is the quickest way to choose from a long list.
+
+## Domain
+
+Type to filter the domains, and clear the field to start again.
+
+<Demo label="Pick from a long list by typing" source={comboboxBasicSource}>
+  <ComboboxBasic />
+</Demo>
+
+## Best practices
+
+- Use it when the list is long enough that typing is faster than scrolling, and a Select for short lists.
+- Label it with a Field, and make the placeholder a hint, not the label.
+- Show a clear message when nothing matches the typed text.
+- Make sure every choice can be reached with the arrow keys and Enter.

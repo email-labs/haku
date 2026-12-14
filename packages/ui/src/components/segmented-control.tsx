@@ -38,7 +38,7 @@ function SegmentedControl({
           data-slot="segmented-control-item"
           className={cn(
             textVariants({ size: "xs", tone: "muted" }),
-            "group/segment inline-flex h-7 cursor-pointer items-center px-0.5 whitespace-nowrap transition-colors outline-none select-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 data-checked:cursor-default data-checked:fg-foreground motion-reduce:transition-none",
+            "group/segment inline-flex h-7 cursor-pointer items-center px-0.5 whitespace-nowrap transition-colors outline-none select-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring data-disabled:cursor-not-allowed data-disabled:opacity-50 data-disabled:hover:fg-muted-foreground data-checked:cursor-default data-checked:fg-foreground motion-reduce:transition-none",
           )}
         >
           <span
@@ -47,7 +47,7 @@ function SegmentedControl({
           >
             [
           </span>
-          {o.label}
+          <span className="group-data-disabled/segment:line-through">{o.label}</span>
           <span
             aria-hidden
             className="opacity-0 group-data-checked/segment:fg-muted-foreground group-data-checked/segment:opacity-100"

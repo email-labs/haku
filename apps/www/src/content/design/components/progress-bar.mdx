@@ -1,0 +1,52 @@
+import { Demo } from "../../../design/demo";
+import { ProgressValues } from "../../../demos/progress-bar/values";
+import progressValuesSource from "../../../demos/progress-bar/values.tsx?raw";
+import { ProgressSegments } from "../../../demos/progress-bar/segments";
+import progressSegmentsSource from "../../../demos/progress-bar/segments.tsx?raw";
+import { ProgressParts } from "../../../demos/progress-bar/parts";
+import progressPartsSource from "../../../demos/progress-bar/parts.tsx?raw";
+import { ProgressIndeterminate } from "../../../demos/progress-bar/indeterminate";
+import progressIndeterminateSource from "../../../demos/progress-bar/indeterminate.tsx?raw";
+
+# Progress bar
+
+Shows how far a task has got, or how full something is, as a bar of small dithered cells. It is the only progress bar in Haku, and it stays quiet and mostly monochrome.
+
+## Value
+
+Bars in the foreground and in state colours, with their value written out.
+
+<Demo label="Values, in semantic colours" source={progressValuesSource}>
+  <ProgressValues />
+</Demo>
+
+## Segments
+
+One cell for each of a fixed number of steps.
+
+<Demo label="Segmented" source={progressSegmentsSource}>
+  <ProgressSegments />
+</Demo>
+
+## Parts
+
+Several parts of one total, stacked left to right with a legend.
+
+<Demo label="Stacked parts" source={progressPartsSource}>
+  <ProgressParts />
+</Demo>
+
+## Indeterminate
+
+When nothing is known yet, a soft sweep runs across the bar, like a skeleton.
+
+<Demo label="No value yet" source={progressIndeterminateSource}>
+  <ProgressIndeterminate />
+</Demo>
+
+## Best practices
+
+- Write the value out next to the bar, so it does not depend on the fill alone.
+- Use segments when the steps are fixed, and the indeterminate bar when nothing is known yet.
+- Keep to foreground colour unless a state colour carries meaning.
+- Use stacked parts only when they add up to one total, with a legend.

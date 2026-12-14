@@ -31,8 +31,8 @@ function ChecklistItem({
       <span
         aria-hidden
         className={cn(
-          "inline-block w-ch text-center font-medium",
-          done ? textVariants({ tone: "success" }) : textVariants({ tone: "muted" }),
+          "inline-block w-ch text-center",
+          textVariants({ variant: "title", tone: done ? "success" : "muted" }),
         )}
       >
         {done ? "+" : "-"}
