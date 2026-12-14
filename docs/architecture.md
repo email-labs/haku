@@ -373,11 +373,7 @@ Mail clients → Edge → Compute → SQLite + filesystem
 Console / API → PostgreSQL (registry and coordination)
 ```
 
-A deployment across several hosts uses a remote database backend or explicit storage placement; a shared network mount is not a substitute for safe SQLite replication.
-
-### Deployment Templates
-
-The [Fly.io Deployment Template](../deploy/fly/README.md) runs Edge, Compute and Worker on one always-on Machine. Fly Managed Postgres holds the Platform Registry, and a Fly Volume holds SQLite Instance Databases and Message Objects. Edge terminates TLS and takes client addresses from the Fly Proxy. Fly.io sends through external SMTP Sending Connections. The [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4) tracks additional platforms.
+A deployment across several hosts uses a remote database backend or explicit storage placement; a shared network mount is not a substitute for safe SQLite replication. Docker Compose is the implemented deployment target. The [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4) tracks AWS, Cloudflare and hosted templates.
 
 ### Haku Cloud
 

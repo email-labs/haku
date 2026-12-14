@@ -15,6 +15,7 @@ futures-util.workspace = true
 haku-contract.workspace = true
 haku-core.workspace = true
 haku-protocol.workspace = true
+ipnet.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true

@@ -11,15 +11,19 @@ mod sign_in;
 mod smtp;
 mod tls;
 
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::http::HeaderValue;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+};
 
 use crate::{
     compute::Compute,
     config::{Config, SmtpConfig},
+    proxy_protocol::ProxyProtocol,
     routing::Routes,
     tls::{Certificates, RELOAD_INTERVAL},
 };
@@ -44,7 +48,7 @@ async fn main() -> Result<()> {
         &compute,
         routes,
         &limits,
-        config.proxy_protocol,
+        config.proxy_protocol.clone(),
     )
     .await?;
     let imap = TcpListener::bind(config.imap_bind)
@@ -60,7 +64,7 @@ async fn main() -> Result<()> {
         .context("HAKU_EDGE_JMAP_ORIGIN must be a valid header value")?;
     let jmap_tls = tls.clone();
     let jmap = axum::serve(
-        jmap_tls::JmapTlsListener::new(jmap_listener, jmap_tls, config.proxy_protocol),
+        jmap_tls::JmapTlsListener::new(jmap_listener, jmap_tls, config.proxy_protocol.clone()),
         jmap::router(compute.clone(), origin, limits.clone())
             .into_make_service_with_connect_info::<jmap_tls::Peer>(),
     );
@@ -70,7 +74,7 @@ async fn main() -> Result<()> {
     tokio::spawn(accept(
         imap,
         "IMAP",
-        config.proxy_protocol,
+        ProxyProtocol::Disabled,
         move |stream, peer: std::net::SocketAddr| {
             let compute = plain_compute.clone();
             let limits = plain_limits.clone();
@@ -122,7 +126,7 @@ async fn start_smtp(
     compute: &Compute,
     routes: Routes,
     limits: &sign_in::SignInLimits,
-    proxy_protocol: bool,
+    proxy_protocol: ProxyProtocol,
 ) -> Result<()> {
     let smtp = TcpListener::bind(config.inbound)
         .await
@@ -136,12 +140,17 @@ async fn start_smtp(
     let session = config.session;
     let inbound = session.clone();
     let inbound_tls = tls.clone();
-    tokio::spawn(accept(smtp, "SMTP", proxy_protocol, move |stream, peer| {
-        let routes = routes.clone();
-        let session = inbound.clone();
-        let tls = inbound_tls.clone();
-        async move { smtp::serve(stream, peer.ip().to_canonical(), session, &routes, &tls).await }
-    }));
+    tokio::spawn(accept(
+        smtp,
+        "SMTP",
+        proxy_protocol.clone(),
+        move |stream, peer| {
+            let routes = routes.clone();
+            let session = inbound.clone();
+            let tls = inbound_tls.clone();
+            async move { smtp::serve(stream, peer.ip().to_canonical(), session, &routes, &tls).await }
+        },
+    ));
     for (listener, implicit_tls, name) in [
         (submission, false, "Submission"),
         (submissions, true, "Submissions"),
@@ -153,7 +162,7 @@ async fn start_smtp(
         tokio::spawn(accept(
             listener,
             name,
-            proxy_protocol,
+            proxy_protocol.clone(),
             move |stream, peer| {
                 let session = session.clone();
                 let compute = compute.clone();
@@ -177,25 +186,46 @@ async fn start_smtp(
     Ok(())
 }
 
+/// Maximum pending PROXY headers per mail listener, matching the JMAP handshake budget.
+const MAX_PENDING_PROXY_HEADERS: usize = 128;
+
 /// Accepts connections forever, serving each in its own task.
-async fn accept<F, S>(listener: TcpListener, protocol: &'static str, proxy_protocol: bool, serve: S)
-where
+async fn accept<F, S>(
+    listener: TcpListener,
+    protocol: &'static str,
+    proxy_protocol: ProxyProtocol,
+    serve: S,
+) where
     S: Fn(TcpStream, std::net::SocketAddr) -> F + Clone + Send + 'static,
     F: Future<Output = std::io::Result<()>> + Send + 'static,
 {
+    let slots = Arc::new(Semaphore::new(MAX_PENDING_PROXY_HEADERS));
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let (mut stream, peer) = match listener.accept().await {
             Ok(connection) => connection,
             Err(error) => {
                 tracing::warn!(event = "connection.accept_failed", %error, protocol, "cannot accept a connection");
                 continue;
             }
         };
+        let header = proxy_protocol.header_from(peer);
+        let slot = header
+            .required()
+            .then(|| Arc::clone(&slots).try_acquire_owned())
+            .transpose();
+        let Ok(slot) = slot else {
+            tracing::debug!(
+                event = "connection.proxy_headers_saturated",
+                protocol,
+                "too many pending PROXY headers"
+            );
+            continue;
+        };
         let serve = serve.clone();
         tokio::spawn(async move {
             let result = async move {
-                let mut stream = stream;
-                let peer = proxy_protocol::peer(&mut stream, peer, proxy_protocol).await?;
+                let peer = header.peer(&mut stream).await?;
+                drop(slot);
                 serve(stream, peer).await
             }
             .await;

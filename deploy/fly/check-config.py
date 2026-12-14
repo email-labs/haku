@@ -30,6 +30,7 @@ def main():
         assert service["tcp_checks"]
 
     assert env["HAKU_EDGE_PROXY_PROTOCOL"] == "true"
+    assert env["HAKU_EDGE_PROXY_TRUSTED_NETWORKS"] == "172.16.0.0/16"
     for setting in ("HAKU_COMPUTE_BIND", "HAKU_EDGE_IMAP_BIND"):
         assert env[setting].startswith("127.0.0.1:")
     volume = Path(config["mounts"]["destination"])

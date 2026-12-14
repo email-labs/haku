@@ -811,6 +811,7 @@ dependencies = [
  "haku-core",
  "haku-protocol",
  "haku-telemetry",
+ "ipnet",
  "rcgen",
  "reqwest",
  "rustix",

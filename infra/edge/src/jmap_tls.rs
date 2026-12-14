@@ -12,7 +12,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-use crate::proxy_protocol;
+use crate::proxy_protocol::ProxyProtocol;
 
 /// Maximum handshakes and completed connections waiting for the HTTP server.
 const MAX_PENDING: usize = 128;
@@ -26,13 +26,17 @@ pub(crate) struct JmapTlsListener {
     listener: TcpListener,
     slots: Arc<Semaphore>,
     tls: TlsAcceptor,
-    proxy_protocol: bool,
+    proxy_protocol: ProxyProtocol,
     pending: mpsc::Receiver<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
     ready: mpsc::Sender<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
 }
 
 impl JmapTlsListener {
-    pub(crate) fn new(listener: TcpListener, tls: TlsAcceptor, proxy_protocol: bool) -> Self {
+    pub(crate) fn new(
+        listener: TcpListener,
+        tls: TlsAcceptor,
+        proxy_protocol: ProxyProtocol,
+    ) -> Self {
         let (ready, pending) = mpsc::channel(MAX_PENDING);
         Self {
             listener,
@@ -53,10 +57,10 @@ impl JmapTlsListener {
         };
         let tls = self.tls.clone();
         let ready = self.ready.clone();
-        let proxy_protocol = self.proxy_protocol;
+        let header = self.proxy_protocol.header_from(peer);
         tokio::spawn(async move {
             let _slot = slot;
-            let peer = match proxy_protocol::peer(&mut stream, peer, proxy_protocol).await {
+            let peer = match header.peer(&mut stream).await {
                 Ok(peer) => peer,
                 Err(error) => {
                     tracing::debug!(event = "jmap_tls.proxy_header_failed", %error, "cannot read PROXY header");

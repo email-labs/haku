@@ -32,10 +32,6 @@ _Avoid_: SaaS, hosted Haku
 A deployment of Haku run by an **Administrator** on their own infrastructure, with the same **Mail Engine** as **Haku Cloud**.
 _Avoid_: On-premise, native deployment
 
-**Deployment Template**:
-A packaged, near one-click way for an **Administrator** to deploy **Self-hosted Haku** to one platform.
-_Avoid_: Deployment target, recipe, blueprint
-
 **Administrator**:
 The **User** who administers a **Self-hosted Haku** deployment, across all its **Organizations**.
 _Avoid_: Operator, superuser, root

@@ -29,7 +29,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Managed message storage | Cloudflare R2 | Direction |
 | Managed execution | Cloudflare Workers | Candidate |
 | Native execution | Tokio, containers | Direction |
-| Self-hosting | Docker Compose, [Fly.io Deployment Template](../deploy/fly/README.md) | Direction |
+| Self-hosting | Docker Compose | Direction |
 | Outbound delivery | Authenticated external SMTP first and opt-in direct-to-MX relay for self-hosted Haku; managed relay pool with sending controls for Haku Cloud | Decided ([ADR 0005](adr/0005-relay-pool-with-sending-controls.md), [ADR 0013](adr/0013-external-smtp-and-opt-in-direct-relay.md)) |
 | License | AGPL-3.0-only; Apache-2.0 for `packages/sdk` | Decided ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)) |
 

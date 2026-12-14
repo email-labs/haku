@@ -14,6 +14,8 @@ kill_timeout = 10
   HAKU_EDGE_HOSTNAME = "mail.example.net"
   HAKU_EDGE_JMAP_ORIGIN = "https://mail.example.net"
   HAKU_EDGE_PROXY_PROTOCOL = "true"
+  # Fly Proxy's source range for connections to Machines.
+  HAKU_EDGE_PROXY_TRUSTED_NETWORKS = "172.16.0.0/16"
   HAKU_EDGE_SMTP_BIND = "0.0.0.0:2525"
   HAKU_EDGE_SUBMISSIONS_BIND = "0.0.0.0:2465"
   HAKU_EDGE_SUBMISSION_BIND = "0.0.0.0:2587"

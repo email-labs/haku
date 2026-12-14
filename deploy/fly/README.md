@@ -21,28 +21,29 @@ region=iad
 org=your-fly-org
 
 fly launch --config deploy/fly/fly.toml --copy-config --name "$app" \
-  --org "$org" --region "$region" --no-deploy --no-db --ha=false --auto-stop=off
+  --org "$org" --region "$region" --no-deploy --no-db --no-public-ips --ha=false --auto-stop=off
 fly ips allocate-v4 --app "$app"
+fly ips allocate-v6 --app "$app"
 fly ips list --app "$app"
 fly volumes create haku_data --app "$app" --region "$region" --size 10
 fly mpg create --name "$app-registry" --org "$org" --region "$region"
 ```
 
 Check that the config retains the template's five TCP services, volume, build
-target and release command after launch. The app needs an IP listed as
-dedicated IPv4. Fly's shared IPv4 supports HTTP and Fly-terminated HTTPS,
-whereas this template needs TCP on ports 25, 465, 587, 993 and 443 with TLS
-handled by Edge. Edge trusts the PROXY v1 header supplied by Fly Proxy.
-Keep Edge bound to IPv4 as configured so other apps on Fly's private IPv6
-network cannot connect directly and supply their own headers. Compute stays on
-loopback. [Fly public networking](https://fly.io/docs/networking/services/)
+target and release command after launch. Confirm the app has a dedicated IPv4
+and a public IPv6. Edge handles TLS for all five ports. It requires a PROXY v1
+header from the Fly Proxy source range `172.16.0.0/16` and uses the TCP peer
+address for all other connections. Keep Edge's public listeners on IPv4 as
+configured. Compute and plaintext IMAP stay on loopback.
+[Fly public networking](https://fly.io/docs/networking/services/) ·
+[Fly Proxy source range](https://community.fly.io/t/nginx-proxy-protocol-and-set-real-ip-from/24648/2)
 
 Create the Managed Postgres cluster in the same organization and region as the
-app. Use its direct connection string from the Fly dashboard for the default
-`fly-db` database, with a role that owns the database and can create and
-manage the `compute_reader` and `worker` roles. Use the same direct hostname
-for those services. Worker and Compute use PostgreSQL LISTEN, which requires
-a persistent session. [Fly Managed Postgres](https://fly.io/mpg/)
+app. Use its direct connection string from the Fly dashboard, with a role that
+owns the selected database and can create and manage the `compute_reader` and
+`worker` roles. Compute and Worker inherit the host, port, database and TLS
+options from that URL. Both services use PostgreSQL LISTEN, which requires a
+persistent session. [Fly Managed Postgres](https://fly.io/mpg/)
 
 Get a publicly trusted certificate for the mail hostname, including its
 intermediate chain. Use DNS validation to issue it before the app is running.
@@ -60,7 +61,6 @@ build context.
 ```sh
 # Set registry_admin_url before running this block. Store the generated seed password.
 seed_password=$(openssl rand -hex 32)
-registry_host=direct.your-cluster.flympg.net
 seed_instance=e1dd4615-2853-41cb-85fa-57f48d942fe0
 seed_address=postmaster@example.net
 chain_file=/path/to/fullchain.pem
@@ -68,7 +68,6 @@ key_file=/path/to/privkey.pem
 
 fly secrets import --stage --app "$app" <<EOF_SECRETS
 HAKU_FLY_REGISTRY_ADMIN_URL=${registry_admin_url:?set registry_admin_url}
-HAKU_FLY_REGISTRY_HOST=$registry_host
 HAKU_COMPUTE_REGISTRY_PASSWORD=$(openssl rand -hex 32)
 HAKU_WORKER_REGISTRY_PASSWORD=$(openssl rand -hex 32)
 HAKU_CONTROL_PLANE_SECRET=$(openssl rand -hex 32)
@@ -98,6 +97,7 @@ local-storage recovery points. Managed Postgres backups cover the registry.
 | Name | Type | Value |
 | --- | --- | --- |
 | `mail.example.net` | A | The app's dedicated Fly IPv4. Use DNS-only mode with DNS providers that offer an HTTP proxy. |
+| `mail.example.net` | AAAA | The app's public Fly IPv6. Use DNS-only mode. |
 | `example.net` | MX | `10 mail.example.net.` for the Domain receiving mail. |
 | Provider-specified names | TXT / CNAME | The SMTP provider's domain verification, SPF and DKIM records. Merge any provider SPF authorization into the Domain's existing SPF record. |
 | `_dmarc.example.net` | TXT | The Domain's DMARC policy, aligned with the provider's signing or envelope domain. |
@@ -132,14 +132,20 @@ owns outbound IP reputation and reverse DNS. [Fly staff on port 25 and reverse D
 Verify the sending domain with your SMTP provider and configure provider-managed
 DKIM. Copy [connections.example.json](connections.example.json) outside the
 checkout, set the provider host, TLS mode and username, and replace the example
-UUID with your seed Instance ID. Keep `password_file` set to `smtp-password`.
-Set `smtp_password` privately to the provider credential.
+UUID with your seed Instance ID. As in Compose, each connection names its
+credential with `password_file`. Use a simple filename, such as
+`primary-password` or `secondary-password`. Create a private JSON file mapping
+each filename to its password string. For example, with two connections whose
+`password_file` values differ, use
+`{"primary-password":"first credential","secondary-password":"second credential"}`.
+Keep the credentials file outside the build context.
 
 ```sh
 connections_file=/path/to/connections.json
+passwords_file=/path/to/smtp-passwords.json
 fly secrets import --stage --app "$app" <<EOF_SECRETS
 HAKU_SENDING_CONFIG_BASE64=$(base64 < "$connections_file" | tr -d '\n')
-HAKU_SMTP_PASSWORD_BASE64=$(printf '%s' "${smtp_password:?set smtp_password}" | base64 | tr -d '\n')
+HAKU_SMTP_PASSWORDS_BASE64=$(base64 < "$passwords_file" | tr -d '\n')
 EOF_SECRETS
 fly deploy --config deploy/fly/fly.toml --app "$app" --ha=false
 fly ssh console --app "$app"

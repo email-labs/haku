@@ -6,7 +6,7 @@
       "port": 587,
       "tls": "starttls",
       "username": "mailer",
-      "password_file": "smtp-password"
+      "password_file": "primary-password"
     }
   },
   "assignments": {
