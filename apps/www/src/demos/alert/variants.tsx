@@ -12,7 +12,7 @@ export function AlertVariants() {
         <AlertDescription>MX, SPF, DKIM and DMARC all match.</AlertDescription>
       </Alert>
       <Alert variant="warning">
-        <AlertTitle>DKIM key is 90 days old</AlertTitle>
+        <AlertTitle>DKIM selector is 90 days old</AlertTitle>
         <AlertDescription>Rotate it soon to keep signing mail safely.</AlertDescription>
       </Alert>
       <Alert variant="destructive">
