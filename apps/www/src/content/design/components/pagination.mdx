@@ -1,0 +1,21 @@
+import { Demo } from "../../../design/demo";
+import { PaginationPages } from "../../../demos/pagination/pages";
+import paginationPagesSource from "../../../demos/pagination/pages.tsx?raw";
+
+# Pagination
+
+Lets people move through a list that is too long for one page, and always tells them how many rows there are. The current page sits in brackets, and the numbers keep a steady width so nothing shifts as you page.
+
+## Pages
+
+The current page is in brackets, and the controls keep the same width as you move.
+
+<Demo label="312 messages, 5 a page" source={paginationPagesSource}>
+  <PaginationPages />
+</Demo>
+
+## Best practices
+
+- Always tell people how many rows there are in total.
+- Use it for lists too long for one page, and skip it for a short list.
+- Keep the controls in the same place so they do not move as you page.

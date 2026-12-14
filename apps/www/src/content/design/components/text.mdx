@@ -1,0 +1,42 @@
+import { Demo } from "../../../design/demo";
+import { TextVariants } from "../../../demos/text/variants";
+import textVariantsSource from "../../../demos/text/variants.tsx?raw";
+import { TextSizes } from "../../../demos/text/sizes";
+import textSizesSource from "../../../demos/text/sizes.tsx?raw";
+import { TextTones } from "../../../demos/text/tones";
+import textTonesSource from "../../../demos/text/tones.tsx?raw";
+
+# Text
+
+Every word in Haku is written through this one component. Pick what the text is, like a heading, body text, a label or a caption, and it takes care of the size, weight and spacing, so text looks the same everywhere.
+
+## Variants
+
+Each kind of text, with its own size, weight and case.
+
+<Demo label="Variants" source={textVariantsSource}>
+  <TextVariants />
+</Demo>
+
+## Sizes
+
+Five sizes, from the smallest to the largest. Most text uses the default for its kind.
+
+<Demo label="Sizes" source={textSizesSource}>
+  <TextSizes />
+</Demo>
+
+## Tones
+
+Colours that carry a meaning, such as success and warning.
+
+<Demo label="Tones" source={textTonesSource}>
+  <TextTones />
+</Demo>
+
+## Best practices
+
+- Pick the variant for what the text is, like heading, body or label, and let it set the size.
+- Leave the sizes alone unless you have a reason, as most text uses the default for its kind.
+- Use tones only when they carry meaning, such as success or warning.
+- Never rely on colour alone, write the state in words.

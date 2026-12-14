@@ -1,0 +1,101 @@
+import { Text } from "@haku/ui/components/text";
+
+# Typography
+
+Haku uses two monospace typefaces. Headings are set in JetBrains Mono, and everything else, from body text to the smallest hint, in Commit Mono. Both are monospace, which is a big part of why the product feels like a terminal.
+
+## Sizes
+
+There are five sizes, and that is enough. Most text is the second one. The rest step up or down from it when something needs more or less weight on the page.
+
+<div className="flex flex-col gap-4 border bg-card p-4">
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-12">
+      {"xs"}
+    </Text>
+    <Text size="xs">The quick brown fox jumps over the lazy dog.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-12">
+      {"sm"}
+    </Text>
+    <Text size="sm">The quick brown fox jumps over the lazy dog.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-12">
+      {"base"}
+    </Text>
+    <Text size="md">The quick brown fox jumps over the lazy dog.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-12">
+      {"lg"}
+    </Text>
+    <Text size="lg">The quick brown fox jumps over the lazy dog.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-12">
+      {"2xl"}
+    </Text>
+    <Text size="xl">The quick brown fox jumps over the lazy dog.</Text>
+  </div>
+</div>
+
+Each kind of text already knows its own size, so you rarely need to choose one yourself.
+
+## Colour
+
+Text colour says something about the words. Use it to carry meaning and always with a word beside it, so nobody has to rely on colour alone.
+
+<div className="flex flex-col gap-4 border bg-card p-4">
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"foreground"}
+    </Text>
+    <Text tone="foreground">The strongest, for text that should stand out.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"muted"}
+    </Text>
+    <Text tone="muted">Quieter text, like a hint or a caption.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"inverse"}
+    </Text>
+    <span className="bg-primary px-2">
+      <Text render={<span />} tone="inverse">
+        {"Text on a solid fill."}
+      </Text>
+    </span>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"success"}
+    </Text>
+    <Text tone="success">The change saved.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"warning"}
+    </Text>
+    <Text tone="warning">The DNS record has not propagated yet.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"destructive"}
+    </Text>
+    <Text tone="destructive">This cannot be undone.</Text>
+  </div>
+  <div className="flex items-baseline gap-4">
+    <Text variant="label" className="w-24">
+      {"info"}
+    </Text>
+    <Text tone="info">The domain has no mail accounts yet.</Text>
+  </div>
+</div>
+
+## Headings
+
+Headings are set in JetBrains Mono and written in capitals with a little extra space between the letters. The size follows the level: the page title is the biggest, then sections, then everything below. Everything that isn't a heading, buttons and tabs included, is in sentence case.

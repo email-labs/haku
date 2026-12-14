@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { KbdKeys } from "../../../demos/kbd/keys";
+import kbdKeysSource from "../../../demos/kbd/keys.tsx?raw";
+
+# Kbd
+
+Shows a key someone can press, next to the thing it does. Two keys together read as one shortcut.
+
+## Keys
+
+A chord of two keys, then single keys.
+
+<Demo label="Single keys and a chord" source={kbdKeysSource}>
+  <KbdKeys />
+</Demo>
+
+## Best practices
+
+- Show the key next to the thing it does, like Search with the shortcut beside it.
+- Write two keys that work together as one chord.
+- Use the plain key names people see on their keyboard.
+- Only show shortcuts that really exist.

@@ -20,7 +20,7 @@ function paginationRange(page: number, pageCount: number): (number | "ellipsis")
   return [1, "ellipsis", page - 1, page, page + 1, "ellipsis", pageCount];
 }
 
-/** The row under a Ledger: the range summary on the left, the page controls on the right. */
+/** The row under a Table or Ledger: the range summary on the left, the page controls on the right. */
 function Pagination({ className, ...props }: React.ComponentProps<"nav">) {
   return (
     <nav
@@ -65,8 +65,8 @@ function PaginationLink({
       data-active={isActive || undefined}
       aria-current={isActive ? "page" : undefined}
       className={cn(
-        textVariants({ size: "xs", tone: "muted" }),
-        "inline-flex h-7 w-8 sm:w-11 cursor-pointer items-center justify-center tabular-nums transition-colors outline-none select-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-active:cursor-default data-active:fg-foreground motion-reduce:transition-none",
+        textVariants({ size: "xs", tone: "muted", numeric: true }),
+        "inline-flex h-7 w-8 sm:w-11 cursor-pointer items-center justify-center transition-colors outline-none select-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-active:cursor-default data-active:fg-foreground motion-reduce:transition-none",
         className,
       )}
       {...props}
@@ -167,7 +167,8 @@ function PaginationSummary({
       variant="caption"
       render={<p aria-live="polite" />}
       data-slot="pagination-summary"
-      className={cn("tabular-nums", className)}
+      numeric
+      className={className}
       {...props}
     >
       {from}–{to} of {total}

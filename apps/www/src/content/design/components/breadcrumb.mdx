@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { BreadcrumbLevels } from "../../../demos/breadcrumb/levels";
+import breadcrumbLevelsSource from "../../../demos/breadcrumb/levels.tsx?raw";
+
+# Breadcrumb
+
+A trail that shows where you are and lets you step back up. It reads left to right, from the broadest place to the page you are on.
+
+## Three levels
+
+An instance, its domains, and the domain being viewed as the current page.
+
+<Demo label="Three levels" source={breadcrumbLevelsSource}>
+  <BreadcrumbLevels />
+</Demo>
+
+## Best practices
+
+- Order it from the broadest place to the current page, like instance, domains, example.com.
+- Make every level but the last a link, and leave the current page as plain text.
+- Keep the labels short so the trail fits on one line.
+- Use it for where you are, not for the steps of a task. Steps are for that.

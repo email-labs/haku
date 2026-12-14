@@ -112,7 +112,7 @@ function ComboboxContent({
             // The same fade and scale as Select.
             cn(
               textVariants({ tone: "foreground" }),
-              "group/combobox-content relative max-h-available w-anchor max-w-available min-w-36 origin-popup overflow-hidden border border-input bg-popover transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 motion-reduce:transition-none",
+              "group/combobox-content lit-edge-floating relative max-h-available w-anchor max-w-available min-w-36 origin-popup overflow-hidden border border-input bg-popover transition duration-150 ease-out data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 motion-reduce:transition-none",
             ),
             className,
           )}

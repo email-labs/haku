@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { StepsHorizontal } from "../../../demos/steps/horizontal";
+import stepsHorizontalSource from "../../../demos/steps/horizontal.tsx?raw";
+import { StepsVertical } from "../../../demos/steps/vertical";
+import stepsVerticalSource from "../../../demos/steps/vertical.tsx?raw";
+
+# Steps
+
+Shows where someone is in a flow that happens in a fixed order, like setting up a domain. Finished steps get a tick, the current one is filled in, and the rest are muted. Steps are numbered, and can run across or down.
+
+## Horizontal
+
+A domain setup on its second step.
+
+<Demo label="Horizontal" source={stepsHorizontalSource}>
+  <StepsHorizontal />
+</Demo>
+
+## Vertical
+
+The same flow on its third step, with a description under each.
+
+<Demo label="Vertical, with descriptions" source={stepsVerticalSource}>
+  <StepsVertical />
+</Demo>
+
+## Best practices
+
+- Use it for a flow in a fixed order, like setting up a domain.
+- Give each step a short name, and a description in the vertical form.
+- Show the current step and finished steps clearly.
+- Use a Checklist when the steps can be done in any order.

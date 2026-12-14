@@ -131,7 +131,7 @@ Enforced by: the `fetch` restriction above, and review.
 
 These rules apply to every Haku interface: the console, the marketing site and any future app. The visual language and the "Mistakes to avoid" are in the [design guide](design.md).
 
-- **Use `Text` for every visible string.** `variant` picks the role and `level` (1 to 6) is required for `heading` and `kicker`. To change the element, pass `render`, as on every Base UI component. There is no `as` prop.
+- **Use `Text` for every visible string.** `variant` picks the role and `level` (1 to 6) is required for `heading`, which sets its text in uppercase and sizes it by level. A variant carries its weight, line height and case, and `numeric` turns on tabular figures, so none of those is a class. To change the element, pass `render`, as on every Base UI component. There is no `as` prop.
 - **Inside a component, compose `textVariants`,** never raw `text-*` classes. Only the `Text` module writes size and colour classes.
 - **Join class names with `cn`.**
 - **Build on Base UI** for behaviour and accessibility, and restyle in place.
@@ -143,7 +143,7 @@ These rules apply to every Haku interface: the console, the marketing site and a
 <iframe className="w-[640px]" />
 ```
 
-Enforced by: oxlint (`better-tailwindcss/no-unknown-classes`, `better-tailwindcss/no-restricted-classes`, `jsx-a11y`), run over `src`, the playground and the tests of `packages/ui`, the type check for `level`, and review.
+Enforced by: oxlint (`better-tailwindcss/no-unknown-classes`, `better-tailwindcss/no-restricted-classes`, `jsx-a11y`), run over `packages/ui` (its `src` and tests) and `apps/www` (its `src`, `test` and configuration), the type check for `level`, and review.
 
 ---
 

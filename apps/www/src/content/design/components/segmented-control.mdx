@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { SegmentedRange } from "../../../demos/segmented-control/range";
+import segmentedRangeSource from "../../../demos/segmented-control/range.tsx?raw";
+
+# Segmented control
+
+Picks one value from a few short choices and applies it straight away, like a time range. The chosen option sits in brackets and the others are muted, with no fill or border.
+
+## Range
+
+A time range, and a sort order with one option disabled.
+
+<Demo label="Time range, and a disabled option" source={segmentedRangeSource}>
+  <SegmentedRange />
+</Demo>
+
+## Best practices
+
+- Use it for a few short choices that apply right away, like a time range.
+- Keep each option to a word or two.
+- Use Tabs when the choice switches to a different view of the page.
+- Use a Select instead when there are many options.

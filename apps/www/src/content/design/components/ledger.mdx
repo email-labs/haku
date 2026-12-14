@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { LedgerRows } from "../../../demos/ledger/rows";
+import ledgerRowsSource from "../../../demos/ledger/rows.tsx?raw";
+
+# Ledger
+
+The everyday list for resources: plain rows on a shared grid. The selected row gets a background and a small arrow, and actions appear when you hover.
+
+## Rows
+
+Domains with their state and record count, the first row selected.
+
+<Demo label="Rows, with the first one selected" source={ledgerRowsSource}>
+  <LedgerRows />
+</Demo>
+
+## Best practices
+
+- Use it for the everyday list of resources, like domains or mail accounts, and a Table when people compare values.
+- Keep each row to a name, a state and a count or two.
+- Use actions that show on hover only as a shortcut, and keep them reachable by keyboard too.
+- Show the selected row with its background and arrow, not by colour alone.

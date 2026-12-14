@@ -1,0 +1,42 @@
+import { Demo } from "../../../design/demo";
+import { CodeBlockFilename } from "../../../demos/code-block/filename";
+import codeBlockFilenameSource from "../../../demos/code-block/filename.tsx?raw";
+import { CodeBlockShell } from "../../../demos/code-block/shell";
+import codeBlockShellSource from "../../../demos/code-block/shell.tsx?raw";
+import { CodeBlockBare } from "../../../demos/code-block/bare";
+import codeBlockBareSource from "../../../demos/code-block/bare.tsx?raw";
+
+# Code block
+
+A place for code, commands and config that someone will copy. It follows the theme, highlights the syntax, and has a button that copies everything and shows a tick when it has.
+
+## With a filename and line numbers
+
+The header names the file, and each line is numbered.
+
+<Demo label="With a filename and line numbers" source={codeBlockFilenameSource}>
+  <CodeBlockFilename />
+</Demo>
+
+## Shell command
+
+A command to paste into a terminal, with the language in the header.
+
+<Demo label="Shell command" source={codeBlockShellSource}>
+  <CodeBlockShell />
+</Demo>
+
+## Bare, for a one-line snippet
+
+A one-liner can drop the header, and then the copy button goes too.
+
+<Demo label="Bare, for a one-line snippet" source={codeBlockBareSource}>
+  <CodeBlockBare />
+</Demo>
+
+## Best practices
+
+- Use it for anything someone will copy, such as a command, a DNS value or config.
+- Name the file or the language in the header so people know where the code goes.
+- Drop the header only for a one-line snippet.
+- Keep examples short and use example.com, never real domains or keys.

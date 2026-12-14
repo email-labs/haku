@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { PageHeaderActionsDemo } from "../../../demos/page-header/actions";
+import pageHeaderActionsSource from "../../../demos/page-header/actions.tsx?raw";
+
+# Page header
+
+The top of every console page: where you are, the title, a line of description, and the page's actions on the right.
+
+## With an action
+
+A breadcrumb, the title, a description and one action.
+
+<Demo label="Breadcrumb, title, description and an action" source={pageHeaderActionsSource}>
+  <PageHeaderActionsDemo />
+</Demo>
+
+## Best practices
+
+- Start every console page with one, so people always know where they are.
+- Keep the description to one line.
+- Offer one main action on the right, and move the rest to a menu.
+- Use a breadcrumb for the place, and let the title name the page.

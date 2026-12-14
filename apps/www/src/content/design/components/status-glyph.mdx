@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { StatusGlyphKinds } from "../../../demos/status-glyph/kinds";
+import statusGlyphKindsSource from "../../../demos/status-glyph/kinds.tsx?raw";
+
+# StatusGlyph
+
+The small bracketed marks that stand for a state: a tick for success, a cross for an error, an exclamation for a warning, an i for info, a dot for neutral, and a spinner while work is pending.
+
+## Kinds
+
+A tick means success, a cross an error, an exclamation a warning, an i info, and a dot neutral. While work is pending, a spinner takes its place.
+
+<Demo label="Kinds" source={statusGlyphKindsSource}>
+  <StatusGlyphKinds />
+</Demo>
+
+## Best practices
+
+- Use the same mark for the same state everywhere, a tick for success, a cross for an error.
+- Never rely on the mark alone, put a word next to it.
+- Use the spinner for pending work and swap it for the result when it finishes.
+- Use StatusMark when the word is part of it.

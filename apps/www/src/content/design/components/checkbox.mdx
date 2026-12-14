@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { CheckboxStates } from "../../../demos/checkbox/states";
+import checkboxStatesSource from "../../../demos/checkbox/states.tsx?raw";
+
+# Checkbox
+
+Lets someone turn one option on or off. It is drawn as plain brackets, empty or ticked, in a box of the same size so nothing jumps around. Clicking the label works too.
+
+## Checked, unchecked and disabled
+
+Each box sits inside its `label`, so the words toggle it too.
+
+<Demo label="Checked, unchecked and disabled" source={checkboxStatesSource}>
+  <CheckboxStates />
+</Demo>
+
+## Best practices
+
+- Put every checkbox inside its label so clicking the words works too.
+- Use it for an option that is saved with the form, and a Switch for a setting that applies at once.
+- Write the label so it still reads right when the box is off.
+- Leave a disabled box with its label, and say elsewhere why it is unavailable.

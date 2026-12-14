@@ -1,0 +1,32 @@
+import { Demo } from "../../../design/demo";
+import { SeparatorHorizontal } from "../../../demos/separator/horizontal";
+import separatorHorizontalSource from "../../../demos/separator/horizontal.tsx?raw";
+import { SeparatorVertical } from "../../../demos/separator/vertical";
+import separatorVerticalSource from "../../../demos/separator/vertical.tsx?raw";
+
+# Separator
+
+A thin line between two groups of content.
+
+## Horizontal
+
+A rule between two groups in a column.
+
+<Demo label="Horizontal" source={separatorHorizontalSource}>
+  <SeparatorHorizontal />
+</Demo>
+
+## Vertical
+
+A rule between two words in a row.
+
+<Demo label="Vertical" source={separatorVerticalSource}>
+  <SeparatorVertical />
+</Demo>
+
+## Best practices
+
+- Use it to split two groups of content, not to decorate.
+- Prefer spacing first, and add a line only if the groups still blur together.
+- Use the vertical one between items in a row.
+- Choose Divider only if you need the faded ends or a label.

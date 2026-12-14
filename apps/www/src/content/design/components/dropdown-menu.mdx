@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { DropdownMenuActions } from "../../../demos/dropdown-menu/actions";
+import dropdownMenuActionsSource from "../../../demos/dropdown-menu/actions.tsx?raw";
+
+# Dropdown menu
+
+A short list of actions or choices that opens from a button. Escape or a click outside closes it.
+
+## Actions
+
+An icon button opens the actions, with the destructive one after a separator.
+
+<Demo label="Actions, with a destructive item" source={dropdownMenuActionsSource}>
+  <DropdownMenuActions />
+</Demo>
+
+## Best practices
+
+- Open it from a button, and name an icon-only trigger for screen readers.
+- Keep it to a short list of actions or choices.
+- Put the destructive action last, after a separator.
+- Write items as verbs, like Rename or Delete, and avoid repeating the object.

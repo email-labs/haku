@@ -10,6 +10,7 @@ import type { DitherColor, FillVariant } from "@haku/ui/lib/dither";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@haku/ui/components/chart";
 import type { ChartConfig } from "@haku/ui/components/chart";
 import { DITHER_TILES } from "@haku/ui/lib/dither-tiles";
+import { textVariants } from "@haku/ui/components/text";
 import { cn } from "@haku/ui/lib/utils";
 
 export interface SparklineProps extends Omit<ComponentProps<"figure">, "children"> {
@@ -126,7 +127,9 @@ export const Sparkline = ({
                 <ChartTooltipContent
                   hideIndicator
                   formatter={(value) => (
-                    <span className="tabular-nums">{numbers.format(Number(value))}</span>
+                    <span className={textVariants({ numeric: true })}>
+                      {numbers.format(Number(value))}
+                    </span>
                   )}
                 />
               }

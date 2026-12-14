@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { TextareaNote } from "../../../demos/textarea/note";
+import textareaNoteSource from "../../../demos/textarea/note.tsx?raw";
+
+# Textarea
+
+A box for text that runs longer than a line, like a note or a message. It grows as you type and looks like an Input.
+
+## Note
+
+A textarea inside a field, with a hint.
+
+<Demo label="In a field" source={textareaNoteSource}>
+  <TextareaNote />
+</Demo>
+
+## Best practices
+
+- Use it for text longer than a line, like a note or a message, and an Input for one line.
+- Put it in a Field with a label and a hint.
+- Let it grow as people type rather than hiding text in a scroll.
+- Say in the hint if there is a length limit.

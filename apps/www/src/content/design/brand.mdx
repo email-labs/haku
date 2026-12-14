@@ -1,0 +1,36 @@
+import { buttonVariants } from "@haku/ui/components/button";
+import { Logo } from "@haku/ui/components/logo";
+import { Text } from "@haku/ui/components/text";
+
+# Brand
+
+Haku has a small, square mark and a name written in capitals. Together they are the lockup you see in the header of the site. The mark takes the colour of the text around it, so it looks right on either theme without any extra work.
+
+## The mark
+
+<div className="flex items-center justify-center border bg-card p-12">
+  <Logo className="size-16" label="Haku mark" />
+</div>
+
+## The lockup
+
+Put the mark beside the word `HAKU.` in bold. On these design pages the word becomes `DESIGN`, which is the only time it changes.
+
+<div className="flex items-center gap-2 border bg-card p-8">
+  <Logo className="size-6" />
+  <Text render={<span />} size="lg" tone="foreground" className="font-bold">
+    {"HAKU."}
+  </Text>
+</div>
+
+## Download
+
+Grab the mark as an SVG file.
+
+<a className={buttonVariants({ variant: "outline" })} href="/brand/logo.svg" download>
+  {"Download logo.svg"}
+</a>
+
+## Space around it
+
+How much clear space the mark needs, and how small it can get, are not decided yet. They are tracked in [#175](https://github.com/hotkeyemail/haku/issues/175), so until they are, please don't set either by eye.

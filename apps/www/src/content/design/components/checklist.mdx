@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { ChecklistProgress } from "../../../demos/checklist/progress";
+import checklistProgressSource from "../../../demos/checklist/progress.tsx?raw";
+
+# Checklist
+
+A list of steps with a plus for done and a dash for still to do. It is only for reading, so it never looks like something you can click. Finished steps fade and are struck through.
+
+## Steps and progress
+
+The list of setup steps beside a segmented `ProgressBar`.
+
+<Demo label="Steps and progress" source={checklistProgressSource}>
+  <ChecklistProgress />
+</Demo>
+
+## Best practices
+
+- Use it to show progress through steps, not to collect input. It is read only.
+- Keep each step short and phrased as something to do, like Add the DKIM record.
+- Pair it with a ProgressBar when the number of steps matters.
+- Use Steps instead when the order is fixed and the person is moving through a flow.

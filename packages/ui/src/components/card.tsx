@@ -13,7 +13,7 @@ function Card({
       data-size={size}
       className={cn(
         textVariants({ size: "xs", tone: "foreground" }),
-        "group/card flex flex-col card-frame card-gap bg-card card-py leading-relaxed border border-border lit-edge has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0",
+        "group/card flex flex-col card-frame card-gap bg-card card-py border border-border lit-edge has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0",
         className,
       )}
       {...props}
@@ -48,7 +48,7 @@ function CardDescription({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card-description"
-      className={cn(textVariants({ variant: "muted", size: "xs" }), "leading-relaxed", className)}
+      className={cn(textVariants({ variant: "muted", size: "xs" }), className)}
       {...props}
     />
   );

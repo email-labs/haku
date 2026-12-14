@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { SwitchStates } from "../../../demos/switch/states";
+import switchStatesSource from "../../../demos/switch/states.tsx?raw";
+
+# Switch
+
+Turns a setting on or off right away. The state is written out as OFF or ON, and the on state is filled in, so it is clear at a glance.
+
+## States
+
+On, off and disabled.
+
+<Demo label="On, off and disabled" source={switchStatesSource}>
+  <SwitchStates />
+</Demo>
+
+## Best practices
+
+- Use it for a setting that takes effect at once, and a Checkbox in a form that is saved later.
+- Label the setting, not the action, like Catch-all mail account.
+- Keep the on and off words visible.
+- Disable a switch that is unavailable, and say why nearby.

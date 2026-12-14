@@ -222,7 +222,9 @@ const PartsLegend = ({
           style={{ background: cssColor(part.color) }}
         />
         <span className={textVariants({ tone: "foreground" })}>{part.label}</span>
-        <span className="font-mono tabular-nums">{formatValue(part.value)}</span>
+        <span className={cn(textVariants({ numeric: true }), "font-mono")}>
+          {formatValue(part.value)}
+        </span>
       </li>
     ))}
   </ul>
@@ -382,7 +384,7 @@ export const ProgressBar = ({
         {determinate || valueText ? (
           <span
             aria-hidden="true"
-            className={cn(textVariants({ variant: "caption" }), "shrink-0 tabular-nums")}
+            className={cn(textVariants({ variant: "caption", numeric: true }), "shrink-0")}
           >
             {readout}
           </span>

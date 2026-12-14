@@ -1,0 +1,42 @@
+import { Demo } from "../../../design/demo";
+import { DividerHorizontal } from "../../../demos/divider/horizontal";
+import dividerHorizontalSource from "../../../demos/divider/horizontal.tsx?raw";
+import { DividerLabel } from "../../../demos/divider/label";
+import dividerLabelSource from "../../../demos/divider/label.tsx?raw";
+import { DividerVertical } from "../../../demos/divider/vertical";
+import dividerVerticalSource from "../../../demos/divider/vertical.tsx?raw";
+
+# Divider
+
+A line between two groups of content whose ends fade away in dither. Use it sparingly: the plain Separator is enough most of the time.
+
+## Horizontal
+
+A rule in the foreground colour, and one in a state colour.
+
+<Demo label="Horizontal" source={dividerHorizontalSource}>
+  <DividerHorizontal />
+</Demo>
+
+## With a label
+
+A word sits in the middle of the rule.
+
+<Demo label="With a label" source={dividerLabelSource}>
+  <DividerLabel />
+</Demo>
+
+## Vertical
+
+A rule between two items of a row.
+
+<Demo label="Vertical" source={dividerVerticalSource}>
+  <DividerVertical />
+</Demo>
+
+## Best practices
+
+- Use it sparingly, the plain Separator is enough most of the time.
+- Put a word in the middle only when it names the split, like or.
+- Use a state colour only when the line itself carries meaning.
+- Do not use it to space content out. Use spacing for that.

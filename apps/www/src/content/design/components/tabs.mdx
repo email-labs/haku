@@ -1,0 +1,21 @@
+import { Demo } from "../../../design/demo";
+import { TabsViews } from "../../../demos/tabs/views";
+import tabsViewsSource from "../../../demos/tabs/views.tsx?raw";
+
+# Tabs
+
+Switches between views of the same thing without leaving the page, like the records, accounts and log of one domain.
+
+## Views
+
+Three views of one domain.
+
+<Demo label="Three tabs" source={tabsViewsSource}>
+  <TabsViews />
+</Demo>
+
+## Best practices
+
+- Use them for views of the same thing, like the records, accounts and log of one domain.
+- Keep the names short, one word each, and few in number.
+- Do not use tabs for steps of a flow, use Steps for that.

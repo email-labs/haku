@@ -1,0 +1,35 @@
+import { Demo } from "../../../design/demo";
+import { AlertDialogConfirm } from "../../../demos/alert-dialog/confirm";
+import alertDialogConfirmSource from "../../../demos/alert-dialog/confirm.tsx?raw";
+import { AlertDialogTypeToConfirm } from "../../../demos/alert-dialog/type-to-confirm";
+import alertDialogTypeToConfirmSource from "../../../demos/alert-dialog/type-to-confirm.tsx?raw";
+
+# Alert dialog
+
+A question that stops everything until it is answered. It is for the moments where a mistake would be hard to undo, so it asks before going ahead, and clicking away does not dismiss it.
+
+## Confirm
+
+A destructive trigger opens the question, with a cancel and the action that goes through with it.
+
+<Demo label="Confirm" source={alertDialogConfirmSource}>
+  <AlertDialogConfirm />
+</Demo>
+
+## Type to confirm
+
+For the riskiest actions, the button stays off until the person types the name of the thing they are about to remove.
+
+<Demo
+  label="Type to confirm: the action stays disabled until the name matches"
+  source={alertDialogTypeToConfirmSource}
+>
+  <AlertDialogTypeToConfirm />
+</Demo>
+
+## Best practices
+
+- Keep it for actions that are hard to undo, like deleting a domain for good, and use a plain Dialog for everything else.
+- Name the action on the button, such as Delete domain, instead of a bare Yes or OK.
+- Ask for the name to be typed only for the riskiest actions, so people do not learn to click through.
+- Always offer a cancel, and say in the text what will be lost.

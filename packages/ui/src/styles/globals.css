@@ -4,6 +4,8 @@
 @import "@fontsource/commit-mono/400.css";
 @import "@fontsource/commit-mono/500.css";
 @import "@fontsource/commit-mono/700.css";
+@import "@fontsource/jetbrains-mono/300.css";
+@import "@fontsource/jetbrains-mono/400.css";
 
 @custom-variant dark (&:is(.dark *));
 /* Inside a command item that carries a shortcut. */
@@ -34,7 +36,7 @@
   --text-lg--line-height: calc(1.75 / 1.125);
   --text-2xl: 1.5rem;
   --text-2xl--line-height: calc(2 / 1.5);
-  --font-heading: var(--font-mono);
+  --font-heading: "JetBrains Mono", ui-monospace, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -82,7 +84,9 @@
   --color-dither-grey: var(--dither-color-grey);
 }
 
-:root {
+/* `.light` lets a region show the light tokens inside a dark page, as the colour reference does. */
+:root,
+.light {
   /* Light mode is provisional: colours and glow still need a design pass (#58). */
   --background: #fafafa;
   --foreground: #0e0e11;
@@ -177,7 +181,8 @@
     font-family: var(--font-mono);
     font-variant-ligatures: none;
   }
-  :root {
+  :root,
+  .light {
     --dither-ink: var(--primary);
     --dither-paper: var(--background);
     --dither-cell: 3px;
@@ -205,6 +210,51 @@
   }
 }
 
+/*
+ * Every native scrollbar, the page's included, looks like ScrollArea's: square, a border-coloured
+ * thumb on a track marked off by a border. `no-scrollbar` still hides one.
+ */
+@layer base {
+  ::-webkit-scrollbar {
+    width: --spacing(3);
+    height: --spacing(3);
+    background: transparent;
+  }
+  ::-webkit-scrollbar-track:vertical {
+    border-left: 1px solid var(--border);
+  }
+  ::-webkit-scrollbar-track:horizontal {
+    border-top: 1px solid var(--border);
+  }
+  /* The transparent border insets the thumb by a pixel, past the track's own border. */
+  ::-webkit-scrollbar-thumb {
+    background: var(--border) padding-box;
+    border: 1px solid transparent;
+  }
+  ::-webkit-scrollbar-thumb:vertical {
+    border-left-width: 2px;
+  }
+  ::-webkit-scrollbar-thumb:horizontal {
+    border-top-width: 2px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--muted-foreground);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  /* Firefox has only the standard properties. Chrome would let them override the rules above. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+    }
+  }
+}
+
 /* Foreground colour from a colour token, for state variants (hover:fg-foreground) and for icons.
    Running text takes its size and colour from Text; this is the sanctioned route for the rest. */
 @utility fg-* {
@@ -212,10 +262,15 @@
   color: --alpha(--value(--color-*) / calc(--modifier(integer) * 1%));
 }
 
+/* The tight line height of ASCII art, whose rows must meet. */
+@utility art-leading {
+  line-height: 1.25;
+}
+
 /* Headings: the only uppercase text besides the switch and menu group labels. */
 @utility kicker {
   text-transform: uppercase;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.06em;
 }
 
 /* Secondary buttons: side brackets, [ like this ], that close into a frame on hover. */
@@ -294,6 +349,24 @@
   }
 }
 
+/*
+ * Floating surfaces (popups, dialogs, toasts): the same lit detail as `lit-edge`, painted as a
+ * background image on the element's own box. It needs no pseudo-element or `position`, so it
+ * never fights Base UI or fixed positioning, is not clipped by `overflow`, does not scroll
+ * with content and cannot intercept the pointer. It sits on the first row inside the border.
+ */
+@utility lit-edge-floating {
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklch, var(--foreground) calc(var(--glow) * 40% * var(--glow-k)), transparent),
+    transparent
+  );
+  background-repeat: no-repeat;
+  background-size: 40% 1px;
+  background-position: 50% 0;
+}
+
 /* Primary buttons: a faint halo on hover, close to invisible in light mode. */
 @utility glow-hover {
   @media (hover: hover) {
@@ -324,7 +397,7 @@
 }
 
 /*
- * Reduced motion: the overlay enter and exit animations (tw-animate-css), the sheet and sidebar
+ * Reduced motion: the overlay enter and exit animations (tw-animate-css), the sidebar
  * slides, width and colour transitions and smooth scrolling all collapse to an instant change.
  * Components with their own moving parts (Skeleton, Spinner, charts) handle it themselves.
  */

@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { CardStat } from "../../../demos/card/stat";
+import cardStatSource from "../../../demos/card/stat.tsx?raw";
+
+# Card
+
+A frame that keeps one thing together: a resource, a task or a single figure. It gives content a clear edge without adding weight.
+
+## With a header, and as a stat
+
+One card with a title and a description, and one that leads with a figure and a `ProgressBar`.
+
+<Demo label="With a header, and as a stat" source={cardStatSource}>
+  <CardStat />
+</Demo>
+
+## Best practices
+
+- Use one card for one thing, like a resource, a task or a single figure.
+- Do not nest cards inside cards. Use a Separator to split a card instead.
+- Lead with the figure when a card is a stat, and add a ProgressBar only if it adds meaning.
+- Keep the title short and let the description do the explaining.

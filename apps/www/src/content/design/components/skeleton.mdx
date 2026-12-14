@@ -1,0 +1,42 @@
+import { Demo } from "../../../design/demo";
+import { SkeletonShapes } from "../../../demos/skeleton/shapes";
+import skeletonShapesSource from "../../../demos/skeleton/shapes.tsx?raw";
+import { SkeletonColours } from "../../../demos/skeleton/colours";
+import skeletonColoursSource from "../../../demos/skeleton/colours.tsx?raw";
+import { SkeletonStill } from "../../../demos/skeleton/still";
+import skeletonStillSource from "../../../demos/skeleton/still.tsx?raw";
+
+# Skeleton
+
+Holds the place of content that is still loading, in the shape of what is coming. It is drawn in dither, with a soft band sweeping across, and stays still when reduced motion is on.
+
+## Shapes
+
+A block, lines of text and a circle.
+
+<Demo label="Block, text lines and circle" source={skeletonShapesSource}>
+  <SkeletonShapes />
+</Demo>
+
+## Colours
+
+The dither takes a theme colour.
+
+<Demo label="Colours" source={skeletonColoursSource}>
+  <SkeletonColours />
+</Demo>
+
+## Still
+
+The same shapes without the sweep, for when things should stay still.
+
+<Demo label="No animation" source={skeletonStillSource}>
+  <SkeletonStill />
+</Demo>
+
+## Best practices
+
+- Shape it like what is coming, like lines for text and a circle for an avatar.
+- Use it for content that loads, and a Spinner for an action in progress.
+- Do not show it for more than a moment, and replace it as soon as data arrives.
+- Use the still version when motion would distract.

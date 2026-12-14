@@ -1,0 +1,22 @@
+import { Demo } from "../../../design/demo";
+import { ToastVariants } from "../../../demos/sonner/variants";
+import sonnerVariantsSource from "../../../demos/sonner/variants.tsx?raw";
+
+# Toast
+
+A brief message that confirms a quick action, or reports a failure that needs no decision. It fades away by itself and does not ask for attention. Marks in brackets show success, error, warning and info, and a spinner appears while something is in progress.
+
+## Variants
+
+Each button raises one kind of toast. The loading one turns into its result when the work finishes.
+
+<Demo label="Success, message, error, loading and promise" source={sonnerVariantsSource}>
+  <ToastVariants />
+</Demo>
+
+## Best practices
+
+- Use a toast to confirm a quick action, like Domain added, or to report a failure that needs no decision.
+- Write one short sentence, and do not put anything essential in it, because it fades away.
+- Use an Alert for anything people must read or act on.
+- Use the loading toast for work that takes a moment, and let it turn into its result.
