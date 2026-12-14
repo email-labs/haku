@@ -31,9 +31,12 @@ def notices():
 
 def describe(raw, message):
     assert message.get_param("report-type") == "delivery-status"
-    text, status = message.get_payload()
-    assert text.get_content_type() == "text/plain"
+    readable, status = message.get_payload()
+    assert readable.get_content_type() == "multipart/alternative"
+    assert [part.get_content_type() for part in readable.get_payload()] == [
+        "text/plain", "text/html"]
     assert status.get_content_type() == "message/delivery-status"
+    assert status.get_content_disposition() == "attachment"
     per_message, per_recipient = status.get_payload()
     assert per_message["X-Haku-Submission-ID"]
     assert per_recipient["Action"] == "failed"
