@@ -1,0 +1,65 @@
+/* PROTOTYPE (#210) round 2, icon fonts drawn on the pixel grid. Two fonts, one per size: the 16 font is
+   drawn for exactly 16px and the 20 font for exactly 20px, so every straight edge lands on a pixel. */
+@font-face {
+  font-family: "Haku Icons 16";
+  src: url("./haku-icons-16.woff2") format("woff2");
+  font-display: block;
+}
+@font-face {
+  font-family: "Haku Icons 20";
+  src: url("./haku-icons-20.woff2") format("woff2");
+  font-display: block;
+}
+
+.hk-glyph {
+  font-style: normal;
+  font-weight: 400;
+  font-synthesis: none;
+  font-variant-ligatures: none;
+  line-height: 0;
+  white-space: pre;
+  text-rendering: geometricPrecision;
+}
+.hk-glyph[data-size="16"] {
+  font-family: "Haku Icons 16";
+  font-size: 16px;
+}
+.hk-glyph[data-size="20"] {
+  font-family: "Haku Icons 20";
+  font-size: 20px;
+}
+/* The glyph carries 2px of side bearing so its ink lands on whole pixels; in a flex row with a gap the
+   bearing is taken back so the gap is the gap. */
+.hk-glyph-flush {
+  margin-inline: -2px;
+}
+/* A block of its own for buttons: exactly the ink box, so flex centring is exact. */
+.hk-glyph-box {
+  display: inline-block;
+  line-height: 1;
+  width: calc(1em + 4px);
+  height: 1em;
+  text-align: left;
+}
+
+/* CopyField owns Remix icons today. Hide them and put this font's glyphs in their place, keeping the
+   accessible names, so the copy field can be judged with the new icons. */
+.hk-copy button svg {
+  display: none;
+}
+.hk-copy button::before {
+  content: "\e000" / "";
+  font: 400 16px / 1 "Haku Icons 16";
+  font-synthesis: none;
+}
+.hk-copy button[aria-pressed="false"]::before {
+  content: "\e009" / "";
+}
+.hk-copy button[aria-pressed="true"]::before {
+  content: "\e00a" / "";
+}
+.hk-copy button[aria-label="Copied"]::before {
+  content: "✓" / "";
+  font-family: var(--font-mono);
+  font-weight: 500;
+}

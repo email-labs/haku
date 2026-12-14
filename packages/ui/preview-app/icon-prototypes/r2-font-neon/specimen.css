@@ -1,0 +1,56 @@
+/* Scoped styles for variant r2-font-neon (#210). */
+
+@font-face {
+  font-family: "Haku Icons Neon";
+  src: url("./haku-icons-neon.woff2?v=3") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+.r2fn-glyph {
+  font-family: "Haku Icons Neon", monospace;
+  font-style: normal;
+  font-weight: 400;
+  font-synthesis: none;
+  line-height: 1;
+  display: inline-block;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* OpenType ss01 activates the 20px optical master on the same PUA codepoints. */
+.r2fn-glyph-20 {
+  font-feature-settings: "ss01" 1;
+}
+
+/* Override the real CopyField's internal Remix SVGs with our PUA font glyphs, preserving
+   all real CopyField behaviour, keyboard focus, and accessible button labels. */
+.r2fn-copy button svg {
+  display: none;
+}
+
+.r2fn-copy button::before {
+  content: "\e000" / "";
+  font-family: "Haku Icons Neon", monospace;
+  font-size: 16px;
+  line-height: 1;
+  font-weight: 400;
+  font-style: normal;
+  display: inline-block;
+  -webkit-font-smoothing: antialiased;
+}
+
+.r2fn-copy button[aria-pressed="false"]::before {
+  content: "\e009" / "";
+}
+
+.r2fn-copy button[aria-pressed="true"]::before {
+  content: "\e00a" / "";
+}
+
+.r2fn-copy button[aria-label="Copied"]::before {
+  content: "✓" / "";
+  font-family: var(--font-mono);
+  font-size: 14px;
+}

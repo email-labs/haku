@@ -1,5 +1,5 @@
 // The @haku/ui playground: every component on its own (?page=components) and together in the
-// console shell (?page=console). The design prototypes live on docs/ui-prototype-instrument-panel.
+// console shell (?page=console), and the ASCII icon prototype (?page=icons). The design prototypes live on docs/ui-prototype-instrument-panel.
 import { Text } from "@haku/ui/components/text";
 import "./preview.css";
 import { StrictMode, useEffect, useState } from "react";
@@ -10,9 +10,11 @@ import { TooltipProvider } from "@haku/ui/components/tooltip";
 import { ComponentsGallery, sections, slug } from "./components-gallery";
 import { BlocksGallery, blockSections } from "./blocks-gallery";
 import { ConsoleDemo } from "./console-demo";
+import { AsciiIconsDemo } from "./ascii-icons-demo";
+import { IconPrototypes } from "./icon-prototypes";
 
-type Page = "components" | "blocks" | "console";
-const PAGES = ["components", "blocks", "console"] as const;
+type Page = "components" | "blocks" | "console" | "icons" | "icons-compare";
+const PAGES = ["components", "blocks", "console", "icons", "icons-compare"] as const;
 
 function initial(): Page {
   const p = new URLSearchParams(location.search).get("page");
@@ -32,7 +34,7 @@ function App() {
 
   // Highlight the section nearest the top of the viewport, below the sticky top bar.
   useEffect(() => {
-    if (page === "console") return;
+    if (page === "console" || page === "icons" || page === "icons-compare") return;
     const els = list
       .map((s) => document.getElementById(slug(s)))
       .filter((el): el is HTMLElement => el !== null);
@@ -96,6 +98,10 @@ function App() {
 
       {page === "console" ? (
         <ConsoleDemo />
+      ) : page === "icons" ? (
+        <AsciiIconsDemo />
+      ) : page === "icons-compare" ? (
+        <IconPrototypes />
       ) : (
         <div className="grid min-h-stage grid-cols-1 bg-background md:grid-cols-nav">
           <aside

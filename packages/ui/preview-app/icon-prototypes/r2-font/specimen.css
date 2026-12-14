@@ -1,0 +1,30 @@
+.r2-font-glyph {
+  font-family: "Haku R2 Icons";
+  font-synthesis: none;
+}
+
+.r2-font-coverage {
+  font-size: 6px;
+  line-height: 4px;
+}
+
+/* CopyField currently owns its icons. Swap the visual only and preserve its accessible button names. */
+.r2-font-copy button svg {
+  display: none;
+}
+
+.r2-font-copy button::before {
+  content: "\e000" / "";
+  font: 16px / 1 "Haku R2 Icons";
+}
+
+.r2-font-copy button[aria-pressed="false"]::before {
+  content: "\e009" / "";
+}
+.r2-font-copy button[aria-pressed="true"]::before {
+  content: "\e00a" / "";
+}
+.r2-font-copy button[aria-label="Copied"]::before {
+  content: "✓" / "";
+  font-family: inherit;
+}
