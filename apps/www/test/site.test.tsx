@@ -392,12 +392,8 @@ describe("example pages", () => {
   );
 });
 
-/** Every page of the site: the home page, the components index and each page of the design nav. */
-const sitePaths = [
-  "/",
-  "/design/components",
-  ...designNav.flatMap((g) => g.items.map((i) => i.to)),
-];
+const designPaths = designNav.flatMap((group) => group.items.map((item) => item.to));
+const sitePaths = ["/", ...designPaths];
 
 /**
  * Pages whose demo renders a PageHeaderTitle of its own. The page title and the demo's title are
@@ -441,9 +437,11 @@ describe("component coverage", () => {
   const routePaths = new Set(Object.keys(getRouter().routesByPath));
   const hasPage = (name: string) => routePaths.has(`/design/components/${name}`);
 
-  it("gives the components index a route", () => {
-    // The router keys a route without its trailing slash.
-    expect(routePaths.has("/design/components")).toBe(true);
+  it("lists every design route in the navigation used by the browser audit", () => {
+    const designRoutes = [...routePaths].filter(
+      (path) => path === "/design" || path.startsWith("/design/"),
+    );
+    expect([...designPaths].sort()).toEqual(designRoutes.sort());
   });
 
   // These stay in the package for the console but are not documented on the site.

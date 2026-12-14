@@ -8,9 +8,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "format:check": "oxfmt --check src test public package.json tsconfig.json vite.config.ts vitest.config.ts .oxlintrc.json",
-    "lint": "oxlint --type-aware src test vite.config.ts vitest.config.ts",
-    "test": "vitest run"
+    "format:check": "oxfmt --check src test e2e public package.json tsconfig.json vite.config.ts vitest.config.ts .oxlintrc.json playwright.config.ts",
+    "lint": "oxlint --type-aware src test e2e vite.config.ts vitest.config.ts playwright.config.ts",
+    "test": "vitest run",
+    "test:a11y": "bun run build && playwright test"
   },
   "dependencies": {
     "@haku/ui": "workspace:*",
@@ -24,7 +25,9 @@
     "tailwindcss": "4.3.5"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@mdx-js/rollup": "3.1.1",
+    "@playwright/test": "1.66.0",
     "@tailwindcss/vite": "4.3.5",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
