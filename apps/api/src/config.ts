@@ -119,3 +119,21 @@ export const billingSecretSetting = Config.schema(
   Config.option,
   Effect.mapError((cause) => new InvalidSetting({ message: "Invalid HAKU_BILLING_SECRET", cause })),
 );
+
+const optionalText = (name: string) =>
+  Config.schema(Schema.String, name).pipe(
+    Config.option,
+    Effect.map((value) =>
+      value._tag === "Some" && value.value.trim() !== "" ? value.value : undefined,
+    ),
+    Effect.mapError((cause) => new InvalidSetting({ message: `Invalid ${name}`, cause })),
+  );
+
+/**
+ * The seed's Storage Quota limits from the environment, for deployments that cannot pass flags.
+ * An empty value is unset, so Compose can pass the variables through.
+ */
+export const seedStorageSettings = Effect.all({
+  limit: optionalText("HAKU_SEED_STORAGE_LIMIT"),
+  mailAccountDefault: optionalText("HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT"),
+});

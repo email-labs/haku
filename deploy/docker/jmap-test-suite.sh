@@ -19,6 +19,9 @@ HAKU_SEED_MAIL_PASSWORD=$(openssl rand -hex 32)
 export HAKU_EDGE_HOSTNAME=mx.example.test
 export HAKU_SEED_INSTANCE_ID=ddd38c02-be36-4a2e-a537-b104ddebeea0
 export HAKU_SEED_MAIL_ADDRESS=seed-mail@example.test
+# The first startup has no terminal, so the seed must be told the Storage Quota limits.
+export HAKU_SEED_STORAGE_LIMIT=10GiB
+export HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT=1GiB
 export HAKU_SMTP_PORT=${HAKU_SMTP_PORT:-2525}
 export HAKU_SUBMISSION_PORT=${HAKU_SUBMISSION_PORT:-2587}
 export HAKU_SUBMISSIONS_PORT=${HAKU_SUBMISSIONS_PORT:-2465}

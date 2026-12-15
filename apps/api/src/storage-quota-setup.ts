@@ -82,7 +82,29 @@ const askLimit = Effect.fn("askStorageLimit")(function* (
   }
 });
 
-/** Reads the limits from flags, or asks for the ones a person has not given. */
+/** Names the settings an unattended first startup must be given, so the message can say how. */
+const unattendedFirstStartup = (flags: StorageFlags) => {
+  const missing = [
+    ...(flags.limit === undefined ? ["--limit (HAKU_SEED_STORAGE_LIMIT)"] : []),
+    ...(flags.mailAccountDefault === undefined
+      ? ["--mail-account-default (HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT)"]
+      : []),
+  ];
+  return missing.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new InvalidStorageSetup({
+          message:
+            `First startup needs Storage Quota limits and nobody is there to be asked: set ${missing.join(" and ")}. ` +
+            "Give a size such as 10GiB, or unlimited to set no limit.",
+        }),
+      );
+};
+
+/**
+ * Reads the limits from flags, or asks for the ones a person has not given.
+ * An unattended first startup must be given both, so an Instance is never created unlimited by accident.
+ */
 export const resolveStorageSetup = Effect.fn("resolveStorageSetup")(function* (input: {
   readonly flags: StorageFlags;
   readonly firstStartup: boolean;
@@ -90,6 +112,9 @@ export const resolveStorageSetup = Effect.fn("resolveStorageSetup")(function* (i
 }) {
   const { flags, terminal } = input;
   const ask = input.firstStartup && terminal.interactive;
+  if (input.firstStartup && !terminal.interactive) {
+    yield* unattendedFirstStartup(flags);
+  }
   const settings: { limitBytes?: bigint | null; mailAccountDefaultBytes?: bigint | null } = {};
   if (flags.limit !== undefined) {
     settings.limitBytes = yield* parseLimit(flags.limit, "--limit");
