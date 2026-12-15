@@ -10,6 +10,7 @@ use std::{
 };
 
 use haku_core::email_address::EmailAddress;
+use haku_core::storage_quota::StorageLimits;
 use rustix::process::{Signal, getpid, kill_process};
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -57,8 +58,7 @@ pub(crate) enum Route {
     /// A mail account in this instance.
     Accepted {
         instance_id: Uuid,
-        storage_limit: Option<u64>,
-        instance_storage_limit: Option<u64>,
+        storage_limits: StorageLimits,
     },
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
@@ -200,12 +200,16 @@ mod tests {
 
     use uuid::Uuid;
 
+    use haku_core::storage_quota::StorageLimits;
+
     use super::{Cache, FRESH_FOR, MAX_ENTRIES, Route, STALE_LIMIT};
 
     const ROUTE: Route = Route::Accepted {
         instance_id: Uuid::from_u128(1),
-        storage_limit: None,
-        instance_storage_limit: None,
+        storage_limits: StorageLimits {
+            mail_account: None,
+            instance: None,
+        },
     };
 
     #[test]

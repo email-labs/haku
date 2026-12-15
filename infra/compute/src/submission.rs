@@ -13,6 +13,7 @@ use axum::{
 use haku_contract::{RECEIVED_WITH_HEADER, SUBMISSION_ENVELOPE_HEADER, SmtpSubmission};
 use haku_core::{
     email_address::EmailAddress,
+    storage_quota::StorageLimits,
     submission::{
         SubmissionId, SubmissionOutcome, SubmissionRejection, add_recipient, validate_sender,
     },
@@ -23,7 +24,7 @@ use haku_protocol::{
 };
 use haku_storage::{
     InstanceId, MailAccountId, MessageObjectKey, NewSubmission, RecordSubmissionError,
-    SubmissionQuota, SubmissionStorageLimits,
+    SubmissionQuota,
 };
 use tracing::Instrument as _;
 
@@ -43,7 +44,7 @@ pub(crate) struct SubmissionAccount<'a> {
     pub(crate) mail_account_id: &'a MailAccountId,
     pub(crate) sender: &'a EmailAddress,
     pub(crate) now: i64,
-    pub(crate) storage_limits: SubmissionStorageLimits,
+    pub(crate) storage_limits: StorageLimits,
 }
 
 /// Cumulative storage and recipient admission for one JMAP create batch.
@@ -273,14 +274,10 @@ impl Compute {
         &self,
         instance_id: InstanceId,
         sender: &EmailAddress,
-    ) -> Result<SubmissionStorageLimits, SubmissionRejection> {
-        let limits = storage_limits(&self.registry, instance_id, sender)
+    ) -> Result<StorageLimits, SubmissionRejection> {
+        storage_limits(&self.registry, instance_id, sender)
             .await
-            .map_err(|_status| SubmissionRejection::Unavailable)?;
-        Ok(SubmissionStorageLimits {
-            mail_account: limits.mail_account,
-            instance: limits.instance,
-        })
+            .map_err(|_status| SubmissionRejection::Unavailable)
     }
 
     /// Checks readiness and quota, then stores the final outbound copy of a Message.

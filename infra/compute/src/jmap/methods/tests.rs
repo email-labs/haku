@@ -1,7 +1,7 @@
 //! JMAP calls against a real instance database and message storage.
 
 use anyhow::{Context, Result};
-use haku_core::{email_address::EmailAddress, message::MessageId};
+use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
     DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageStorage, NewMessage,
@@ -79,6 +79,7 @@ impl Fixture {
                     headers: Vec::new(),
                     sent_date: None,
                 },
+                StorageLimits::default(),
             )
             .await?
             .context("mail account exists")?;
@@ -382,6 +383,7 @@ async fn seed_upload(fixture: &Fixture, raw: &[u8]) -> Result<String> {
             u64::try_from(raw.len())?,
             "message/rfc822",
             now,
+            StorageLimits::default(),
         )
         .await?;
     Ok(blob_key.as_str().to_owned())

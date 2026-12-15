@@ -20,7 +20,7 @@ use haku_protocol::jmap::{
 use haku_storage::{
     CreateMailboxInput, EmailImportFailure, EmailPatchInput, EmailSetFailure, EmailSetRequest,
     ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest, MessageObjectKey,
-    StorageLimits, UpdateEmailInput, UpdateMailboxInput,
+    UpdateEmailInput, UpdateMailboxInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -192,13 +192,16 @@ impl Reader<'_> {
         let storage_limits = self
             .creation_storage_limits(!request.creates.is_empty())
             .await?;
+        let now = crate::delivery::received_at()
+            .ok_or_else(|| server_fail("system clock is before the Unix epoch"))?;
         let result = self
             .databases
-            .set_emails_with_limits(
+            .set_emails(
                 self.instance_id,
                 self.mail_account_id,
                 &request,
                 storage_limits,
+                now,
             )
             .await
             .map_err(|error| map_write_error(&error, "cannot update messages"))?;
@@ -262,12 +265,13 @@ impl Reader<'_> {
         let storage_limits = self.creation_storage_limits(!inputs.is_empty()).await?;
         let result = self
             .databases
-            .import_emails_with_limits(
+            .import_emails(
                 self.instance_id,
                 self.mail_account_id,
                 if_in_state,
                 &inputs,
                 storage_limits,
+                now,
             )
             .await
             .map_err(|error| map_write_error(&error, "cannot import messages"))?;
@@ -290,9 +294,9 @@ impl Reader<'_> {
     async fn creation_storage_limits(
         &self,
         has_creates: bool,
-    ) -> Result<StorageLimits, MethodError> {
+    ) -> Result<haku_core::storage_quota::StorageLimits, MethodError> {
         let Some(registry) = self.registry.filter(|_| has_creates) else {
-            return Ok(StorageLimits::default());
+            return Ok(haku_core::storage_quota::StorageLimits::default());
         };
         let address = self
             .databases

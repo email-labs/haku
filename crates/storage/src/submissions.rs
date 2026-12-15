@@ -2,13 +2,17 @@
 
 pub(super) mod jmap;
 
-use haku_core::{email_address::EmailAddress, submission::SubmissionId};
+use haku_core::{
+    email_address::EmailAddress,
+    storage_quota::{StorageLimits, exceeds_storage_limit},
+    submission::SubmissionId,
+};
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
     InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
     delivery::counter_u64,
-    storage_usage::{exceeds_storage_limit, instance_storage_growth, mail_account_storage_usage},
+    storage_usage::{instance_storage_growth, mail_account_storage_usage},
 };
 
 mod expiry;
@@ -71,15 +75,6 @@ impl SubmissionQuota {
     }
 }
 
-/// Storage Quota limits for the authenticated sender and its Instance.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SubmissionStorageLimits {
-    /// Maximum bytes of Messages held by the Mail Account, if limited.
-    pub mail_account: Option<u64>,
-    /// Maximum bytes of distinct live Message Objects, if limited.
-    pub instance: Option<u64>,
-}
-
 /// A prepared Submission and the Storage Quotas that apply to it.
 pub struct NewSubmission<'a> {
     /// The stable ID of this Submission and its delivery Job.
@@ -95,7 +90,7 @@ pub struct NewSubmission<'a> {
     /// Exact size of those bytes, in octets.
     pub message_size: i64,
     /// Storage Quotas to recheck under the Instance Database write lock.
-    pub storage_limits: SubmissionStorageLimits,
+    pub storage_limits: StorageLimits,
     /// Additional bytes needed for a client-managed Sent copy.
     pub sent_copy_size: u64,
     /// Whether delivery requires 8BITMIME for the body.
@@ -236,9 +231,7 @@ impl InstanceDatabases {
         earlier_growth: u64,
         already_prepared: bool,
     ) -> Result<u64, RecordSubmissionError> {
-        if submission.storage_limits.mail_account.is_none()
-            && submission.storage_limits.instance.is_none()
-        {
+        if submission.storage_limits.is_unlimited() {
             return Ok(0);
         }
         let mut connection = self.open(instance_id).await?;
@@ -396,7 +389,9 @@ async fn check_storage(
         } else {
             counter_u64(submission.message_size)?
         };
-        let (used, added) = instance_storage_growth(tx, submission.message_object, size).await?;
+        let (used, added) =
+            instance_storage_growth(tx, submission.message_object, size, submission.accepted_at)
+                .await?;
         if exceeds_storage_limit(used, earlier_growth.saturating_add(added), limit) {
             return Err(RecordSubmissionError::InstanceStorageFull);
         }

@@ -2,6 +2,7 @@
 
 mod support;
 
+use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId},
@@ -13,6 +14,8 @@ use haku_storage::{
     UpdateEmailInput, UpdateMailboxInput,
 };
 use support::make_every_change_counter_guard_lose;
+
+const NOW: i64 = 1_800_000_000;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -303,6 +306,7 @@ async fn seed_archive_and_two_messages(s: &Seeded, archive_id: &str) -> TestResu
                 instance(1),
                 &address("user"),
                 &sample_message(id, subj, hdr, refs),
+                StorageLimits::default(),
             )
             .await?;
     }
@@ -342,6 +346,8 @@ async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
                 ],
                 destroys: Vec::new(),
             },
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     assert_eq!((updated.old_state, updated.new_state), (3, 4));
@@ -388,6 +394,8 @@ async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
                 }],
                 destroys: Vec::new(),
             },
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     assert_eq!(
@@ -418,6 +426,8 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
                 }],
                 destroys: Vec::new(),
             },
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
 
@@ -462,6 +472,8 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
                 updates: Vec::new(),
                 destroys: vec![msg_id(1).to_string()],
             },
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     let thread_changes = s
@@ -490,6 +502,7 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
             512,
             "message/rfc822",
             uploaded_at,
+            StorageLimits::default(),
         )
         .await?;
 
@@ -547,6 +560,8 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
                     sent_date: None,
                 },
             ],
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
 
@@ -557,7 +572,14 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
     // State mismatch is rejected cleanly.
     let mismatch = s
         .databases
-        .import_emails(instance(1), &s.account, Some(0), &[])
+        .import_emails(
+            instance(1),
+            &s.account,
+            Some(0),
+            &[],
+            StorageLimits::default(),
+            NOW,
+        )
         .await;
     assert!(mismatch.is_err_and(|err| err.is_state_mismatch()));
     Ok(())
@@ -606,15 +628,22 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
     let s = seeded().await?;
     let instance = instance(1);
     let blob = key(99);
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs(),
-    )?;
+    let now = NOW;
     s.databases
-        .record_upload(instance, &s.account, &blob, 512, "message/rfc822", now)
+        .record_upload(
+            instance,
+            &s.account,
+            &blob,
+            512,
+            "message/rfc822",
+            now,
+            StorageLimits::default(),
+        )
         .await?;
-    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases.instance_storage_usage(instance, NOW).await?,
+        512
+    );
     assert_eq!(
         s.databases
             .mail_account_storage_usage(instance, &address("user"))
@@ -629,23 +658,20 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
             512,
             "message/rfc822",
             now - UPLOAD_RETENTION_SECONDS,
+            StorageLimits::default(),
         )
         .await?;
-    assert_eq!(s.databases.instance_storage_usage(instance).await?, 0);
+    assert_eq!(s.databases.instance_storage_usage(instance, NOW).await?, 0);
     Ok(())
 }
 
 #[tokio::test]
 async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResult {
-    use haku_storage::{StorageLimits, StorageQuotaScope};
+    use haku_storage::StorageQuotaScope;
 
     let s = seeded().await?;
     let instance = instance(1);
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs(),
-    )?;
+    let now = NOW;
     let limits = StorageLimits {
         mail_account: Some(0),
         instance: Some(512),
@@ -653,7 +679,7 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
     let first = key(99);
     for _ in 0..2 {
         s.databases
-            .record_upload_with_limits(
+            .record_upload(
                 instance,
                 &s.account,
                 &first,
@@ -667,7 +693,7 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
     let second = key(100);
     let refusal = s
         .databases
-        .record_upload_with_limits(
+        .record_upload(
             instance,
             &s.account,
             &second,
@@ -687,7 +713,10 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
             .mail_account_has_blob(instance, &s.account, &second, now)
             .await?
     );
-    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases.instance_storage_usage(instance, NOW).await?,
+        512
+    );
     assert_eq!(
         s.databases
             .mail_account_storage_usage(instance, &address("user"))
@@ -703,10 +732,11 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
             512,
             "message/rfc822",
             now - UPLOAD_RETENTION_SECONDS,
+            StorageLimits::default(),
         )
         .await?;
     s.databases
-        .record_upload_with_limits(
+        .record_upload(
             instance,
             &s.account,
             &second,
@@ -716,7 +746,10 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
             limits,
         )
         .await?;
-    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases.instance_storage_usage(instance, NOW).await?,
+        512
+    );
     assert!(
         !s.databases
             .mail_account_has_blob(instance, &s.account, &first, now)
@@ -727,7 +760,7 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
 
 #[tokio::test]
 async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResult {
-    use haku_storage::{EmailImportFailure, StorageLimits, StorageQuotaScope};
+    use haku_storage::{EmailImportFailure, StorageQuotaScope};
 
     let s = seeded().await?;
     let instance = instance(1);
@@ -752,12 +785,13 @@ async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResul
     };
     let imported = s
         .databases
-        .import_emails_with_limits(
+        .import_emails(
             instance,
             &s.account,
             Some(0),
             &[item(101, 99), item(102, 100), item(103, 99)],
             limits,
+            NOW,
         )
         .await?;
     assert_eq!(
@@ -778,7 +812,7 @@ async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResul
 
     let edited = s
         .databases
-        .set_emails_with_limits(
+        .set_emails(
             instance,
             &s.account,
             &EmailSetRequest {
@@ -788,6 +822,7 @@ async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResul
                 destroys: Vec::new(),
             },
             limits,
+            NOW,
         )
         .await?;
     assert_eq!(edited.old_state, edited.new_state);
@@ -798,7 +833,10 @@ async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResul
             EmailImportFailure::OverStorageQuota(StorageQuotaScope::MailAccount)
         )],
     );
-    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases.instance_storage_usage(instance, NOW).await?,
+        512
+    );
     assert_eq!(
         s.databases
             .mail_account_storage_usage(instance, &address("user"))
