@@ -1,17 +1,7 @@
 // The console shell built only from @haku/ui components, for checking them together in context.
+import { Glyph } from "@haku/ui/components/glyph";
 import { Text } from "@haku/ui/components/text";
 import { Fragment, useEffect, useState } from "react";
-import { ChevronsVertical } from "pixelarticons/react/ChevronsVertical.js";
-import { CopySharp } from "pixelarticons/react/CopySharp.js";
-import { Filter } from "pixelarticons/react/Filter.js";
-import { Globe } from "pixelarticons/react/Globe.js";
-import { Grid2x22Sharp } from "pixelarticons/react/Grid2x22Sharp.js";
-import { InboxSharp } from "pixelarticons/react/InboxSharp.js";
-import { MailSharp } from "pixelarticons/react/MailSharp.js";
-import { RefreshSharp } from "pixelarticons/react/RefreshSharp.js";
-import { Search } from "pixelarticons/react/Search.js";
-import { SettingsCog } from "pixelarticons/react/SettingsCog.js";
-import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 import { toast } from "sonner";
 import { cn } from "@haku/ui/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
@@ -179,11 +169,11 @@ type View = "overview" | "domains" | "accounts" | "mail" | "settings";
 const instances = ["main", "support"] as const;
 type Instance = (typeof instances)[number];
 const nav = [
-  { key: "overview", label: "Overview", icon: Grid2x22Sharp },
-  { key: "domains", label: "Domains", icon: Globe, count: domains.length },
-  { key: "accounts", label: "Mail accounts", icon: MailSharp, count: accounts.length },
-  { key: "mail", label: "Mail", icon: InboxSharp, count: mail.length },
-  { key: "settings", label: "Settings", icon: SettingsCog },
+  { key: "overview", label: "Overview", icon: "grid" },
+  { key: "domains", label: "Domains", icon: "globe", count: domains.length },
+  { key: "accounts", label: "Mail accounts", icon: "mail", count: accounts.length },
+  { key: "mail", label: "Mail", icon: "tray", count: mail.length },
+  { key: "settings", label: "Settings", icon: "settings" },
 ] as const;
 
 /** A sidebar entry that also closes the mobile drawer once you have gone where it points. */
@@ -447,7 +437,7 @@ export function ConsoleDemo() {
                 <Text variant="caption">acme · instance</Text>
               </span>
               <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-                <ChevronsVertical aria-hidden />
+                <Glyph name="chevrons-vertical" />
               </Text>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
@@ -480,7 +470,7 @@ export function ConsoleDemo() {
               size="sm"
               tone="muted"
             >
-              <Search aria-hidden data-icon="inline-start" />
+              <Glyph name="search" data-icon="inline-start" />
               Search
               <KbdGroup className="ml-auto">
                 <Kbd>⌘</Kbd>
@@ -491,7 +481,7 @@ export function ConsoleDemo() {
               {nav.map((n) => (
                 <SidebarMenuItem key={n.key}>
                   <NavButton active={view === n.key} onSelect={() => go(n.key)}>
-                    <n.icon aria-hidden />
+                    <Glyph name={n.icon} />
                     <Text render={<span />}>{n.label}</Text>
                   </NavButton>
                   {"count" in n && <SidebarMenuBadge>{n.count}</SidebarMenuBadge>}
@@ -706,9 +696,7 @@ export function ConsoleDemo() {
                   </div>
                   <PageHeaderActions>
                     <Button onClick={() => setAdding(true)}>
-                      <span aria-hidden data-icon="inline-start">
-                        +
-                      </span>
+                      <Glyph name="plus" data-icon="inline-start" />
                       Add domain
                     </Button>
                   </PageHeaderActions>
@@ -748,7 +736,7 @@ export function ConsoleDemo() {
                       {d.instance}
                     </Text>
                     <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-                      <span aria-hidden>›</span>
+                      <Glyph name="caret-right" />
                     </Text>
                   </LedgerRow>
                 ))}
@@ -782,7 +770,7 @@ export function ConsoleDemo() {
                   </div>
                   <PageHeaderActions>
                     <Button variant="outline" onClick={() => toast("Checking all records…")}>
-                      <RefreshSharp aria-hidden data-icon="inline-start" />
+                      <Glyph name="refresh" data-icon="inline-start" />
                       Check now
                     </Button>
                   </PageHeaderActions>
@@ -843,7 +831,7 @@ export function ConsoleDemo() {
                   <PageHeaderActions>
                     <Popover>
                       <PopoverTrigger render={<Button variant="outline" />}>
-                        <Filter aria-hidden data-icon="inline-start" />
+                        <Glyph name="filter" data-icon="inline-start" />
                         Filter{filterCount > 0 ? ` (${filterCount})` : ""}
                       </PopoverTrigger>
                       <PopoverContent align="end">
@@ -909,9 +897,7 @@ export function ConsoleDemo() {
                       </PopoverContent>
                     </Popover>
                     <Button onClick={() => setCreating(true)}>
-                      <span aria-hidden data-icon="inline-start">
-                        +
-                      </span>
+                      <Glyph name="plus" data-icon="inline-start" />
                       Create mail account
                     </Button>
                   </PageHeaderActions>
@@ -980,7 +966,7 @@ export function ConsoleDemo() {
                             aria-label="Copy address"
                             onClick={() => toast.success("Copied address")}
                           >
-                            <CopySharp aria-hidden />
+                            <Glyph name="copy" />
                           </Button>
                           <Button
                             variant="destructive"
@@ -988,7 +974,7 @@ export function ConsoleDemo() {
                             aria-label={`Delete ${a.address}`}
                             onClick={() => setDeleting(a.address)}
                           >
-                            <TrashSharp aria-hidden />
+                            <Glyph name="trash" />
                           </Button>
                         </LedgerActions>
                       </LedgerRow>
@@ -1238,7 +1224,7 @@ export function ConsoleDemo() {
                   setMenu(false);
                 }}
               >
-                <n.icon aria-hidden />
+                <Glyph name={n.icon} />
                 {n.label}
               </CommandItem>
             ))}
@@ -1250,7 +1236,7 @@ export function ConsoleDemo() {
                 setAdding(true);
               }}
             >
-              <span aria-hidden>+</span>
+              <Glyph name="plus" />
               Add domain
             </CommandItem>
             <CommandItem
@@ -1259,7 +1245,7 @@ export function ConsoleDemo() {
                 toast("Checking DNS…");
               }}
             >
-              <RefreshSharp aria-hidden />
+              <Glyph name="refresh" />
               Check all DNS records
             </CommandItem>
           </CommandGroup>

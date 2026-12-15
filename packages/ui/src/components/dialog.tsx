@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { cn } from "cn";
@@ -60,7 +61,7 @@ function DialogContent({
             data-slot="dialog-close"
             render={<Button variant="outline" className="absolute top-3 right-3" size="icon-sm" />}
           >
-            <span aria-hidden>×</span>
+            <Glyph name="close" />
             <span className="sr-only">Close</span>
           </DialogPrimitive.Close>
         )}

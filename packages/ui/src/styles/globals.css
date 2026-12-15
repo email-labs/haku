@@ -424,7 +424,7 @@
 @utility h-collapsible-panel {
   height: var(--collapsible-panel-height);
 }
-/* One character wide: the width of the `›` caret box. */
+/* One character wide. */
 @utility w-ch {
   width: 1ch;
 }
@@ -442,6 +442,12 @@
 /* A dialog never touches the viewport edge: full width less 1rem each side. */
 @utility max-w-dialog {
   max-width: calc(100% - 2rem);
+}
+
+@utility glyph-character {
+  &::before {
+    content: attr(data-glyph-character);
+  }
 }
 
 @utility size-icon {
@@ -533,11 +539,6 @@
 /* Menu skeleton text bar: its width comes from the --skeleton-width variable. */
 @utility max-w-skeleton {
   max-width: var(--skeleton-width);
-}
-
-/* The `›` caret that marks the active sidebar item. */
-@utility content-chevron {
-  content: "›";
 }
 
 /* Shiki output: its spans carry --shiki-light and --shiki-dark, the block takes the page background. */

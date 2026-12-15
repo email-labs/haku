@@ -35,6 +35,7 @@ import { Route as DesignComponentsDividerRouteImport } from './routes/design/com
 import { Route as DesignComponentsDropdownMenuRouteImport } from './routes/design/components/dropdown-menu'
 import { Route as DesignComponentsEmptyRouteImport } from './routes/design/components/empty'
 import { Route as DesignComponentsFieldRouteImport } from './routes/design/components/field'
+import { Route as DesignComponentsGlyphRouteImport } from './routes/design/components/glyph'
 import { Route as DesignComponentsInputRouteImport } from './routes/design/components/input'
 import { Route as DesignComponentsInputGroupRouteImport } from './routes/design/components/input-group'
 import { Route as DesignComponentsKbdRouteImport } from './routes/design/components/kbd'
@@ -205,6 +206,11 @@ const DesignComponentsEmptyRoute = DesignComponentsEmptyRouteImport.update({
 const DesignComponentsFieldRoute = DesignComponentsFieldRouteImport.update({
   id: '/components/field',
   path: '/components/field',
+  getParentRoute: () => DesignRoute,
+} as any)
+const DesignComponentsGlyphRoute = DesignComponentsGlyphRouteImport.update({
+  id: '/components/glyph',
+  path: '/components/glyph',
   getParentRoute: () => DesignRoute,
 } as any)
 const DesignComponentsInputRoute = DesignComponentsInputRouteImport.update({
@@ -403,6 +409,7 @@ export interface FileRoutesByFullPath {
   '/design/components/dropdown-menu': typeof DesignComponentsDropdownMenuRoute
   '/design/components/empty': typeof DesignComponentsEmptyRoute
   '/design/components/field': typeof DesignComponentsFieldRoute
+  '/design/components/glyph': typeof DesignComponentsGlyphRoute
   '/design/components/input': typeof DesignComponentsInputRoute
   '/design/components/input-group': typeof DesignComponentsInputGroupRoute
   '/design/components/kbd': typeof DesignComponentsKbdRoute
@@ -461,6 +468,7 @@ export interface FileRoutesByTo {
   '/design/components/dropdown-menu': typeof DesignComponentsDropdownMenuRoute
   '/design/components/empty': typeof DesignComponentsEmptyRoute
   '/design/components/field': typeof DesignComponentsFieldRoute
+  '/design/components/glyph': typeof DesignComponentsGlyphRoute
   '/design/components/input': typeof DesignComponentsInputRoute
   '/design/components/input-group': typeof DesignComponentsInputGroupRoute
   '/design/components/kbd': typeof DesignComponentsKbdRoute
@@ -521,6 +529,7 @@ export interface FileRoutesById {
   '/design/components/dropdown-menu': typeof DesignComponentsDropdownMenuRoute
   '/design/components/empty': typeof DesignComponentsEmptyRoute
   '/design/components/field': typeof DesignComponentsFieldRoute
+  '/design/components/glyph': typeof DesignComponentsGlyphRoute
   '/design/components/input': typeof DesignComponentsInputRoute
   '/design/components/input-group': typeof DesignComponentsInputGroupRoute
   '/design/components/kbd': typeof DesignComponentsKbdRoute
@@ -582,6 +591,7 @@ export interface FileRouteTypes {
     | '/design/components/dropdown-menu'
     | '/design/components/empty'
     | '/design/components/field'
+    | '/design/components/glyph'
     | '/design/components/input'
     | '/design/components/input-group'
     | '/design/components/kbd'
@@ -640,6 +650,7 @@ export interface FileRouteTypes {
     | '/design/components/dropdown-menu'
     | '/design/components/empty'
     | '/design/components/field'
+    | '/design/components/glyph'
     | '/design/components/input'
     | '/design/components/input-group'
     | '/design/components/kbd'
@@ -699,6 +710,7 @@ export interface FileRouteTypes {
     | '/design/components/dropdown-menu'
     | '/design/components/empty'
     | '/design/components/field'
+    | '/design/components/glyph'
     | '/design/components/input'
     | '/design/components/input-group'
     | '/design/components/kbd'
@@ -920,6 +932,13 @@ declare module '@tanstack/react-router' {
       path: '/components/field'
       fullPath: '/design/components/field'
       preLoaderRoute: typeof DesignComponentsFieldRouteImport
+      parentRoute: typeof DesignRoute
+    }
+    '/design/components/glyph': {
+      id: '/design/components/glyph'
+      path: '/components/glyph'
+      fullPath: '/design/components/glyph'
+      preLoaderRoute: typeof DesignComponentsGlyphRouteImport
       parentRoute: typeof DesignRoute
     }
     '/design/components/input': {
@@ -1166,6 +1185,7 @@ interface DesignRouteChildren {
   DesignComponentsDropdownMenuRoute: typeof DesignComponentsDropdownMenuRoute
   DesignComponentsEmptyRoute: typeof DesignComponentsEmptyRoute
   DesignComponentsFieldRoute: typeof DesignComponentsFieldRoute
+  DesignComponentsGlyphRoute: typeof DesignComponentsGlyphRoute
   DesignComponentsInputRoute: typeof DesignComponentsInputRoute
   DesignComponentsInputGroupRoute: typeof DesignComponentsInputGroupRoute
   DesignComponentsKbdRoute: typeof DesignComponentsKbdRoute
@@ -1224,6 +1244,7 @@ const DesignRouteChildren: DesignRouteChildren = {
   DesignComponentsDropdownMenuRoute: DesignComponentsDropdownMenuRoute,
   DesignComponentsEmptyRoute: DesignComponentsEmptyRoute,
   DesignComponentsFieldRoute: DesignComponentsFieldRoute,
+  DesignComponentsGlyphRoute: DesignComponentsGlyphRoute,
   DesignComponentsInputRoute: DesignComponentsInputRoute,
   DesignComponentsInputGroupRoute: DesignComponentsInputGroupRoute,
   DesignComponentsKbdRoute: DesignComponentsKbdRoute,

@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { cn } from "cn";
@@ -72,13 +73,9 @@ function PaginationLink({
     >
       {isActive ? (
         <>
-          <span aria-hidden className={textVariants({ tone: "muted" })}>
-            [
-          </span>
+          <Glyph name="bracket-left" className={textVariants({ tone: "muted" })} />
           {children}
-          <span aria-hidden className={textVariants({ tone: "muted" })}>
-            ]
-          </span>
+          <Glyph name="bracket-right" className={textVariants({ tone: "muted" })} />
         </>
       ) : (
         children
@@ -101,9 +98,7 @@ function PaginationPrevious({
       className={className}
       {...props}
     >
-      <span aria-hidden data-icon="inline-start">
-        ‹
-      </span>
+      <Glyph name="caret-left" data-icon="inline-start" />
       <span className="hidden sm:inline">{children}</span>
     </Button>
   );
@@ -124,9 +119,7 @@ function PaginationNext({
       {...props}
     >
       <span className="hidden sm:inline">{children}</span>
-      <span aria-hidden data-icon="inline-end">
-        ›
-      </span>
+      <Glyph name="caret-right" data-icon="inline-end" />
     </Button>
   );
 }
@@ -142,7 +135,7 @@ function PaginationEllipsis({ className, ...props }: React.ComponentProps<"span"
       )}
       {...props}
     >
-      <span aria-hidden>…</span>
+      <Glyph name="ellipsis" />
       <span className="sr-only">More pages</span>
     </span>
   );

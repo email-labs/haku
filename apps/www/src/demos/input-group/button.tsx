@@ -1,10 +1,10 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
 } from "@haku/ui/components/input-group";
-import { CopySharp } from "pixelarticons/react/CopySharp.js";
 
 export function InputGroupWithButton() {
   return (
@@ -12,7 +12,7 @@ export function InputGroupWithButton() {
       <InputGroupInput aria-label="SMTP host" readOnly defaultValue="smtp.haku.example" />
       <InputGroupAddon align="inline-end">
         <InputGroupButton aria-label="Copy SMTP host">
-          <CopySharp aria-hidden />
+          <Glyph name="copy" />
         </InputGroupButton>
       </InputGroupAddon>
     </InputGroup>

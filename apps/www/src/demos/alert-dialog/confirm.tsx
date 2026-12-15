@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,13 +11,12 @@ import {
   AlertDialogTrigger,
 } from "@haku/ui/components/alert-dialog";
 import { Button } from "@haku/ui/components/button";
-import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 
 export function AlertDialogConfirm() {
   return (
     <AlertDialog>
       <AlertDialogTrigger render={<Button variant="destructive" />}>
-        <TrashSharp aria-hidden data-icon="inline-start" />
+        <Glyph name="trash" data-icon="inline-start" />
         Revoke key
       </AlertDialogTrigger>
       <AlertDialogContent>

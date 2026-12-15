@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { cva } from "class-variance-authority";
 import { cn } from "cn";
@@ -61,7 +62,7 @@ function Steps({
             {child}
             {orientation === "horizontal" && index < items.length - 1 && (
               <li aria-hidden role="presentation" className={textVariants({ tone: "muted" })}>
-                ›
+                <Glyph name="caret-right" />
               </li>
             )}
           </StepContext.Provider>

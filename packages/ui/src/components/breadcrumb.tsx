@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 import * as React from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -73,7 +74,7 @@ function BreadcrumbSeparator({ children, className, ...props }: React.ComponentP
       className={cn("[&>svg]:size-icon", className)}
       {...props}
     >
-      {children ?? "›"}
+      {children ?? <Glyph name="caret-right" />}
     </li>
   );
 }
@@ -87,7 +88,8 @@ function BreadcrumbEllipsis({ className, ...props }: React.ComponentProps<"span"
       className={cn("flex size-5 items-center justify-center", className)}
       {...props}
     >
-      …<span className="sr-only">More</span>
+      <Glyph name="ellipsis" />
+      <span className="sr-only">More</span>
     </span>
   );
 }

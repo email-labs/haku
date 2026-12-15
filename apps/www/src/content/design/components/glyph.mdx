@@ -1,0 +1,20 @@
+import { Demo } from "../../../design/demo";
+import { GlyphBasic } from "../../../demos/glyph/basic";
+import glyphBasicSource from "../../../demos/glyph/basic.tsx?raw";
+
+# Glyph
+
+A decorative mark drawn in the surrounding text colour. Pixel icons are at least 20px square. Character marks use one CommitMono character cell.
+
+## Basic
+
+A pixel icon and a character mark alongside their labels.
+
+<Demo label="Pixel and character marks" source={glyphBasicSource}>
+  <GlyphBasic />
+</Demo>
+
+## Best practices
+
+- Use the same mark for the same action across screens.
+- Give an icon-only control an accessible name. Glyph is hidden from assistive technology.

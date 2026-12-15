@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
@@ -103,9 +104,11 @@ function LedgerRow({
       )}
       {...props}
     >
-      <span aria-hidden className={textVariants({ tone: "muted" })}>
-        {selected ? "›" : ""}
-      </span>
+      {selected ? (
+        <Glyph name="caret-right" className={textVariants({ tone: "muted" })} />
+      ) : (
+        <span />
+      )}
       {children}
     </div>
   );

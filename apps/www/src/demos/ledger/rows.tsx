@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import { Text } from "@haku/ui/components/text";
 import {
   Ledger,
@@ -8,7 +9,6 @@ import {
 } from "@haku/ui/components/ledger";
 import type { StatusState } from "@haku/ui/components/status-glyph";
 import { StatusMark } from "@haku/ui/components/status-mark";
-import { MoreVerticalSharp } from "pixelarticons/react/MoreVerticalSharp.js";
 
 const domains: { name: string; state: StatusState; word: string; records: number }[] = [
   { name: "example.com", state: "success", word: "Verified", records: 4 },
@@ -42,7 +42,7 @@ export function LedgerRows() {
           </Text>
           <LedgerActions>
             <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-              <MoreVerticalSharp aria-hidden className="size-icon" />
+              <Glyph name="more-vertical" />
             </Text>
           </LedgerActions>
         </LedgerRow>

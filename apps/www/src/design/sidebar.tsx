@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -57,8 +58,8 @@ export function DesignSidebar() {
                       onClick={() => setOpen(false)}
                       className="flex items-baseline gap-2 py-0.5 nav-link"
                     >
-                      <Text render={<span />} size="sm" aria-hidden="true" data-arrow="">
-                        ›
+                      <Text render={<span />} size="sm" data-arrow="">
+                        <Glyph name="caret-right" />
                       </Text>
                       <Text render={<span />} size="xs" aria-hidden="true" numeric data-number="">
                         {String(index + 1).padStart(2, "0")}

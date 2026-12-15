@@ -45,6 +45,7 @@ export const designNav: DesignNavGroup[] = [
       { title: "Dropdown menu", to: "/design/components/dropdown-menu" },
       { title: "Empty", to: "/design/components/empty" },
       { title: "Field", to: "/design/components/field" },
+      { title: "Glyph", to: "/design/components/glyph" },
       { title: "Input", to: "/design/components/input" },
       { title: "Input group", to: "/design/components/input-group" },
       { title: "Kbd", to: "/design/components/kbd" },

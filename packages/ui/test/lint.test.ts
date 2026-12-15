@@ -71,6 +71,7 @@ const cases: { name: string; code: string; messages: string[] }[] = [
   { name: "important", code: restricted, messages: ["spacing", "palette", "rounded", "shadows"] },
   { name: "unknown-class", code: "better-tailwindcss(no-unknown-classes)", messages: ["flurb-9"] },
   { name: "icon-button", code: "jsx-a11y(control-has-associated-label)", messages: [""] },
+  { name: "glyph-import", code: "eslint(no-restricted-imports)", messages: ["pixelarticons"] },
 ];
 
 describe("design lint", () => {
