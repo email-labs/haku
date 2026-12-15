@@ -1,7 +1,11 @@
 /** Inline status presentation for rows and running text. */
 import { textVariants } from "@haku/ui/components/text";
 import { cn } from "cn";
-import { StatusGlyph, statusTone, type StatusState } from "@haku/ui/components/status-glyph";
+import {
+  StatusGlyph,
+  statusColorClasses,
+  type StatusState,
+} from "@haku/ui/components/status-glyph";
 
 /** Shows a bracketed status mark with an optional label. */
 export function StatusMark({
@@ -15,7 +19,8 @@ export function StatusMark({
       data-slot="status-mark"
       data-state={state}
       className={cn(
-        textVariants({ size: "xs", tone: statusTone(state) }),
+        textVariants({ size: "xs" }),
+        statusColorClasses(state),
         "inline-flex items-center gap-2",
         className,
       )}

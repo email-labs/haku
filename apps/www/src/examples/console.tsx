@@ -13,6 +13,7 @@ import { Search } from "pixelarticons/react/Search.js";
 import { SettingsCog } from "pixelarticons/react/SettingsCog.js";
 import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 import { toast } from "sonner";
+import { cn } from "@haku/ui/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import {
   Breadcrumb,
@@ -797,7 +798,7 @@ export function ConsoleDemo() {
                 {domain.records.map((r) => (
                   <Card
                     key={r.type + r.name}
-                    className={`gap-0 py-0 ${r.state === "error" ? "border-destructive/50" : ""}`}
+                    className={cn("gap-0 py-0", r.state === "error" && "border-destructive/50")}
                   >
                     <div className="flex items-center gap-4 border-b border-border px-4 py-3">
                       <Text render={<span className="w-14" />}>{r.type}</Text>

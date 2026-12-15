@@ -45,7 +45,7 @@ Haku adds `--success`, `--warning`, `--info`, `--glow` and `--glow-k` to shadcn'
 - **Example:** a piece of product UI composed from components, with a shape of its own, shown as reference code. Examples are copied, not part of the package, and are removed once the console ships its own version ([Examples](#examples)).
 - **Variant:** a named look of one component, chosen with the `variant` prop (`outline`, `destructive`).
 - **Tone:** the meaning a colour carries, chosen with the `tone` prop of `Text` (foreground, muted, inverse, success, warning, destructive, info). `inverse` is text on a solid primary fill.
-- **Status state:** `success`, `error`, `warning`, `info`, `neutral` or `loading`. `StatusGlyph` defines the mark and tone for each state. `StatusMark` and `Status` take the same `state` prop. Use the label to describe what the state means for the resource or operation.
+- **Status state:** `success`, `error`, `warning`, `info`, `neutral` or `loading`. `StatusGlyph` defines the mark and tone for each state. `StatusMark` and `Status` take the same `state` prop. Use the label to describe what the state means for the resource or operation. For existing resource states, map online to `success`, offline to `error`, degraded to `warning` and maintenance to `info`.
 - **Design guidelines:** the design section of `apps/www` (`/design`): the foundations, one page per component and the examples. Its rules are in this document; its pages show them.
 - **Primary action:** the one thing a view most wants the user to do. It gets the one filled `default` button; everything else is `outline`.
 
