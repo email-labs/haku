@@ -5,6 +5,7 @@ by Stalwart Labs, under Apache-2.0 OR MIT (see `LICENSES/`). Haku's changes:
 
 - The `DATA` receiver applies dot transparency to the first line, so `.\r\n`
   is an empty message and a first line `..x` becomes `.x` (RFC 5321 section 4.5.2).
+- Parsed MAIL parameters distinguish an absent `SIZE` from `SIZE=0`.
 - The optional `serde` and `rkyv` derives are removed.
 
 The upstream README follows.

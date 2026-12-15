@@ -38,27 +38,59 @@ pub(crate) async fn check_recipient(
         return Ok(Json(CheckRecipientResponse {
             recipient: RecipientCheck::NotRouted,
             instance_id: None,
+            storage_limit: None,
         }));
     };
-    let exists = compute
+    let used = compute
         .databases
-        .mail_account_exists(instance_id, &request.address)
+        .mail_account_storage_usage(instance_id, &request.address)
         .await
         .map_err(|cause| internal_error_caused_by("cannot look up a recipient", cause))?;
+    let Some(used) = used else {
+        return Ok(Json(CheckRecipientResponse {
+            recipient: RecipientCheck::UnknownMailAccount,
+            instance_id: Some(instance_id.into()),
+            storage_limit: None,
+        }));
+    };
+    let storage_limit = mail_account_storage_limit(&compute, instance_id, &request.address).await?;
+    let over_limit = request
+        .declared_size
+        .zip(storage_limit)
+        .is_some_and(|(size, limit)| used > limit || size > limit - used);
     Ok(Json(CheckRecipientResponse {
-        recipient: if exists {
-            RecipientCheck::Accepted
+        recipient: if over_limit {
+            RecipientCheck::MailAccountOverQuota
         } else {
-            RecipientCheck::UnknownMailAccount
+            RecipientCheck::Accepted
         },
         instance_id: Some(instance_id.into()),
+        storage_limit,
     }))
 }
 
-/// Stores the message for every recipient, answering success only once all are durable.
-///
-/// Edge names each recipient's instance, so delivery does not read the platform registry and
-/// keeps working while PostgreSQL is unreachable.
+async fn mail_account_storage_limit(
+    compute: &Compute,
+    instance_id: InstanceId,
+    address: &EmailAddress,
+) -> Result<Option<u64>, StatusCode> {
+    let bytes = sqlx::query_scalar::<_, i64>(
+        "SELECT bytes FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2",
+    )
+    .bind(uuid::Uuid::from(instance_id))
+    .bind(address.as_str())
+    .fetch_optional(&compute.registry)
+    .await
+    .map_err(|cause| {
+        internal_error_caused_by("cannot read the mail account storage limit", cause)
+    })?;
+    bytes
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|cause| internal_error_caused_by("invalid mail account storage limit", cause))
+}
+
+/// Stores the message for each recipient using the Platform Registry limit read during recipient routing.
 pub(crate) async fn deliver_message(
     State(compute): State<Arc<Compute>>,
     headers: HeaderMap,
@@ -96,9 +128,11 @@ async fn deliver_at(
     );
     let message = build_message(received, &authentication_results, &message);
     let mut objects: HashMap<InstanceId, MessageObjectKey> = HashMap::new();
+    let mut over_storage_quota = false;
     for DeliveryRecipient {
         instance_id,
         address: recipient,
+        storage_limit,
     } in &recipients
     {
         let instance_id = InstanceId::from(*instance_id);
@@ -111,9 +145,26 @@ async fn deliver_at(
             &message,
             received_at,
         );
-        store(compute, instance_id, recipient, &new_message).await?;
+        if let Err(status) = store(
+            compute,
+            instance_id,
+            recipient,
+            &new_message,
+            *storage_limit,
+        )
+        .await
+        {
+            if status != StatusCode::INSUFFICIENT_STORAGE {
+                return Err(status);
+            }
+            over_storage_quota = true;
+        }
     }
-    Ok(StatusCode::NO_CONTENT)
+    if over_storage_quota {
+        Err(StatusCode::INSUFFICIENT_STORAGE)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }
 
 /// The metadata of a Message Object about to be added to a Mail Account.
@@ -185,13 +236,16 @@ async fn store(
     instance_id: InstanceId,
     recipient: &EmailAddress,
     message: &NewMessage,
+    storage_limit: Option<u64>,
 ) -> Result<(), StatusCode> {
     let stored = compute
         .databases
-        .deliver_message(instance_id, recipient, message)
+        .deliver_message_with_limit(instance_id, recipient, message, storage_limit)
         .await
         .map_err(|cause| {
-            if cause.is_conflict() {
+            if cause.is_mail_account_over_quota() {
+                StatusCode::INSUFFICIENT_STORAGE
+            } else if cause.is_conflict() {
                 write_conflict_caused_by("cannot store message metadata", cause)
             } else {
                 internal_error_caused_by("cannot store message metadata", cause)
@@ -412,6 +466,7 @@ pub(crate) mod tests {
             .map(|address| {
                 Ok(DeliveryRecipient {
                     instance_id: instance().into(),
+                    storage_limit: None,
                     address: address.parse()?,
                 })
             })
@@ -594,6 +649,33 @@ pub(crate) mod tests {
             ),
             "{stored_v6}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_recipient_over_storage_quota_does_not_block_the_next() -> anyhow::Result<()> {
+        let (_dir, compute) = test_compute(64 * 1024).await?;
+        let full = create_mail_account(&compute, "full@example.test").await?;
+        let available = create_mail_account(&compute, "available@example.test").await?;
+        let mut headers = delivery_headers(
+            &["full@example.test", "available@example.test"],
+            "192.0.2.1",
+            "client.example",
+            "ESMTP",
+        )?;
+        let mut routes = recipients(&headers).ok_or_else(|| anyhow::anyhow!("valid recipients"))?;
+        routes[0].storage_limit = Some(0);
+        headers.insert(RECIPIENTS_HEADER, format_recipients(&routes).parse()?);
+        let status = deliver_at(
+            &compute,
+            &headers,
+            Body::from("Subject: quota test\r\n\r\nBody\r\n"),
+            1_796_589_121,
+        )
+        .await;
+        assert_eq!(status, Err(StatusCode::INSUFFICIENT_STORAGE));
+        assert_eq!(read_inbox_messages(&compute, &full).await?, []);
+        assert_eq!(read_inbox_messages(&compute, &available).await?.len(), 1);
         Ok(())
     }
 

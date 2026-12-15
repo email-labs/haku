@@ -28,6 +28,9 @@ pub const MAX_COMMAND_LINE_LENGTH: usize = 4096;
 /// Maximum length of a domain name in SMTP commands and trace headers (RFC 5321 section 4.5.3.1.2).
 const MAX_DOMAIN_LEN: usize = 255;
 
+/// Temporary mailbox-full reply for inbound SMTP (RFC 3463 section 3.3).
+const MAIL_ACCOUNT_STORAGE_FULL: &str = "452 4.2.2 Mail account storage quota exceeded";
+
 /// Recipients accepted per inbound transaction (RFC 5321 §4.5.3.1.8).
 pub const MAX_RECIPIENTS: usize = 100;
 
@@ -209,6 +212,8 @@ impl fmt::Debug for Event {
 /// The outcome of checking one recipient address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecipientStatus {
+    /// The declared size exceeds the Mail Account storage available.
+    MailAccountOverQuota,
     /// A mail account of a routed domain.
     Accepted,
     /// The domain is routed here but has no such mail account.
@@ -232,6 +237,7 @@ pub struct Session {
     helo: String,
     mail_from: String,
     transaction: Option<Vec<EmailAddress>>,
+    declared_size: Option<u64>,
 }
 
 impl fmt::Debug for Session {
@@ -293,6 +299,7 @@ impl Session {
             helo: String::new(),
             mail_from: String::new(),
             transaction: None,
+            declared_size: None,
         }
     }
 
@@ -343,6 +350,7 @@ impl Session {
             }
             RecipientStatus::UnknownMailAccount => "550 5.1.1 No such mail account",
             RecipientStatus::RelayDenied => "550 5.7.1 Relaying denied",
+            RecipientStatus::MailAccountOverQuota => MAIL_ACCOUNT_STORAGE_FULL,
             RecipientStatus::Unavailable => "451 4.4.3 Recipient check failed, try again later",
         };
         self.reply(reply);
@@ -364,20 +372,37 @@ impl Session {
         self.transaction = None;
     }
 
+    /// The transaction's ESMTP SIZE declaration, for a recipient check.
+    #[must_use]
+    pub fn declared_size(&self) -> Option<u64> {
+        self.transaction.as_ref().and(self.declared_size)
+    }
+
     /// Answers the pending [`Event::MessageEnded`]; ignored when none is pending.
     ///
     /// `250` is sent only when the message is durably stored for every recipient.
     pub fn message_stored(&mut self, stored: bool) {
+        let reply = if stored {
+            "250 2.0.0 Message stored"
+        } else {
+            "451 4.3.0 Message not stored, try again later"
+        };
+        self.finish_inbound_delivery(reply);
+    }
+
+    /// Defers the SMTP transaction because at least one recipient exceeded its storage quota.
+    /// Recipients already stored are recognized when the sender retries.
+    pub fn message_over_storage_quota(&mut self) {
+        self.finish_inbound_delivery(MAIL_ACCOUNT_STORAGE_FULL);
+    }
+
+    fn finish_inbound_delivery(&mut self, reply: &str) {
         if self.is_submission() || !matches!(self.state, State::AwaitingStorage) {
             return;
         }
         self.state = State::Command;
         self.transaction = None;
-        self.reply(if stored {
-            "250 2.0.0 Message stored"
-        } else {
-            "451 4.3.0 Message not stored, try again later"
-        });
+        self.reply(reply);
     }
 
     fn reply(&mut self, text: &str) {
@@ -470,7 +495,10 @@ impl Session {
                         EnvelopeRefusal::UnsupportedParameter,
                     );
                 }
-                self.mail(u64::try_from(from.size).unwrap_or(u64::MAX), &from.address);
+                let declared_size = from
+                    .size
+                    .map(|size| u64::try_from(size).unwrap_or(u64::MAX));
+                self.mail(declared_size, &from.address);
             }
             Request::Rcpt { to } => {
                 if self.is_submission() && (to.flags != 0 || to.orcpt.is_some() || to.rrvs != 0) {
@@ -534,12 +562,12 @@ impl Session {
         }
     }
 
-    fn mail(&mut self, declared_size: u64, from: &str) {
+    fn mail(&mut self, declared_size: Option<u64>, from: &str) {
         if !self.greeted {
             self.reply("503 5.5.1 Send EHLO or HELO first");
         } else if self.transaction.is_some() {
             self.reply("503 5.5.1 Sender already given");
-        } else if declared_size > self.config.max_message_size {
+        } else if declared_size.is_some_and(|size| size > self.config.max_message_size) {
             self.refuse(SubmissionRejection::TooLarge);
         } else {
             if let Mode::Submission { mail_account } = &self.mode {
@@ -551,6 +579,7 @@ impl Session {
                 }
             }
             self.transaction = Some(Vec::new());
+            self.declared_size = declared_size;
             from.clone_into(&mut self.mail_from);
             self.reply("250 2.1.0 Sender OK");
         }

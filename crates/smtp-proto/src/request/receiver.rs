@@ -499,7 +499,7 @@ mod tests {
                         from: MailFrom {
                             address: "hello@world.com".to_string(),
                             flags: 0,
-                            size: 0,
+                            size: None,
                             trans_id: None,
                             by: 0,
                             env_id: None,

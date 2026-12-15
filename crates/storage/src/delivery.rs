@@ -1,5 +1,7 @@
 //! Storing a received message's metadata in a mail account's INBOX.
 
+use std::ops::ControlFlow;
+
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
@@ -13,6 +15,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
+    storage_usage::{account_storage_usage, exceeds_storage_limit},
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -101,6 +104,8 @@ pub struct DeliverMessageError(#[from] DeliverErrorKind);
 enum DeliverErrorKind {
     #[error("other writes to the mail account kept the message from being stored")]
     Conflict(#[from] WriteConflict),
+    #[error("mail account storage quota exceeded")]
+    MailAccountOverQuota,
     #[error("could not store the message")]
     Storage(#[from] sqlx::Error),
 }
@@ -118,6 +123,12 @@ impl From<WriteConflict> for DeliverMessageError {
 }
 
 impl DeliverMessageError {
+    /// Returns whether this delivery exceeded the Mail Account storage limit.
+    #[must_use]
+    pub fn is_mail_account_over_quota(&self) -> bool {
+        matches!(self.0, DeliverErrorKind::MailAccountOverQuota)
+    }
+
     /// Returns whether other writes to the mail account kept winning on every attempt.
     ///
     /// The failure is transient: delivering the same message again later can succeed.
@@ -156,31 +167,72 @@ impl InstanceDatabases {
         recipient: &EmailAddress,
         message: &NewMessage,
     ) -> Result<Option<StoredMessage>, DeliverMessageError> {
+        self.deliver_message_with_limit(instance_id, recipient, message, None)
+            .await
+    }
+
+    /// Delivers to the INBOX, enforcing the Mail Account's byte limit when supplied.
+    ///
+    /// The same guarded write checks the limit and charges storage. An already committed
+    /// delivery returns its earlier result without charging again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the delivery fails or the Mail Account storage quota is exceeded.
+    pub async fn deliver_message_with_limit(
+        &self,
+        instance_id: InstanceId,
+        recipient: &EmailAddress,
+        message: &NewMessage,
+        storage_limit: Option<u64>,
+    ) -> Result<Option<StoredMessage>, DeliverMessageError> {
         let mut connection = self.open(instance_id).await?;
-        let stored = retry_conflicts(&mut connection, "delivery", || {
+        retry_conflicts(&mut connection, "delivery", || {
             async |connection| {
                 let Some(snapshot) = read_snapshot(connection, recipient.as_str(), message).await?
                 else {
                     return Ok(Some(None));
                 };
-                // The batch's guard on the change counter keeps this check valid until it commits.
-                if let Some(stored) =
-                    find_earlier_attempt(connection, snapshot.counter.mail_account_id(), message)
-                        .await?
-                {
-                    return Ok(Some(Some(stored)));
-                }
+                let mail_account_id = snapshot.counter.mail_account_id();
                 let stored = snapshot
                     .counter
-                    .write(connection, async |transaction, change| {
-                        insert_into_inbox(transaction, change, &snapshot, message).await
-                    })
+                    .write_unless(
+                        connection,
+                        async |transaction| {
+                            if let Some(stored) =
+                                find_earlier_attempt(transaction, mail_account_id, message).await?
+                            {
+                                return Ok(ControlFlow::Break(Ok(Some(stored))));
+                            }
+                            if let Some(limit) = storage_limit {
+                                let used =
+                                    account_storage_usage(transaction, mail_account_id.as_str())
+                                        .await?;
+                                if exceeds_storage_limit(used, message.size, limit) {
+                                    return Ok(ControlFlow::Break(Err(DeliverMessageError(
+                                        DeliverErrorKind::MailAccountOverQuota,
+                                    ))));
+                                }
+                            }
+                            Ok(ControlFlow::Continue(()))
+                        },
+                        async |transaction, change, ()| {
+                            Ok(
+                                match insert_into_inbox(transaction, change, &snapshot, message)
+                                    .await?
+                                {
+                                    Attempt::Commit(stored) => Attempt::Commit(Ok(Some(stored))),
+                                    Attempt::Abandon(stored) => Attempt::Abandon(Ok(Some(stored))),
+                                    Attempt::Conflict => Attempt::Conflict,
+                                },
+                            )
+                        },
+                    )
                     .await?;
-                Ok::<_, DeliverMessageError>(stored.map(Some))
+                stored.transpose()
             }
         })
-        .await?;
-        Ok(stored)
+        .await
     }
 }
 
