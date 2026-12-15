@@ -141,11 +141,12 @@ Each Mail Account and each Instance has a Storage Quota, and either can be unlim
 
 | Path | Over quota |
 | --- | --- |
-| Inbound SMTP | `452 4.2.2` for that recipient, at `RCPT TO` when `SIZE` is declared and after `DATA` otherwise. The sender retries. |
+| Inbound SMTP | `452 4.2.2` at `RCPT TO` for a recipient whose declared `SIZE` would exceed the limit. The `DATA` reply is `452 4.2.2` if a recipient fails the guarded check. |
 | IMAP `APPEND` | `NO [OVERQUOTA]` |
 | JMAP `Email/import`, `Email/set` and blob upload | `overQuota` |
 | Sending, when the Sent copy does not fit | The whole send is refused before the outbound Message Object is written: `552 5.2.2` for SMTP Submission, `overQuota` for `EmailSubmission/set`. |
 
+- For inbound SMTP, Edge carries the limit from recipient routing to Compute. A declared `SIZE` triggers a fresh recipient check when Compute is reachable. Compute checks the actual stored size, including trace headers, inside the write. SMTP has one final reply after `DATA`, so a storage refusal there requests a retry of the transaction. Compute delivers to the recipients that fit and recognises those deliveries on retry.
 - A refusal caused by the Instance limit uses the same replies, with text saying the organization's storage is full, and the console alerts the Instance's Users.
 - Deleting, expunging, moving and flagging are never refused. When a limit drops below current usage, nothing is deleted: new writes are refused until usage falls under the limit.
 - Limits live in the Platform Registry: the Instance limit, a default for its Mail Accounts and an optional limit on each Mail Account, with none meaning the default. Users set them through the console and CLI, and Compute reads them when it serves the Instance. There are no environment variables for them.

@@ -311,6 +311,11 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .await?
         .ok_or("Archive exists")?;
     assert_eq!(archive.messages.len(), 2);
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(300)
+    );
     assert!(!archive.messages[0].deleted);
     assert_eq!(archive.messages[0].keywords, ["$Forwarded", "$seen"]);
     Ok(())
@@ -333,6 +338,17 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .mailbox_contents(instance(1), &account, "INBOX")
         .await?
         .ok_or("INBOX exists")?;
+
+    let refused = db
+        .deliver_message_with_limit(
+            instance(1),
+            &address(),
+            &message(3, "Gamma", 300),
+            Some(200),
+        )
+        .await
+        .expect_err("the account is already over the lowered limit");
+    assert!(refused.is_mail_account_over_quota());
 
     let moved = db
         .move_messages(
@@ -359,6 +375,11 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .ok_or("INBOX exists")?;
     assert_eq!(inbox_after.messages.len(), 1);
     assert_eq!(inbox_after.messages[0].uid, m1.uid);
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(300)
+    );
 
     db.delete_mailbox(instance(1), &account, "Archive").await?;
     db.store_flags(
@@ -376,6 +397,12 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
     let emails = db.emails(instance(1), &account, &[m1.id, m2.id]).await?;
     assert_eq!(emails.emails.len(), 1);
     assert_eq!(emails.emails[0].id, m2.id);
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(200)
+    );
+    assert_eq!(db.instance_storage_usage(instance(1)).await?, 200);
     Ok(())
 }
 

@@ -24,6 +24,22 @@ export const instances = pgTable("instances", {
   id: uuid("id").primaryKey(),
 });
 
+/** Inbound storage limits for individual Mail Accounts. A missing row means unlimited. */
+export const mailAccountStorageLimits = pgTable(
+  "mail_account_storage_limits",
+  {
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id),
+    address: text("address").notNull(),
+    bytes: bigint("bytes", { mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.instanceId, table.address] }),
+    check("mail_account_storage_limit_nonnegative", sql`${table.bytes} >= 0`),
+  ],
+);
+
 /** Domains admitted to mail routing, each owned by exactly one instance. */
 export const domains = pgTable("domains", {
   name: text("name").primaryKey(),

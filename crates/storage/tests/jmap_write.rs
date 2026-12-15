@@ -600,3 +600,37 @@ async fn jmap_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> Te
     assert_eq!(mailboxes.mailboxes.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
+    let s = seeded().await?;
+    let instance = instance(1);
+    let blob = key(99);
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    s.databases
+        .record_upload(instance, &s.account, &blob, 512, "message/rfc822", now)
+        .await?;
+    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases
+            .mail_account_storage_usage(instance, &address("user"))
+            .await?,
+        Some(0)
+    );
+    s.databases
+        .record_upload(
+            instance,
+            &s.account,
+            &blob,
+            512,
+            "message/rfc822",
+            now - UPLOAD_RETENTION_SECONDS,
+        )
+        .await?;
+    assert_eq!(s.databases.instance_storage_usage(instance).await?, 0);
+    Ok(())
+}

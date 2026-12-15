@@ -128,7 +128,7 @@ impl Request<Cow<'_, str>> {
 pub struct MailFrom<T> {
     pub address: T,
     pub flags: u64,
-    pub size: usize,
+    pub size: Option<usize>,
     pub trans_id: Option<T>,
     pub by: i64,
     pub env_id: Option<T>,

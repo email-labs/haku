@@ -14,6 +14,7 @@ use tokio_rustls::TlsAcceptor;
 
 use uuid::Uuid;
 
+use crate::compute::DeliveryOutcome;
 use crate::{
     compute::{Compute, Envelope, Upload},
     routing::{Route, Routes},
@@ -31,7 +32,7 @@ enum Mail<'a> {
     Inbound {
         routes: &'a Routes,
         upload: Option<Upload>,
-        instances: HashMap<String, Uuid>,
+        instances: HashMap<String, (Uuid, Option<u64>)>,
     },
     Submission(submission::Connection<'a>),
 }
@@ -228,12 +229,17 @@ impl Connection<'_> {
                     routes, instances, ..
                 } = &mut self.mail
                 {
-                    let status = match routes.resolve(&address).await {
-                        Some(Route::Accepted(instance_id)) => {
-                            instances.insert(address.as_str().to_owned(), instance_id);
+                    let status = match routes.resolve(&address, session.declared_size()).await {
+                        Some(Route::Accepted {
+                            instance_id,
+                            storage_limit,
+                        }) => {
+                            instances
+                                .insert(address.as_str().to_owned(), (instance_id, storage_limit));
                             RecipientStatus::Accepted
                         }
                         Some(Route::UnknownMailAccount) => RecipientStatus::UnknownMailAccount,
+                        Some(Route::MailAccountOverQuota) => RecipientStatus::MailAccountOverQuota,
                         Some(Route::NotRouted) => RecipientStatus::RelayDenied,
                         None => RecipientStatus::Unavailable,
                     };
@@ -253,9 +259,15 @@ impl Connection<'_> {
                 Mail::Inbound { upload, .. } => {
                     let stored = match upload.take() {
                         Some(upload) => upload.finish().await,
-                        None => false,
+                        None => DeliveryOutcome::Unavailable,
                     };
-                    session.message_stored(stored);
+                    match stored {
+                        DeliveryOutcome::Stored => session.message_stored(true),
+                        DeliveryOutcome::MailAccountOverQuota => {
+                            session.message_over_storage_quota();
+                        }
+                        DeliveryOutcome::Unavailable => session.message_stored(false),
+                    }
                 }
                 Mail::Submission(connection) => {
                     session.submission_finished(connection.finish_message().await);
@@ -309,9 +321,11 @@ impl Connection<'_> {
                 let recipients: Vec<DeliveryRecipient> = recipients
                     .into_iter()
                     .filter_map(|address| {
+                        let &(instance_id, storage_limit) = instances.get(address.as_str())?;
                         Some(DeliveryRecipient {
-                            instance_id: *instances.get(address.as_str())?,
+                            instance_id,
                             address,
+                            storage_limit,
                         })
                     })
                     .collect();
@@ -414,7 +428,10 @@ mod tests {
                             return Err(StatusCode::INTERNAL_SERVER_ERROR);
                         }
                         let recipient = match request.address.as_str() {
-                            "mail@example.test" => RecipientCheck::Accepted,
+                            "full@example.test" if request.declared_size == Some(0) => {
+                                RecipientCheck::MailAccountOverQuota
+                            }
+                            "mail@example.test" | "full@example.test" => RecipientCheck::Accepted,
                             address if address.ends_with("@example.test") => {
                                 RecipientCheck::UnknownMailAccount
                             }
@@ -425,6 +442,7 @@ mod tests {
                         Ok(Json(CheckRecipientResponse {
                             recipient,
                             instance_id,
+                            storage_limit: None,
                         }))
                     },
                 ),
@@ -661,6 +679,57 @@ mod tests {
         )
         .await?;
         assert_eq!(codes[3..5], ["550", "550"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn declared_size_gets_a_per_recipient_storage_refusal() -> anyhow::Result<()> {
+        let compute = fake_compute(StatusCode::NO_CONTENT).await?;
+        let codes = converse(
+            &compute.routes,
+            &[
+                "EHLO client.example\r\n",
+                "MAIL FROM:<sender@outside.example> SIZE=0\r\n",
+                "RCPT TO:<full@example.test>\r\n",
+                "RCPT TO:<mail@example.test>\r\n",
+                "DATA\r\n",
+                ".\r\n",
+                "QUIT\r\n",
+            ],
+        )
+        .await?;
+        assert_eq!(
+            codes,
+            ["220", "250", "250", "452", "250", "354", "250", "221"]
+        );
+        let deliveries = compute
+            .deliveries
+            .lock()
+            .expect("test lock is not poisoned");
+        assert_eq!(deliveries[0].0[0], format!("{INSTANCE}:mail@example.test"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn storage_refusal_after_data_is_temporary() -> anyhow::Result<()> {
+        let compute = fake_compute(StatusCode::INSUFFICIENT_STORAGE).await?;
+        let codes = converse(
+            &compute.routes,
+            &[
+                "EHLO client.example\r\n",
+                "MAIL FROM:<sender@outside.example>\r\n",
+                "RCPT TO:<full@example.test>\r\n",
+                "RCPT TO:<mail@example.test>\r\n",
+                "DATA\r\n",
+                "Subject: quota test\r\n\r\nBody\r\n.\r\n",
+                "QUIT\r\n",
+            ],
+        )
+        .await?;
+        assert_eq!(
+            codes,
+            ["220", "250", "250", "250", "250", "354", "452", "221"]
+        );
         Ok(())
     }
 
