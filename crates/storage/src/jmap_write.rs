@@ -1,6 +1,6 @@
 //! JMAP write operations: Mailbox/set, Email/set, Email/import and blob upload tracking.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use haku_core::{
     message::{MessageId, ThreadId},
@@ -11,9 +11,11 @@ use sqlx::{Connection, Row, SqliteConnection};
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
     delivery::{
-        MAX_DELIVERY_ATTEMPTS, counter_u64, find_thread_by_keys, increment_change_counter,
-        increment_uid_next_by, insert_mailbox_message, insert_message_headers, insert_sent_date,
-        insert_thread_key_list, next_uid_validity,
+        counter_u64, find_thread_by_keys, increment_uid_next_by, insert_mailbox_message,
+        insert_message_headers, insert_sent_date, insert_thread_key_list, next_uid_validity,
+    },
+    mail_account_write::{
+        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
 };
 
@@ -29,8 +31,16 @@ pub struct JmapWriteError(#[from] WriteErrorKind);
 enum WriteErrorKind {
     #[error("the client's ifInState does not match the current change counter")]
     StateMismatch,
+    #[error("other writes to the mail account kept the mail state from being written")]
+    Conflict(#[from] WriteConflict),
     #[error("could not write mail state")]
     Storage(#[from] sqlx::Error),
+}
+
+impl From<WriteConflict> for JmapWriteError {
+    fn from(conflict: WriteConflict) -> Self {
+        Self(WriteErrorKind::Conflict(conflict))
+    }
 }
 
 impl From<sqlx::Error> for JmapWriteError {
@@ -45,78 +55,13 @@ impl JmapWriteError {
     pub fn is_state_mismatch(&self) -> bool {
         matches!(self.0, WriteErrorKind::StateMismatch)
     }
-}
 
-/// What kind of change log row to write in the current atomic batch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ChangeKind {
-    Created,
-    Updated,
-    Counts,
-    Destroyed,
-}
-
-impl ChangeKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Updated => "updated",
-            Self::Counts => "counts",
-            Self::Destroyed => "destroyed",
-        }
-    }
-
-    fn data_type_rank(data_type: DataType) -> u8 {
-        match data_type {
-            DataType::Email => 0,
-            DataType::Thread => 1,
-            DataType::Mailbox => 2,
-            DataType::EmailSubmission => 3,
-        }
-    }
-}
-
-/// Deduplicates change entries within one batch, preferring stronger kinds over `Counts`.
-#[derive(Default)]
-struct ChangeCollector {
-    entries: BTreeMap<(u8, String), (DataType, String, ChangeKind)>,
-}
-
-impl ChangeCollector {
-    fn push(&mut self, data_type: DataType, entity_id: String, kind: ChangeKind) {
-        let key = (ChangeKind::data_type_rank(data_type), entity_id.clone());
-        match self.entries.get_mut(&key) {
-            Some((_, _, existing)) => {
-                if *existing == ChangeKind::Counts || kind == ChangeKind::Destroyed {
-                    *existing = kind;
-                }
-            }
-            None => {
-                self.entries.insert(key, (data_type, entity_id, kind));
-            }
-        }
-    }
-
-    async fn flush(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        mail_account_id: &str,
-        change: i64,
-    ) -> Result<(), sqlx::Error> {
-        for (data_type, entity_id, kind) in self.entries.values() {
-            sqlx::query(
-                "INSERT INTO changes (mail_account_id, change, data_type, entity_id, kind)
-                 VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(mail_account_id)
-            .bind(change)
-            .bind(data_type.as_str())
-            .bind(entity_id)
-            .bind(kind.as_str())
-            .execute(&mut **transaction)
-            .await?;
-        }
-        Ok(())
+    /// Returns whether other writes to the mail account kept winning on every attempt.
+    ///
+    /// The failure is transient: the same request can succeed when tried again later.
+    #[must_use]
+    pub fn is_conflict(&self) -> bool {
+        matches!(self.0, WriteErrorKind::Conflict(_))
     }
 }
 
@@ -423,7 +368,8 @@ impl InstanceDatabases {
     /// # Errors
     ///
     /// Returns `StateMismatch` if `if_in_state` does not match the current counter,
-    /// or a storage error if the write fails or keeps conflicting.
+    /// a storage error if the write fails, or an error for which
+    /// [`JmapWriteError::is_conflict`] holds if other writes kept winning.
     pub async fn set_mailboxes(
         &self,
         instance_id: InstanceId,
@@ -431,21 +377,20 @@ impl InstanceDatabases {
         request: &MailboxSetRequest,
     ) -> Result<MailboxSetResult, JmapWriteError> {
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_DELIVERY_ATTEMPTS {
-            let snapshot = read_mailbox_snapshot(&mut connection, mail_account_id).await?;
-            check_state(request.if_in_state, snapshot.change_counter)?;
-            let plan = plan_mailbox_set(&snapshot, request);
-            if !plan.has_mutations() {
-                let state = counter_u64(snapshot.change_counter)?;
-                return Ok(plan.into_result(state, state));
+        write_mail_account(&mut connection, "Mailbox/set", mail_account_id, || {
+            async |connection, counter| {
+                let counter = counter.ok_or(sqlx::Error::RowNotFound)?;
+                let snapshot = read_mailbox_snapshot(connection, counter).await?;
+                check_state(request.if_in_state, snapshot.counter.value())?;
+                let plan = plan_mailbox_set(&snapshot, request);
+                if !plan.has_mutations() {
+                    let state = counter_u64(snapshot.counter.value())?;
+                    return Ok(Some(plan.into_result(state, state)));
+                }
+                Ok(commit_mailbox_set(connection, mail_account_id, &snapshot, &plan).await?)
             }
-            if let Some(result) =
-                commit_mailbox_set(&mut connection, mail_account_id, &snapshot, &plan).await?
-            {
-                return Ok(result);
-            }
-        }
-        Err(sqlx::Error::Protocol("Mailbox/set kept conflicting with other writes".into()).into())
+        })
+        .await
     }
 
     /// Executes an `Email/set` batch atomically against the instance database.
@@ -453,7 +398,8 @@ impl InstanceDatabases {
     /// # Errors
     ///
     /// Returns `StateMismatch` if `if_in_state` does not match the current counter,
-    /// or a storage error if the write fails or keeps conflicting.
+    /// a storage error if the write fails, or an error for which
+    /// [`JmapWriteError::is_conflict`] holds if other writes kept winning.
     pub async fn set_emails(
         &self,
         instance_id: InstanceId,
@@ -461,29 +407,32 @@ impl InstanceDatabases {
         request: &EmailSetRequest,
     ) -> Result<EmailSetResult, JmapWriteError> {
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_DELIVERY_ATTEMPTS {
-            let snapshot =
-                read_email_set_snapshot(&mut connection, mail_account_id, request).await?;
-            check_state(request.if_in_state, snapshot.change_counter)?;
-            let plan = plan_email_set(&snapshot, request);
-            let creates = plan_email_import(
-                &mut connection,
-                mail_account_id,
-                &snapshot.mailbox_uid_next,
-                &request.creates,
-            )
-            .await?;
-            if !plan.has_mutations() && creates.created.is_empty() {
-                let state = counter_u64(snapshot.change_counter)?;
-                return Ok(plan.into_result(state, state, Vec::new(), creates.not_created));
+        write_mail_account(&mut connection, "Email/set", mail_account_id, || {
+            async |connection, counter| {
+                let counter = counter.ok_or(sqlx::Error::RowNotFound)?;
+                let snapshot = read_email_set_snapshot(connection, counter, request).await?;
+                check_state(request.if_in_state, snapshot.counter.value())?;
+                let plan = plan_email_set(&snapshot, request);
+                let creates = plan_email_import(
+                    connection,
+                    mail_account_id,
+                    &snapshot.mailbox_uid_next,
+                    &request.creates,
+                )
+                .await?;
+                if !plan.has_mutations() && creates.created.is_empty() {
+                    let state = counter_u64(snapshot.counter.value())?;
+                    return Ok(Some(plan.into_result(
+                        state,
+                        state,
+                        Vec::new(),
+                        creates.not_created,
+                    )));
+                }
+                Ok(commit_email_set(connection, mail_account_id, &snapshot, plan, creates).await?)
             }
-            if let Some(result) =
-                commit_email_set(&mut connection, mail_account_id, &snapshot, plan, creates).await?
-            {
-                return Ok(result);
-            }
-        }
-        Err(sqlx::Error::Protocol("Email/set kept conflicting with other writes".into()).into())
+        })
+        .await
     }
 
     /// Executes an `Email/import` batch atomically against the instance database.
@@ -491,7 +440,8 @@ impl InstanceDatabases {
     /// # Errors
     ///
     /// Returns `StateMismatch` if `if_in_state` does not match the current counter,
-    /// or a storage error if the write fails or keeps conflicting.
+    /// a storage error if the write fails, or an error for which
+    /// [`JmapWriteError::is_conflict`] holds if other writes kept winning.
     pub async fn import_emails(
         &self,
         instance_id: InstanceId,
@@ -500,32 +450,31 @@ impl InstanceDatabases {
         items: &[ImportEmailInput],
     ) -> Result<EmailImportResult, JmapWriteError> {
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_DELIVERY_ATTEMPTS {
-            let snapshot = read_import_snapshot(&mut connection, mail_account_id).await?;
-            check_state(if_in_state, snapshot.change_counter)?;
-            let plan = plan_email_import(
-                &mut connection,
-                mail_account_id,
-                &snapshot.mailbox_uid_next,
-                items,
-            )
-            .await?;
-            if plan.created.is_empty() {
-                let state = counter_u64(snapshot.change_counter)?;
-                return Ok(EmailImportResult {
-                    old_state: state,
-                    new_state: state,
-                    created: Vec::new(),
-                    not_created: plan.not_created,
-                });
+        write_mail_account(&mut connection, "Email/import", mail_account_id, || {
+            async |connection, counter| {
+                let counter = counter.ok_or(sqlx::Error::RowNotFound)?;
+                let snapshot = read_import_snapshot(connection, counter).await?;
+                check_state(if_in_state, snapshot.counter.value())?;
+                let plan = plan_email_import(
+                    connection,
+                    mail_account_id,
+                    &snapshot.mailbox_uid_next,
+                    items,
+                )
+                .await?;
+                if plan.created.is_empty() {
+                    let state = counter_u64(snapshot.counter.value())?;
+                    return Ok(Some(EmailImportResult {
+                        old_state: state,
+                        new_state: state,
+                        created: Vec::new(),
+                        not_created: plan.not_created,
+                    }));
+                }
+                Ok(commit_email_import(connection, mail_account_id, &snapshot, &plan).await?)
             }
-            if let Some(result) =
-                commit_email_import(&mut connection, mail_account_id, &snapshot, &plan).await?
-            {
-                return Ok(result);
-            }
-        }
-        Err(sqlx::Error::Protocol("Email/import kept conflicting with other writes".into()).into())
+        })
+        .await
     }
 }
 
@@ -537,16 +486,6 @@ fn check_state(if_in_state: Option<u64>, current: i64) -> Result<(), JmapWriteEr
         }
     }
     Ok(())
-}
-
-async fn read_account_counter(
-    connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>("SELECT change_counter FROM mail_accounts WHERE id = ?")
-        .bind(mail_account_id.as_str())
-        .fetch_one(&mut *connection)
-        .await
 }
 
 // ============================================================================
@@ -564,7 +503,7 @@ struct MailboxState {
 }
 
 struct MailboxSnapshot {
-    change_counter: i64,
+    counter: ChangeCounter,
     last_uid_validity: i64,
     mailboxes: HashMap<String, MailboxState>,
 }
@@ -603,14 +542,14 @@ impl MailboxSetPlan {
 
 async fn read_mailbox_snapshot(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
+    counter: ChangeCounter,
 ) -> Result<MailboxSnapshot, sqlx::Error> {
-    let (change_counter, last_uid_validity) = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT change_counter, last_uid_validity FROM mail_accounts WHERE id = ?",
-    )
-    .bind(mail_account_id.as_str())
-    .fetch_one(&mut *connection)
-    .await?;
+    let mail_account_id = counter.mail_account_id();
+    let last_uid_validity =
+        sqlx::query_scalar::<_, i64>("SELECT last_uid_validity FROM mail_accounts WHERE id = ?")
+            .bind(mail_account_id.as_str())
+            .fetch_one(&mut *connection)
+            .await?;
     let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool, bool)>(
         "SELECT b.id, b.name, b.parent_id, b.role, b.is_subscribed != 0,
                 EXISTS (SELECT 1 FROM mailbox_messages mm WHERE mm.mailbox_id = b.id)
@@ -634,7 +573,7 @@ async fn read_mailbox_snapshot(
         );
     }
     Ok(MailboxSnapshot {
-        change_counter,
+        counter,
         last_uid_validity,
         mailboxes,
     })
@@ -1007,69 +946,52 @@ async fn commit_mailbox_set(
     snapshot: &MailboxSnapshot,
     plan: &MailboxSetPlan,
 ) -> Result<Option<MailboxSetResult>, sqlx::Error> {
-    let change = snapshot.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    let guard = increment_change_counter(
-        &mut transaction,
-        mail_account_id.as_str(),
-        snapshot.change_counter,
-    )
-    .await?;
-    if guard.rows_affected() != 1 {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-
-    let mut changes = ChangeCollector::default();
-    let mut last_uid_validity = snapshot.last_uid_validity;
-    let mut mailboxes = snapshot.mailboxes.clone();
-    if !apply_mailbox_creates(
-        &mut transaction,
-        mail_account_id.as_str(),
-        &plan.creates,
-        &mut last_uid_validity,
-        &mut mailboxes,
-        &mut changes,
-    )
-    .await?
-    {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    apply_mailbox_updates(
-        &mut transaction,
-        mail_account_id.as_str(),
-        &plan.updates,
-        &mut mailboxes,
-        &mut changes,
-    )
-    .await?;
-    apply_mailbox_destroys(
-        &mut transaction,
-        mail_account_id.as_str(),
-        &plan.destroys,
-        plan.on_destroy_remove_emails,
-        &mailboxes,
-        &mut changes,
-    )
-    .await?;
-    changes
-        .flush(&mut transaction, mail_account_id.as_str(), change)
-        .await?;
-    transaction.commit().await?;
-
-    let old_state = counter_u64(snapshot.change_counter)?;
-    let new_state = counter_u64(change)?;
-    Ok(Some(MailboxSetResult {
-        old_state,
-        new_state,
-        created: plan.created.clone(),
-        not_created: plan.not_created.clone(),
-        updated: plan.updated.clone(),
-        not_updated: plan.not_updated.clone(),
-        destroyed: plan.destroyed.clone(),
-        not_destroyed: plan.not_destroyed.clone(),
-    }))
+    snapshot
+        .counter
+        .write(connection, async |transaction, changes| {
+            let mut last_uid_validity = snapshot.last_uid_validity;
+            let mut mailboxes = snapshot.mailboxes.clone();
+            if !apply_mailbox_creates(
+                transaction,
+                mail_account_id.as_str(),
+                &plan.creates,
+                &mut last_uid_validity,
+                &mut mailboxes,
+                changes,
+            )
+            .await?
+            {
+                return Ok(Attempt::Conflict);
+            }
+            apply_mailbox_updates(
+                transaction,
+                mail_account_id.as_str(),
+                &plan.updates,
+                &mut mailboxes,
+                changes,
+            )
+            .await?;
+            apply_mailbox_destroys(
+                transaction,
+                mail_account_id.as_str(),
+                &plan.destroys,
+                plan.on_destroy_remove_emails,
+                &mailboxes,
+                changes,
+            )
+            .await?;
+            Ok(Attempt::Commit(MailboxSetResult {
+                old_state: counter_u64(snapshot.counter.value())?,
+                new_state: counter_u64(changes.number())?,
+                created: plan.created.clone(),
+                not_created: plan.not_created.clone(),
+                updated: plan.updated.clone(),
+                not_updated: plan.not_updated.clone(),
+                destroyed: plan.destroyed.clone(),
+                not_destroyed: plan.not_destroyed.clone(),
+            }))
+        })
+        .await
 }
 
 async fn apply_mailbox_creates(
@@ -1078,7 +1000,7 @@ async fn apply_mailbox_creates(
     creates: &[CreateMailboxInput],
     last_uid_validity: &mut i64,
     mailboxes: &mut HashMap<String, MailboxState>,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<bool, sqlx::Error> {
     for create in creates {
         let Some(uid_validity) =
@@ -1121,7 +1043,7 @@ async fn apply_mailbox_creates(
                 has_emails: false,
             },
         );
-        changes.push(
+        changes.record(
             DataType::Mailbox,
             create.assigned_id.clone(),
             ChangeKind::Created,
@@ -1135,7 +1057,7 @@ async fn apply_mailbox_updates(
     mail_account_id: &str,
     updates: &[UpdateMailboxInput],
     mailboxes: &mut HashMap<String, MailboxState>,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     for update in updates {
         apply_one_mailbox_update(transaction, mail_account_id, update, mailboxes, changes).await?;
@@ -1148,7 +1070,7 @@ async fn apply_one_mailbox_update(
     mail_account_id: &str,
     update: &UpdateMailboxInput,
     mailboxes: &mut HashMap<String, MailboxState>,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     if let Some(name) = &update.name {
         sqlx::query("UPDATE mailboxes SET name = ? WHERE id = ? AND mail_account_id = ?")
@@ -1191,7 +1113,7 @@ async fn apply_one_mailbox_update(
             .await?;
     }
     sync_updated_mailbox_subscription(transaction, mail_account_id, update, mailboxes).await?;
-    changes.push(DataType::Mailbox, update.id.clone(), ChangeKind::Updated);
+    changes.record(DataType::Mailbox, update.id.clone(), ChangeKind::Updated);
     Ok(())
 }
 
@@ -1239,7 +1161,7 @@ async fn apply_mailbox_destroys(
     destroys: &[String],
     on_destroy_remove_emails: bool,
     mailboxes: &HashMap<String, MailboxState>,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     if destroys.is_empty() {
         return Ok(());
@@ -1275,7 +1197,7 @@ async fn apply_mailbox_destroys(
         {
             sync_subscription_row(transaction, mail_account_id, &state.name, false).await?;
         }
-        changes.push(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Destroyed);
+        changes.record(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Destroyed);
     }
 
     let mut seen_emails = HashSet::new();
@@ -1291,10 +1213,10 @@ async fn apply_mailbox_destroys(
         .fetch_one(&mut **transaction)
         .await?;
         if still_in_mailbox {
-            changes.push(DataType::Email, message_id, ChangeKind::Updated);
+            changes.record(DataType::Email, message_id, ChangeKind::Updated);
         } else {
             delete_message_rows(transaction, mail_account_id, &message_id).await?;
-            changes.push(DataType::Email, message_id, ChangeKind::Destroyed);
+            changes.record(DataType::Email, message_id, ChangeKind::Destroyed);
             affected_threads.insert(thread_id);
         }
     }
@@ -1313,7 +1235,7 @@ struct EmailState {
 }
 
 struct EmailSetSnapshot {
-    change_counter: i64,
+    counter: ChangeCounter,
     mailbox_uid_next: HashMap<String, i64>,
     emails: HashMap<String, EmailState>,
 }
@@ -1370,10 +1292,10 @@ impl EmailSetPlan {
 
 async fn read_email_set_snapshot(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
+    counter: ChangeCounter,
     request: &EmailSetRequest,
 ) -> Result<EmailSetSnapshot, sqlx::Error> {
-    let change_counter = read_account_counter(connection, mail_account_id).await?;
+    let mail_account_id = counter.mail_account_id();
     let mailbox_uid_next = read_mailbox_uid_next(connection, mail_account_id).await?;
 
     let mut target_ids: BTreeSet<&str> = BTreeSet::new();
@@ -1394,7 +1316,7 @@ async fn read_email_set_snapshot(
     }
 
     Ok(EmailSetSnapshot {
-        change_counter,
+        counter,
         mailbox_uid_next,
         emails,
     })
@@ -1666,74 +1588,48 @@ async fn commit_email_set(
     plan: EmailSetPlan,
     drafts: EmailImportPlan<'_>,
 ) -> Result<Option<EmailSetResult>, sqlx::Error> {
-    let change = snapshot.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    let guard = increment_change_counter(
-        &mut transaction,
-        mail_account_id.as_str(),
-        snapshot.change_counter,
-    )
-    .await?;
-    if guard.rows_affected() != 1 {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    let mut uid_bumps = plan.uid_bumps.clone();
-    for (mailbox, count) in &drafts.uid_bumps {
-        *uid_bumps.entry(mailbox.clone()).or_default() += count;
-    }
-    if !bump_mailbox_uids(&mut transaction, &snapshot.mailbox_uid_next, &uid_bumps).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
+    snapshot
+        .counter
+        .write(connection, async |transaction, changes| {
+            let mut uid_bumps = plan.uid_bumps.clone();
+            for (mailbox, count) in &drafts.uid_bumps {
+                *uid_bumps.entry(mailbox.clone()).or_default() += count;
+            }
+            if !bump_mailbox_uids(transaction, &snapshot.mailbox_uid_next, &uid_bumps).await? {
+                return Ok(Attempt::Conflict);
+            }
 
-    let mut next_uid = snapshot.mailbox_uid_next.clone();
-    let mut changes = ChangeCollector::default();
-    for update in &plan.updates {
-        apply_one_email_update(
-            &mut transaction,
-            update,
-            &mut next_uid,
-            change,
-            &mut changes,
-        )
-        .await?;
-    }
-
-    let created = apply_email_imports(
-        &mut transaction,
-        mail_account_id,
-        &drafts,
-        &mut next_uid,
-        change,
-        &mut changes,
-    )
-    .await?;
-    apply_email_destroys(
-        &mut transaction,
-        mail_account_id,
-        snapshot,
-        &plan.destroys,
-        &mut changes,
-    )
-    .await?;
-
-    for mailbox_id in &plan.mailbox_counts {
-        changes.push(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Counts);
-    }
-    changes
-        .flush(&mut transaction, mail_account_id.as_str(), change)
-        .await?;
-    transaction.commit().await?;
-
-    let old_state = counter_u64(snapshot.change_counter)?;
-    let new_state = counter_u64(change)?;
-    Ok(Some(plan.into_result(
-        old_state,
-        new_state,
-        created,
-        drafts.not_created,
-    )))
+            let mut next_uid = snapshot.mailbox_uid_next.clone();
+            for update in &plan.updates {
+                apply_one_email_update(transaction, update, &mut next_uid, changes).await?;
+            }
+            let created = apply_email_imports(
+                transaction,
+                mail_account_id,
+                &drafts,
+                &mut next_uid,
+                changes,
+            )
+            .await?;
+            apply_email_destroys(
+                transaction,
+                mail_account_id,
+                snapshot,
+                &plan.destroys,
+                changes,
+            )
+            .await?;
+            for mailbox_id in &plan.mailbox_counts {
+                changes.record(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Counts);
+            }
+            Ok(Attempt::Commit(plan.into_result(
+                counter_u64(snapshot.counter.value())?,
+                counter_u64(changes.number())?,
+                created,
+                drafts.not_created,
+            )))
+        })
+        .await
 }
 
 async fn apply_email_destroys(
@@ -1741,7 +1637,7 @@ async fn apply_email_destroys(
     mail_account_id: &MailAccountId,
     snapshot: &EmailSetSnapshot,
     destroys: &[String],
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     let mut affected_threads = BTreeSet::new();
     for email_id in destroys {
@@ -1749,7 +1645,7 @@ async fn apply_email_destroys(
             affected_threads.insert(state.thread_id.clone());
         }
         delete_message_rows(transaction, mail_account_id.as_str(), email_id).await?;
-        changes.push(DataType::Email, email_id.clone(), ChangeKind::Destroyed);
+        changes.record(DataType::Email, email_id.clone(), ChangeKind::Destroyed);
     }
     record_thread_changes_after_destroy(
         transaction,
@@ -1766,8 +1662,7 @@ async fn apply_one_email_update(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     update: &PlannedEmailUpdate,
     next_uid: &mut HashMap<String, i64>,
-    change: i64,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     let mutated = !update.added_mailboxes.is_empty()
         || !update.removed_mailboxes.is_empty()
@@ -1784,7 +1679,7 @@ async fn apply_one_email_update(
         let uid = next_uid
             .get_mut(mb)
             .expect("mailbox uid_next exists after snapshot check");
-        insert_mailbox_message(transaction, mb, &update.id, *uid, change).await?;
+        insert_mailbox_message(transaction, mb, &update.id, *uid, changes.number()).await?;
         *uid += 1;
     }
     for kw in &update.removed_keywords {
@@ -1805,7 +1700,7 @@ async fn apply_one_email_update(
         .await?;
     }
     if mutated {
-        changes.push(DataType::Email, update.id.clone(), ChangeKind::Updated);
+        changes.record(DataType::Email, update.id.clone(), ChangeKind::Updated);
     }
     Ok(())
 }
@@ -1815,7 +1710,7 @@ async fn apply_one_email_update(
 // ============================================================================
 
 struct ImportSnapshot {
-    change_counter: i64,
+    counter: ChangeCounter,
     mailbox_uid_next: HashMap<String, i64>,
 }
 
@@ -1833,12 +1728,11 @@ struct EmailImportPlan<'a> {
 
 async fn read_import_snapshot(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
+    counter: ChangeCounter,
 ) -> Result<ImportSnapshot, sqlx::Error> {
-    let change_counter = read_account_counter(connection, mail_account_id).await?;
-    let mailbox_uid_next = read_mailbox_uid_next(connection, mail_account_id).await?;
+    let mailbox_uid_next = read_mailbox_uid_next(connection, counter.mail_account_id()).await?;
     Ok(ImportSnapshot {
-        change_counter,
+        counter,
         mailbox_uid_next,
     })
 }
@@ -1926,52 +1820,24 @@ async fn commit_email_import(
     snapshot: &ImportSnapshot,
     plan: &EmailImportPlan<'_>,
 ) -> Result<Option<EmailImportResult>, sqlx::Error> {
-    let change = snapshot.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    let guard = increment_change_counter(
-        &mut transaction,
-        mail_account_id.as_str(),
-        snapshot.change_counter,
-    )
-    .await?;
-    if guard.rows_affected() != 1 {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    if !bump_mailbox_uids(
-        &mut transaction,
-        &snapshot.mailbox_uid_next,
-        &plan.uid_bumps,
-    )
-    .await?
-    {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-
-    let mut next_uid = snapshot.mailbox_uid_next.clone();
-    let mut changes = ChangeCollector::default();
-    let created = apply_email_imports(
-        &mut transaction,
-        mail_account_id,
-        plan,
-        &mut next_uid,
-        change,
-        &mut changes,
-    )
-    .await?;
-
-    changes
-        .flush(&mut transaction, mail_account_id.as_str(), change)
-        .await?;
-    transaction.commit().await?;
-
-    Ok(Some(EmailImportResult {
-        old_state: counter_u64(snapshot.change_counter)?,
-        new_state: counter_u64(change)?,
-        created,
-        not_created: plan.not_created.clone(),
-    }))
+    snapshot
+        .counter
+        .write(connection, async |transaction, changes| {
+            if !bump_mailbox_uids(transaction, &snapshot.mailbox_uid_next, &plan.uid_bumps).await? {
+                return Ok(Attempt::Conflict);
+            }
+            let mut next_uid = snapshot.mailbox_uid_next.clone();
+            let created =
+                apply_email_imports(transaction, mail_account_id, plan, &mut next_uid, changes)
+                    .await?;
+            Ok(Attempt::Commit(EmailImportResult {
+                old_state: counter_u64(snapshot.counter.value())?,
+                new_state: counter_u64(changes.number())?,
+                created,
+                not_created: plan.not_created.clone(),
+            }))
+        })
+        .await
 }
 
 async fn apply_email_imports(
@@ -1979,8 +1845,7 @@ async fn apply_email_imports(
     mail_account_id: &MailAccountId,
     plan: &EmailImportPlan<'_>,
     next_uid: &mut HashMap<String, i64>,
-    change: i64,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<Vec<(String, ImportedEmail)>, sqlx::Error> {
     let mut created = Vec::with_capacity(plan.created.len());
 
@@ -1990,7 +1855,6 @@ async fn apply_email_imports(
             mail_account_id.as_str(),
             entry,
             next_uid,
-            change,
             changes,
         )
         .await?;
@@ -2011,8 +1875,7 @@ async fn insert_imported_email(
     mail_account_id: &str,
     entry: &PlannedImport<'_>,
     next_uid: &mut HashMap<String, i64>,
-    change: i64,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     let item = entry.item;
     let message_id = item.assigned_id.to_string();
@@ -2052,9 +1915,9 @@ async fn insert_imported_email(
         let uid = next_uid
             .get_mut(mb)
             .expect("mailbox uid_next exists after snapshot check");
-        insert_mailbox_message(transaction, mb, &message_id, *uid, change).await?;
+        insert_mailbox_message(transaction, mb, &message_id, *uid, changes.number()).await?;
         *uid += 1;
-        changes.push(DataType::Mailbox, mb.to_owned(), ChangeKind::Counts);
+        changes.record(DataType::Mailbox, mb.to_owned(), ChangeKind::Counts);
     }
     for kw in &item.keywords {
         sqlx::query(
@@ -2067,13 +1930,13 @@ async fn insert_imported_email(
         .await?;
     }
 
-    changes.push(DataType::Email, message_id, ChangeKind::Created);
+    changes.record(DataType::Email, message_id, ChangeKind::Created);
     let thread_kind = if entry.thread_created {
         ChangeKind::Created
     } else {
         ChangeKind::Updated
     };
-    changes.push(DataType::Thread, entry.thread_id.to_string(), thread_kind);
+    changes.record(DataType::Thread, entry.thread_id.to_string(), thread_kind);
     Ok(())
 }
 
@@ -2174,7 +2037,7 @@ async fn record_thread_changes_after_destroy(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &str,
     affected_threads: &BTreeSet<String>,
-    changes: &mut ChangeCollector,
+    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     for thread_id in affected_threads {
         let has_remaining = sqlx::query_scalar::<_, bool>(
@@ -2189,7 +2052,7 @@ async fn record_thread_changes_after_destroy(
         } else {
             ChangeKind::Destroyed
         };
-        changes.push(DataType::Thread, thread_id.clone(), kind);
+        changes.record(DataType::Thread, thread_id.clone(), kind);
     }
     Ok(())
 }

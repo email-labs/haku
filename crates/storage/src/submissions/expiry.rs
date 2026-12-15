@@ -3,7 +3,7 @@
 use sqlx::Connection;
 
 use super::{QUOTA_WINDOW, RecordSubmissionError, jmap::log_submission_change};
-use crate::{InstanceDatabases, InstanceId};
+use crate::{InstanceDatabases, InstanceId, mail_account_write::ChangeKind};
 
 /// Limit one transaction, so that a backlog does not hold the write lock for long.
 const EXPIRY_BATCH: i64 = 200;
@@ -61,7 +61,7 @@ impl InstanceDatabases {
             .await?;
         let mut changed = false;
         for id in &ids {
-            changed |= log_submission_change(&mut tx, id, "destroyed").await?;
+            changed |= log_submission_change(&mut tx, id, ChangeKind::Destroyed).await?;
             sqlx::query("DELETE FROM submissions WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)

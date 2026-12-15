@@ -12,6 +12,7 @@ use super::jmap::log_submission_change;
 use crate::{
     InstanceDatabases, InstanceId, NewMessage, RecordSubmissionError,
     delivery::{insert_into_inbox, read_snapshot},
+    mail_account_write::{Attempt, ChangeKind},
 };
 
 /// An accepted Submission as far as its status is concerned.
@@ -193,7 +194,7 @@ impl InstanceDatabases {
         }
         let after = deliveries(&mut tx, &id).await?;
         let changed = visible(&before) != visible(&after)
-            && log_submission_change(&mut tx, &id, "updated").await?;
+            && log_submission_change(&mut tx, &id, ChangeKind::Updated).await?;
         finish(&mut tx, &id, &after, version, change.applied_at).await?;
         tx.commit().await.map_err(RecordSubmissionError::Commit)?;
         Ok(Some(AppliedSubmissionStatus {
@@ -228,9 +229,13 @@ async fn store_notice(
     let Some(snapshot) = read_snapshot(tx, mail_account, notice).await? else {
         return Err(sqlx::Error::RowNotFound);
     };
-    let _stored = insert_into_inbox(tx, &snapshot, notice)
-        .await?
-        .ok_or(sqlx::Error::RowNotFound)?;
+    let Some(mut change) = snapshot.begin_change(tx).await? else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    match insert_into_inbox(tx, &mut change, &snapshot, notice).await? {
+        Attempt::Commit(_stored) => change.finish(tx).await?,
+        Attempt::Abandon(_) | Attempt::Conflict => return Err(sqlx::Error::RowNotFound),
+    }
     Ok(true)
 }
 

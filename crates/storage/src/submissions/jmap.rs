@@ -11,7 +11,11 @@ use sqlx::{Connection, SqliteConnection, Transaction, types::Json};
 use super::{
     NewSubmission, RecordSubmissionError, SendingLimits, check_flag, record_prepared_submission,
 };
-use crate::{InstanceDatabases, InstanceId, MailAccountId, delivery::counter_u64};
+use crate::{
+    DataType, InstanceDatabases, InstanceId, MailAccountId,
+    delivery::counter_u64,
+    mail_account_write::{ChangeKind, MailAccountChange},
+};
 
 /// The client's Email and Thread IDs, retained after either object is destroyed.
 #[derive(Clone, Copy, Debug)]
@@ -94,8 +98,9 @@ impl InstanceDatabases {
     ) -> Result<JmapSubmissionCommit, RecordSubmissionError> {
         let mut connection = self.open(instance_id).await?;
         let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let old_counter = account_counter(&mut tx, mail_account_id).await?;
-        let old_state = counter_u64(old_counter)?;
+        // An empty batch or a refused one rolls back, taking the advance with it.
+        let mut change = MailAccountChange::begin_locked(&mut tx, mail_account_id).await?;
+        let old_state = counter_u64(change.number() - 1)?;
         if guard
             .if_in_state
             .is_some_and(|expected| expected != old_state)
@@ -113,17 +118,16 @@ impl InstanceDatabases {
         for entry in batch {
             record_candidate(
                 &mut tx,
+                &mut change,
                 mail_account_id,
                 entry,
                 flag_version,
                 guard.limits,
-                old_counter + 1,
             )
             .await?;
         }
-        crate::delivery::increment_change_counter(&mut tx, mail_account_id.as_str(), old_counter)
-            .await?;
-        let new_state = counter_u64(old_counter + 1)?;
+        let new_state = counter_u64(change.number())?;
+        change.finish(&mut tx).await?;
         tx.commit().await.map_err(RecordSubmissionError::Commit)?;
         Ok(JmapSubmissionCommit {
             old_state,
@@ -220,11 +224,11 @@ async fn account_counter(
 
 async fn record_candidate(
     tx: &mut Transaction<'_, sqlx::Sqlite>,
+    change: &mut MailAccountChange,
     mail_account_id: &MailAccountId,
     entry: &NewJmapSubmission<'_>,
     flag_version: i64,
     limits: SendingLimits,
-    change: i64,
 ) -> Result<(), RecordSubmissionError> {
     let submission = &entry.submission;
     if submission.mail_account_id != mail_account_id {
@@ -248,18 +252,10 @@ async fn record_candidate(
     .bind(&id)
     .bind(entry.source.email_id.to_string())
     .bind(entry.source.thread_id.to_string())
-    .bind(change)
+    .bind(change.number())
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO changes (mail_account_id, change, data_type, entity_id, kind)
-         VALUES (?, ?, 'EmailSubmission', ?, 'created')",
-    )
-    .bind(mail_account_id.as_str())
-    .bind(change)
-    .bind(&id)
-    .execute(&mut **tx)
-    .await?;
+    change.record(DataType::EmailSubmission, id, ChangeKind::Created);
     Ok(())
 }
 
@@ -307,13 +303,15 @@ async fn read_submission(
 
 /// Records a change to a JMAP Submission at its Mail Account's next change. An SMTP Submission,
 /// and one whose Mail Account was removed, has no client to tell.
+///
+/// `tx` must have held the write lock since it began.
 pub(super) async fn log_submission_change(
     tx: &mut Transaction<'_, sqlx::Sqlite>,
     submission_id: &str,
-    kind: &str,
+    kind: ChangeKind,
 ) -> Result<bool, sqlx::Error> {
-    let account: Option<(String, i64)> = sqlx::query_as(
-        "SELECT a.id, a.change_counter FROM submissions s
+    let mail_account_id: Option<String> = sqlx::query_scalar(
+        "SELECT a.id FROM submissions s
          JOIN jmap_submissions j ON j.submission_id = s.id
          JOIN mail_accounts a ON a.id = s.mail_account_id
          WHERE s.id = ?",
@@ -321,20 +319,13 @@ pub(super) async fn log_submission_change(
     .bind(submission_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((account, counter)) = account else {
+    let Some(mail_account_id) = mail_account_id else {
         return Ok(false);
     };
-    crate::delivery::increment_change_counter(tx, &account, counter).await?;
-    sqlx::query(
-        "INSERT INTO changes (mail_account_id, change, data_type, entity_id, kind)
-         VALUES (?, ?, 'EmailSubmission', ?, ?)",
-    )
-    .bind(account)
-    .bind(counter + 1)
-    .bind(submission_id)
-    .bind(kind)
-    .execute(&mut **tx)
-    .await?;
+    let mail_account_id: MailAccountId = mail_account_id.parse().map_err(decode)?;
+    let mut change = MailAccountChange::begin_locked(tx, &mail_account_id).await?;
+    change.record(DataType::EmailSubmission, submission_id, kind);
+    change.finish(tx).await?;
     Ok(true)
 }
 

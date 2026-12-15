@@ -1,5 +1,7 @@
 //! Exercise IMAP write and search operations against real SQLite files.
 
+mod support;
+
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
@@ -9,6 +11,7 @@ use haku_storage::{
     InstanceDatabases, InstanceId, MailAccountId, MailboxMutationOutcome, MailboxSearch,
     NewMessage, StoreFlagsResult, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
 };
+use support::make_every_change_counter_guard_lose;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -556,6 +559,25 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
         )
         .await?,
         TransferOutcome::SourceNotFound
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mailbox_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> TestResult {
+    let (directory, db, mail_account_id) = setup().await?;
+    make_every_change_counter_guard_lose(directory.path(), instance(1)).await?;
+
+    let error = db
+        .create_mailbox(instance(1), &mail_account_id, "Work")
+        .await
+        .err()
+        .ok_or("the write cannot win the change counter")?;
+
+    assert!(error.is_conflict(), "{error}");
+    assert_eq!(
+        db.mailbox_names(instance(1), &mail_account_id).await?,
+        ["INBOX"]
     );
     Ok(())
 }

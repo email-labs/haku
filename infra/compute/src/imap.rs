@@ -28,7 +28,7 @@ use crate::{
     access::{ACCESS_BODY_LIMIT, parse_access},
     changes,
     delivery::{MessageMetadata, new_message_id, received_at},
-    internal_error, internal_error_caused_by,
+    internal_error, internal_error_caused_by, write_conflict_caused_by,
 };
 
 /// Allows large UID lists and nested search criteria encoded as JSON.
@@ -116,7 +116,7 @@ pub(crate) async fn create_mailbox(
         .databases
         .create_mailbox(instance_id, &mail_account_id, &request.name)
         .await
-        .map_err(|cause| internal_error_caused_by("cannot create mailbox", cause))?;
+        .map_err(|cause| write_mail_error("cannot create mailbox", &cause))?;
     if outcome == storage::MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -135,7 +135,7 @@ pub(crate) async fn delete_mailbox(
         .databases
         .delete_mailbox(instance_id, &mail_account_id, &request.name)
         .await
-        .map_err(|cause| internal_error_caused_by("cannot delete mailbox", cause))?;
+        .map_err(|cause| write_mail_error("cannot delete mailbox", &cause))?;
     if outcome == storage::MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -154,7 +154,7 @@ pub(crate) async fn rename_mailbox(
         .databases
         .rename_mailbox(instance_id, &mail_account_id, &request.from, &request.to)
         .await
-        .map_err(|cause| internal_error_caused_by("cannot rename mailbox", cause))?;
+        .map_err(|cause| write_mail_error("cannot rename mailbox", &cause))?;
     if outcome == storage::MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -178,7 +178,7 @@ pub(crate) async fn subscribe_mailbox(
             request.subscribed,
         )
         .await
-        .map_err(|cause| internal_error_caused_by("cannot update subscription", cause))?;
+        .map_err(|cause| write_mail_error("cannot update subscription", &cause))?;
     if changed {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -210,7 +210,7 @@ pub(crate) async fn store_flags(
             &request.keywords,
         )
         .await
-        .map_err(|cause| internal_error_caused_by("cannot update message flags", cause))?;
+        .map_err(|cause| write_mail_error("cannot update message flags", &cause))?;
     if result.changed {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -278,7 +278,7 @@ async fn transfer_messages(
             )
             .await
     }
-    .map_err(|cause| internal_error_caused_by("cannot transfer messages", cause))?;
+    .map_err(|cause| write_mail_error("cannot transfer messages", &cause))?;
     let response = match outcome {
         storage::TransferOutcome::Completed {
             destination_uid_validity,
@@ -318,7 +318,7 @@ pub(crate) async fn expunge_mailbox(
             request.uids.as_deref(),
         )
         .await
-        .map_err(|cause| internal_error_caused_by("cannot expunge mailbox", cause))?;
+        .map_err(|cause| write_mail_error("cannot expunge mailbox", &cause))?;
     if !result.expunged_uids.is_empty() {
         changes::publish(&compute.registry, instance_id).await;
     }
@@ -386,7 +386,7 @@ pub(crate) async fn append_message(
             },
         )
         .await
-        .map_err(|cause| internal_error_caused_by("cannot append message metadata", cause))?;
+        .map_err(|cause| write_mail_error("cannot append message metadata", &cause))?;
     match outcome {
         storage::AppendResult::Appended {
             uid_validity,
@@ -503,6 +503,15 @@ fn map_search(criteria: MailboxSearch) -> storage::MailboxSearch {
         MailboxSearch::SentOn(date) => storage::MailboxSearch::SentOn(date),
         MailboxSearch::SentSince(date) => storage::MailboxSearch::SentSince(date),
         MailboxSearch::Header { name, value } => storage::MailboxSearch::Header { name, value },
+    }
+}
+
+/// Maps a failed mail write to the status to send: temporary either way, more precise for a conflict.
+fn write_mail_error(message: &'static str, error: &storage::WriteMailError) -> StatusCode {
+    if error.is_conflict() {
+        write_conflict_caused_by(message, error)
+    } else {
+        internal_error_caused_by(message, error)
     }
 }
 

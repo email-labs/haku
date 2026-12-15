@@ -5,6 +5,7 @@ mod dkim;
 mod fingerprint;
 mod imap_write;
 mod jmap_write;
+mod mail_account_write;
 mod mailboxes;
 mod message_storage;
 pub mod outbox;
