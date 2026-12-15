@@ -63,6 +63,7 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 - The `wasm32-unknown-unknown` build of `crates/core` and `crates/protocol`.
 - oxfmt, oxlint and the TypeScript type check.
 - The website's tests and build, in the [`www checks`](.github/workflows/www.yml) job.
+- The website deploys from `main` in the `www deploy` job of the same workflow, only after `www checks` passes on that commit.
 - The Drizzle migrations, with the Rust services' PostgreSQL queries checked against the migrated schema.
 - Rust dependency licenses, advisories and bans with `cargo-deny`, including dependency bans specific to the portable crates.
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).
