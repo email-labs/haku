@@ -1,5 +1,6 @@
 "use client";
 
+import { Glyph } from "@haku/ui/components/glyph";
 import { Collapsible as CollapsiblePrimitive } from "@base-ui/react/collapsible";
 import { cn } from "cn";
 import { textVariants } from "@haku/ui/components/text";
@@ -23,15 +24,13 @@ function CollapsibleTrigger({ className, children, ...props }: CollapsiblePrimit
       )}
       {...props}
     >
-      <span
-        aria-hidden
+      <Glyph
+        name="caret-right"
         className={cn(
           textVariants({ tone: "muted" }),
-          "inline-block w-ch text-center group-data-panel-open/collapsible-trigger:rotate-90",
+          "group-data-panel-open/collapsible-trigger:rotate-90",
         )}
-      >
-        ›
-      </span>
+      />
       {children}
     </CollapsiblePrimitive.Trigger>
   );

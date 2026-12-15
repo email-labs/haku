@@ -1,5 +1,6 @@
 "use client";
 
+import { Glyph } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 
 import * as React from "react";
@@ -129,9 +130,7 @@ function ContextMenuSubTrigger({
       {...props}
     >
       {children}
-      <span aria-hidden className="ml-auto">
-        ›
-      </span>
+      <Glyph name="caret-right" className="ml-auto" />
     </ContextMenuPrimitive.SubmenuTrigger>
   );
 }
@@ -183,7 +182,7 @@ function ContextMenuCheckboxItem({
         data-slot="context-menu-checkbox-item-indicator"
       >
         <ContextMenuPrimitive.CheckboxItemIndicator>
-          <span aria-hidden>✓</span>
+          <Glyph name="check" />
         </ContextMenuPrimitive.CheckboxItemIndicator>
       </span>
       {children}
@@ -219,7 +218,7 @@ function ContextMenuRadioItem({
         data-slot="context-menu-radio-item-indicator"
       >
         <ContextMenuPrimitive.RadioItemIndicator>
-          <span aria-hidden>✓</span>
+          <Glyph name="check" />
         </ContextMenuPrimitive.RadioItemIndicator>
       </span>
       {children}

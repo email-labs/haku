@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import {
   Command,
   CommandFooter,
@@ -8,8 +9,6 @@ import {
   CommandShortcut,
 } from "@haku/ui/components/command";
 import { Kbd } from "@haku/ui/components/kbd";
-import { Globe } from "pixelarticons/react/Globe.js";
-import { MailSharp } from "pixelarticons/react/MailSharp.js";
 import { Text } from "@haku/ui/components/text";
 
 export function CommandInline() {
@@ -19,18 +18,18 @@ export function CommandInline() {
       <CommandList>
         <CommandGroup heading="Go to">
           <CommandItem>
-            <Globe aria-hidden />
+            <Glyph name="globe" />
             Domains
             <CommandShortcut>⌘1</CommandShortcut>
           </CommandItem>
           <CommandItem>
-            <MailSharp aria-hidden />
+            <Glyph name="mail" />
             Mail accounts
           </CommandItem>
         </CommandGroup>
         <CommandGroup heading="Actions">
           <CommandItem>
-            <span aria-hidden>+</span>
+            <Glyph name="plus" />
             Add domain
           </CommandItem>
         </CommandGroup>

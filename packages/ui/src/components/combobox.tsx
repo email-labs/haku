@@ -1,8 +1,8 @@
 "use client";
 
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { ChevronDown } from "pixelarticons/react/ChevronDown.js";
 import { cn } from "cn";
 import { textVariants } from "./text";
 
@@ -42,7 +42,7 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
       className={cn(iconButton, className)}
       {...props}
     >
-      {children ?? <ChevronDown aria-hidden />}
+      {children ?? <Glyph name="chevron-down" />}
     </ComboboxPrimitive.Trigger>
   );
 }
@@ -55,7 +55,7 @@ function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
       className={cn(iconButton, className)}
       {...props}
     >
-      <span aria-hidden>×</span>
+      <Glyph name="close" />
     </ComboboxPrimitive.Clear>
   );
 }
@@ -148,22 +148,20 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
       )}
       {...props}
     >
-      <span
-        aria-hidden
+      <Glyph
+        name="caret-right"
         className={cn(
           textVariants({ tone: "muted" }),
           "absolute left-3 hidden group-data-highlighted/combobox-item:inline",
         )}
-      >
-        ›
-      </span>
+      />
       {children}
       <ComboboxPrimitive.ItemIndicator
         render={
           <span className="pointer-events-none absolute right-2.5 flex items-center justify-center" />
         }
       >
-        <span aria-hidden>✓</span>
+        <Glyph name="check" />
       </ComboboxPrimitive.ItemIndicator>
     </ComboboxPrimitive.Item>
   );

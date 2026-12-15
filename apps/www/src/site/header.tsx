@@ -1,5 +1,4 @@
-import { Moon } from "pixelarticons/react/Moon.js";
-import { Sun } from "pixelarticons/react/Sun.js";
+import { Glyph } from "@haku/ui/components/glyph";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@haku/ui/components/button";
 import { Logo } from "@haku/ui/components/logo";
@@ -35,7 +34,6 @@ export function SiteHeader() {
 function ThemeToggle() {
   const { theme, toggle } = useTheme();
   const next = theme === "dark" ? "light" : "dark";
-  const Icon = theme === "dark" ? Sun : Moon;
   return (
     <Button
       variant="outline"
@@ -43,7 +41,7 @@ function ThemeToggle() {
       aria-label={`Switch to ${next} theme`}
       onClick={toggle}
     >
-      <Icon aria-hidden />
+      <Glyph name={theme === "dark" ? "sun" : "moon"} />
     </Button>
   );
 }

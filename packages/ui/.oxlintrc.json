@@ -14,6 +14,17 @@
     }
   },
   "rules": {
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": ["pixelarticons", "pixelarticons/**"],
+            "message": "Use <Glyph> from @haku/ui/components/glyph."
+          }
+        ]
+      }
+    ],
     "better-tailwindcss/no-unknown-classes": "error",
     "better-tailwindcss/no-restricted-classes": [
       "error",
@@ -102,6 +113,12 @@
     "jsx-a11y/prefer-tag-over-role": "error"
   },
   "overrides": [
+    {
+      "files": ["src/components/glyph.tsx"],
+      "rules": {
+        "eslint/no-restricted-imports": "off"
+      }
+    },
     {
       "files": ["src/components/**"],
       "rules": {

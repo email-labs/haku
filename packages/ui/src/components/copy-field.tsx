@@ -1,9 +1,7 @@
 "use client";
 
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
-import { CopySharp } from "pixelarticons/react/CopySharp.js";
-import { Eye } from "pixelarticons/react/Eye.js";
-import { EyeOff } from "pixelarticons/react/EyeOff.js";
 import { cn } from "cn";
 
 import {
@@ -74,7 +72,7 @@ function CopyField({
               aria-pressed={revealed}
               onClick={() => setRevealed((r) => !r)}
             >
-              {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+              {revealed ? <Glyph name="eye-off" /> : <Glyph name="eye" />}
             </InputGroupButton>
           )}
           <InputGroupButton
@@ -82,7 +80,7 @@ function CopyField({
             aria-label={copied ? "Copied" : `Copy ${noun}`}
             onClick={() => void copy(value).then((ok) => ok && onCopy?.(value))}
           >
-            {copied ? <span aria-hidden>✓</span> : <CopySharp aria-hidden />}
+            {copied ? <Glyph name="check" /> : <Glyph name="copy" />}
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>

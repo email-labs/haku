@@ -1,11 +1,10 @@
 "use client";
 
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import { cn } from "cn";
 import { textVariants } from "./text";
-import { ChevronDown } from "pixelarticons/react/ChevronDown.js";
-import { ChevronUp } from "pixelarticons/react/ChevronUp.js";
 
 const Select = SelectPrimitive.Root;
 
@@ -49,14 +48,9 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon
-        render={
-          <ChevronDown
-            aria-hidden
-            className={cn(textVariants({ tone: "muted" }), "pointer-events-none size-icon")}
-          />
-        }
-      />
+      <SelectPrimitive.Icon className={textVariants({ tone: "muted" })}>
+        <Glyph name="chevron-down" />
+      </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
 }
@@ -137,7 +131,7 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
           <span className="pointer-events-none absolute right-2.5 flex items-center justify-center" />
         }
       >
-        <span aria-hidden>✓</span>
+        <Glyph name="check" />
       </SelectPrimitive.ItemIndicator>
     </SelectPrimitive.Item>
   );
@@ -166,7 +160,7 @@ function SelectScrollUpButton({
       )}
       {...props}
     >
-      <ChevronUp aria-hidden />
+      <Glyph name="chevron-up" />
     </SelectPrimitive.ScrollUpArrow>
   );
 }
@@ -184,7 +178,7 @@ function SelectScrollDownButton({
       )}
       {...props}
     >
-      <ChevronDown aria-hidden />
+      <Glyph name="chevron-down" />
     </SelectPrimitive.ScrollDownArrow>
   );
 }

@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -12,7 +13,6 @@ import { Separator } from "@haku/ui/components/separator";
 import { textVariants } from "@haku/ui/components/text";
 import { Skeleton } from "@haku/ui/components/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@haku/ui/components/tooltip";
-import { LayoutSharp } from "pixelarticons/react/LayoutSharp.js";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
@@ -251,7 +251,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       }}
       {...props}
     >
-      <LayoutSharp aria-hidden />
+      <Glyph name="layout" />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>
   );
@@ -451,12 +451,11 @@ const menuItemOffset = "menu-button-default:top-1.5 menu-button-lg:top-2.5 menu-
 const menuItemPadding = "menu-item-with-badge:pr-8 menu-item-with-action:pr-8";
 
 const sidebarMenuButtonVariants = cva(
-  // The `›` caret sits in the left gutter of the active item.
   [
     textVariants({ size: "xs", tone: "muted" }),
-    "peer/menu-button group/menu-button relative flex w-full items-center gap-2 overflow-hidden py-2 pr-2 pl-4 text-left outline-none transition-all before:absolute before:left-2",
+    "peer/menu-button group/menu-button relative flex w-full items-center gap-2 overflow-hidden py-2 pr-2 pl-4 text-left outline-none transition-all",
     menuItemPadding,
-    " group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-1! group-data-[collapsible=icon]:before:hidden hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground data-active:before:content-chevron data-open:fg-sidebar-accent-foreground svg-inert svg-icon [&>span:last-child]:truncate",
+    " group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-1! hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground data-open:fg-sidebar-accent-foreground svg-inert svg-icon [&>span:last-child]:truncate",
   ],
   {
     variants: {
@@ -509,8 +508,23 @@ function SidebarMenuButton({
     },
   });
 
+  const button =
+    isActive && React.isValidElement<{ children?: React.ReactNode }>(comp)
+      ? React.cloneElement(
+          comp,
+          {},
+          <>
+            <Glyph
+              name="caret-right"
+              className="absolute left-2 group-data-[collapsible=icon]:hidden"
+            />
+            {comp.props.children}
+          </>,
+        )
+      : comp;
+
   if (!tooltip) {
-    return comp;
+    return button;
   }
 
   if (typeof tooltip === "string") {
@@ -521,7 +535,7 @@ function SidebarMenuButton({
 
   return (
     <Tooltip>
-      {comp}
+      {button}
       <TooltipContent
         side="right"
         align="center"
