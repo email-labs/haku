@@ -19,8 +19,10 @@ export const storageBytes = Schema.String.check(
   Schema.makeFilter((value) => value.length < 19 || value <= "9223372036854775807"),
 );
 
-const limitBytes = Schema.NullOr(storageBytes);
-const instanceId = Schema.String.check(Schema.isUUID());
+/** A Storage Quota limit in bytes, where null means unlimited. */
+export const limitBytes = Schema.NullOr(storageBytes);
+/** The identifier of an Instance in the Platform Registry. */
+export const instanceId = Schema.String.check(Schema.isUUID());
 
 /** Instance settings an administrator can update independently. */
 export const instanceStorageQuotaUpdate = Schema.Struct({
