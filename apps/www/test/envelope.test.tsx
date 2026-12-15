@@ -11,14 +11,17 @@ const facingFront = { yaw: 0, pitch: 0 };
 
 describe("envelope drawing", () => {
   it("stays inside its area through a whole turn", () => {
-    for (const pose of turn) {
-      for (const { x, y } of envelopeCells(size.width, size.height, pose)) {
-        expect(x).toBeGreaterThan(cellSize.width);
-        expect(x).toBeLessThan(size.width - cellSize.width);
-        expect(y).toBeGreaterThan(cellSize.height);
-        expect(y).toBeLessThan(size.height - cellSize.height);
-      }
-    }
+    // Collected and asserted once: an expect per cell across the whole turn outruns the test timeout.
+    const outside = turn.flatMap((pose) =>
+      envelopeCells(size.width, size.height, pose).filter(
+        ({ x, y }) =>
+          x <= cellSize.width ||
+          x >= size.width - cellSize.width ||
+          y <= cellSize.height ||
+          y >= size.height - cellSize.height,
+      ),
+    );
+    expect(outside).toEqual([]);
   });
 
   it("does not vanish when seen edge on", () => {
