@@ -1,7 +1,7 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
-import { StatusGlyph, type StatusGlyphKind } from "@haku/ui/components/status-glyph";
+import { StatusGlyph, type StatusState } from "@haku/ui/components/status-glyph";
 import { textVariants } from "@haku/ui/components/text";
 
 const alertVariants = cva(
@@ -31,7 +31,7 @@ const alertVariants = cva(
 type Variant = NonNullable<VariantProps<typeof alertVariants>["variant"]>;
 
 /** The mark each variant shows. Every alert has one; `default` is the neutral `[·]`. */
-const variantGlyph: Record<Variant, StatusGlyphKind> = {
+const variantState: Record<Variant, StatusState> = {
   default: "neutral",
   info: "info",
   success: "success",
@@ -53,7 +53,7 @@ function Alert({
       {...props}
     >
       <StatusGlyph
-        kind={variantGlyph[variant ?? "default"]}
+        state={variantState[variant ?? "default"]}
         className="row-span-2 self-start pt-px"
       />
       {children}

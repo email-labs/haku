@@ -1,55 +1,46 @@
+/** Shared status vocabulary and its bracketed presentation. */
 import { textVariants } from "@haku/ui/components/text";
 import { cn } from "cn";
 import { Spinner } from "@haku/ui/components/spinner";
 
-type Kind = "success" | "error" | "warning" | "info" | "neutral" | "loading";
+const states = {
+  success: { tone: "success", mark: "✓" },
+  error: { tone: "destructive", mark: "×" },
+  warning: { tone: "warning", mark: "!" },
+  info: { tone: "info", mark: "i" },
+  neutral: { tone: "muted", mark: "·" },
+  loading: { tone: "warning", mark: "spinner" },
+} as const;
 
-/** The mark for each kind: one character in brackets, three wide for all. */
-const STATUS_GLYPHS = {
-  success: "✓",
-  error: "×",
-  warning: "!",
-  info: "i",
-  neutral: "·",
-  loading: "·",
-} as const satisfies Record<Kind, string>;
+/** The visual state shared by status presentations. */
+export type StatusState = keyof typeof states;
 
-const STATUS_GLYPH_COLORS = {
-  success: textVariants({ tone: "success" }),
-  error: textVariants({ tone: "destructive" }),
-  warning: textVariants({ tone: "warning" }),
-  info: textVariants({ tone: "info" }),
-  neutral: textVariants({ tone: "muted" }),
-  loading: textVariants({ tone: "warning" }),
-} as const satisfies Record<Kind, string>;
+/** Returns the text tone for a status state, including the colour of its mark. */
+export function statusTone(state: StatusState) {
+  return states[state].tone;
+}
 
-/**
- * A state drawn as a bracketed mark, such as `[✓]` or `[!]`, coloured by kind. `loading`
- * puts a braille Spinner in the brackets. Shared by Alert, Toast and StatusMark.
- */
-function StatusGlyph({ kind, className, ...props }: React.ComponentProps<"span"> & { kind: Kind }) {
+/** Draws a bracketed status mark, with a braille spinner for loading. */
+export function StatusGlyph({
+  state,
+  className,
+  ...props
+}: React.ComponentProps<"span"> & { state: StatusState }) {
+  const { tone, mark } = states[state];
   return (
     <span
       aria-hidden
       data-slot="status-glyph"
-      data-kind={kind}
+      data-state={state}
       className={cn(
-        textVariants({ size: "xs" }),
+        textVariants({ size: "xs", tone }),
         "inline-flex shrink-0 items-center font-mono leading-none whitespace-nowrap",
-        STATUS_GLYPH_COLORS[kind],
         className,
       )}
       {...props}
     >
-      [
-      {kind === "loading" ? (
-        <Spinner aria-hidden aria-label={undefined} role={undefined} />
-      ) : (
-        STATUS_GLYPHS[kind]
-      )}
+      [{mark === "spinner" ? <Spinner aria-hidden aria-label={undefined} role={undefined} /> : mark}
       ]
     </span>
   );
 }
-
-export { StatusGlyph, STATUS_GLYPHS, STATUS_GLYPH_COLORS, type Kind as StatusGlyphKind };

@@ -1,3 +1,4 @@
+import { statusTone } from "@haku/ui/components/status-glyph";
 import { textVariants } from "@haku/ui/components/text";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
@@ -18,7 +19,7 @@ const badgeVariants = cva(
           "bg-secondary [a]:hover:bg-secondary/80",
         ),
         destructive: cn(
-          textVariants({ tone: "destructive" }),
+          textVariants({ tone: statusTone("error") }),
           "bg-destructive/10 dark:bg-destructive/20 [a]:hover:bg-destructive/20",
         ),
         outline: cn(

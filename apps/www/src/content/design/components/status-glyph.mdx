@@ -1,17 +1,17 @@
 import { Demo } from "../../../design/demo";
-import { StatusGlyphKinds } from "../../../demos/status-glyph/kinds";
-import statusGlyphKindsSource from "../../../demos/status-glyph/kinds.tsx?raw";
+import { StatusGlyphStates } from "../../../demos/status-glyph/states";
+import statusGlyphStatesSource from "../../../demos/status-glyph/states.tsx?raw";
 
 # StatusGlyph
 
 The small bracketed marks that stand for a state: a tick for success, a cross for an error, an exclamation for a warning, an i for info, a dot for neutral, and a spinner while work is pending.
 
-## Kinds
+## States
 
-A tick means success, a cross an error, an exclamation a warning, an i info, and a dot neutral. While work is pending, a spinner takes its place.
+Pass the shared `state` prop to choose the mark and its tone.
 
-<Demo label="Kinds" source={statusGlyphKindsSource}>
-  <StatusGlyphKinds />
+<Demo label="States" source={statusGlyphStatesSource}>
+  <StatusGlyphStates />
 </Demo>
 
 ## Best practices

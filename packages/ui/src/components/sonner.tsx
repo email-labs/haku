@@ -7,11 +7,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       className="toaster group"
       icons={{
-        success: <StatusGlyph kind="success" />,
-        info: <StatusGlyph kind="info" />,
-        warning: <StatusGlyph kind="warning" />,
-        error: <StatusGlyph kind="error" />,
-        loading: <StatusGlyph kind="loading" />,
+        success: <StatusGlyph state="success" />,
+        info: <StatusGlyph state="info" />,
+        warning: <StatusGlyph state="warning" />,
+        error: <StatusGlyph state="error" />,
+        loading: <StatusGlyph state="loading" />,
       }}
       style={
         {

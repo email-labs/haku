@@ -122,7 +122,7 @@ function Step({
         )}
       >
         {state === "done" ? (
-          <StatusGlyph kind="success" />
+          <StatusGlyph state="success" />
         ) : (
           <span
             className={cn(
