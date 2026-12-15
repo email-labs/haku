@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "haku-www",
+  "compatibility_date": "2026-12-15",
+  "assets": { "directory": "./dist/client/" },
+  // The provisional address, until a permanent domain exists (docs/stack.md).
+  // A Custom Domain on a route turns `workers_dev` off by default, so the
+  // workers.dev URL is not served.
+  "routes": [{ "pattern": "infra.hotkey.email", "custom_domain": true }],
+  "workers_dev": false,
+}
