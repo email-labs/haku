@@ -99,7 +99,7 @@ const emptyMediaVariants = cva(
         default: "bg-transparent",
         icon: cn(
           textVariants({ tone: "foreground" }),
-          "flex size-8 shrink-0 items-center justify-center border border-input svg-4",
+          "flex size-8 shrink-0 items-center justify-center border border-input svg-icon",
         ),
       },
     },

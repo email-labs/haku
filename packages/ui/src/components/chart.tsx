@@ -211,7 +211,7 @@ function ChartTooltipContent({
               <div
                 key={index}
                 className={cn(
-                  "flex w-full flex-wrap items-center gap-1.5 [&>svg]:size-3 [&>svg]:fg-muted-foreground",
+                  "flex w-full flex-wrap items-center gap-1.5 [&>svg]:size-icon [&>svg]:shrink-0 [&>svg]:fg-muted-foreground",
                 )}
               >
                 {formatter && item?.value !== undefined && item.name ? (
@@ -315,7 +315,9 @@ function ChartLegendContent({
           return (
             <div
               key={index}
-              className={cn("flex items-center gap-1.5 [&>svg]:size-3 [&>svg]:fg-muted-foreground")}
+              className={cn(
+                "flex items-center gap-1.5 [&>svg]:size-icon [&>svg]:shrink-0 [&>svg]:fg-muted-foreground",
+              )}
             >
               {itemConfig?.icon && !hideIcon ? (
                 <itemConfig.icon />

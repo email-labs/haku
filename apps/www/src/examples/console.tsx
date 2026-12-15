@@ -1,21 +1,17 @@
 // The console shell built only from @haku/ui components, for checking them together in context.
 import { Text } from "@haku/ui/components/text";
 import { Fragment, useEffect, useState } from "react";
-import {
-  RiAddLine,
-  RiArrowRightSLine,
-  RiExpandUpDownLine,
-  RiFilter3Line,
-  RiInboxLine,
-  RiDashboardLine,
-  RiDeleteBinLine,
-  RiFileCopyLine,
-  RiGlobalLine,
-  RiMailLine,
-  RiRefreshLine,
-  RiSearchLine,
-  RiSettings3Line,
-} from "@remixicon/react";
+import { ChevronsVertical } from "pixelarticons/react/ChevronsVertical.js";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
+import { Filter } from "pixelarticons/react/Filter.js";
+import { Globe } from "pixelarticons/react/Globe.js";
+import { Grid2x22Sharp } from "pixelarticons/react/Grid2x22Sharp.js";
+import { InboxSharp } from "pixelarticons/react/InboxSharp.js";
+import { MailSharp } from "pixelarticons/react/MailSharp.js";
+import { RefreshSharp } from "pixelarticons/react/RefreshSharp.js";
+import { Search } from "pixelarticons/react/Search.js";
+import { SettingsCog } from "pixelarticons/react/SettingsCog.js";
+import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 import { toast } from "sonner";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import {
@@ -182,11 +178,11 @@ type View = "overview" | "domains" | "accounts" | "mail" | "settings";
 const instances = ["main", "support"] as const;
 type Instance = (typeof instances)[number];
 const nav = [
-  { key: "overview", label: "Overview", icon: RiDashboardLine },
-  { key: "domains", label: "Domains", icon: RiGlobalLine, count: domains.length },
-  { key: "accounts", label: "Mail accounts", icon: RiMailLine, count: accounts.length },
-  { key: "mail", label: "Mail", icon: RiInboxLine, count: mail.length },
-  { key: "settings", label: "Settings", icon: RiSettings3Line },
+  { key: "overview", label: "Overview", icon: Grid2x22Sharp },
+  { key: "domains", label: "Domains", icon: Globe, count: domains.length },
+  { key: "accounts", label: "Mail accounts", icon: MailSharp, count: accounts.length },
+  { key: "mail", label: "Mail", icon: InboxSharp, count: mail.length },
+  { key: "settings", label: "Settings", icon: SettingsCog },
 ] as const;
 
 /** A sidebar entry that also closes the mobile drawer once you have gone where it points. */
@@ -450,7 +446,7 @@ export function ConsoleDemo() {
                 <Text variant="caption">acme · instance</Text>
               </span>
               <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-                <RiExpandUpDownLine />
+                <ChevronsVertical aria-hidden />
               </Text>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
@@ -483,7 +479,7 @@ export function ConsoleDemo() {
               size="sm"
               tone="muted"
             >
-              <RiSearchLine data-icon="inline-start" />
+              <Search aria-hidden data-icon="inline-start" />
               Search
               <KbdGroup className="ml-auto">
                 <Kbd>⌘</Kbd>
@@ -494,7 +490,7 @@ export function ConsoleDemo() {
               {nav.map((n) => (
                 <SidebarMenuItem key={n.key}>
                   <NavButton active={view === n.key} onSelect={() => go(n.key)}>
-                    <n.icon />
+                    <n.icon aria-hidden />
                     <Text render={<span />}>{n.label}</Text>
                   </NavButton>
                   {"count" in n && <SidebarMenuBadge>{n.count}</SidebarMenuBadge>}
@@ -709,7 +705,9 @@ export function ConsoleDemo() {
                   </div>
                   <PageHeaderActions>
                     <Button onClick={() => setAdding(true)}>
-                      <RiAddLine data-icon="inline-start" />
+                      <span aria-hidden data-icon="inline-start">
+                        +
+                      </span>
                       Add domain
                     </Button>
                   </PageHeaderActions>
@@ -749,7 +747,7 @@ export function ConsoleDemo() {
                       {d.instance}
                     </Text>
                     <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-                      <RiArrowRightSLine className="size-4" />
+                      <span aria-hidden>›</span>
                     </Text>
                   </LedgerRow>
                 ))}
@@ -783,7 +781,7 @@ export function ConsoleDemo() {
                   </div>
                   <PageHeaderActions>
                     <Button variant="outline" onClick={() => toast("Checking all records…")}>
-                      <RiRefreshLine data-icon="inline-start" />
+                      <RefreshSharp aria-hidden data-icon="inline-start" />
                       Check now
                     </Button>
                   </PageHeaderActions>
@@ -844,7 +842,7 @@ export function ConsoleDemo() {
                   <PageHeaderActions>
                     <Popover>
                       <PopoverTrigger render={<Button variant="outline" />}>
-                        <RiFilter3Line data-icon="inline-start" />
+                        <Filter aria-hidden data-icon="inline-start" />
                         Filter{filterCount > 0 ? ` (${filterCount})` : ""}
                       </PopoverTrigger>
                       <PopoverContent align="end">
@@ -910,7 +908,9 @@ export function ConsoleDemo() {
                       </PopoverContent>
                     </Popover>
                     <Button onClick={() => setCreating(true)}>
-                      <RiAddLine data-icon="inline-start" />
+                      <span aria-hidden data-icon="inline-start">
+                        +
+                      </span>
                       Create mail account
                     </Button>
                   </PageHeaderActions>
@@ -979,7 +979,7 @@ export function ConsoleDemo() {
                             aria-label="Copy address"
                             onClick={() => toast.success("Copied address")}
                           >
-                            <RiFileCopyLine />
+                            <CopySharp aria-hidden />
                           </Button>
                           <Button
                             variant="destructive"
@@ -987,7 +987,7 @@ export function ConsoleDemo() {
                             aria-label={`Delete ${a.address}`}
                             onClick={() => setDeleting(a.address)}
                           >
-                            <RiDeleteBinLine />
+                            <TrashSharp aria-hidden />
                           </Button>
                         </LedgerActions>
                       </LedgerRow>
@@ -1237,7 +1237,7 @@ export function ConsoleDemo() {
                   setMenu(false);
                 }}
               >
-                <n.icon />
+                <n.icon aria-hidden />
                 {n.label}
               </CommandItem>
             ))}
@@ -1249,7 +1249,7 @@ export function ConsoleDemo() {
                 setAdding(true);
               }}
             >
-              <RiAddLine />
+              <span aria-hidden>+</span>
               Add domain
             </CommandItem>
             <CommandItem
@@ -1258,7 +1258,7 @@ export function ConsoleDemo() {
                 toast("Checking DNS…");
               }}
             >
-              <RiRefreshLine />
+              <RefreshSharp aria-hidden />
               Check all DNS records
             </CommandItem>
           </CommandGroup>

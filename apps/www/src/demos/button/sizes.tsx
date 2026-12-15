@@ -1,5 +1,6 @@
 import { Button } from "@haku/ui/components/button";
-import { RiFileCopyLine, RiRefreshLine } from "@remixicon/react";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
+import { RefreshSharp } from "pixelarticons/react/RefreshSharp.js";
 
 export function ButtonSizes() {
   return (
@@ -8,10 +9,10 @@ export function ButtonSizes() {
       <Button>Default</Button>
       <Button size="lg">Large</Button>
       <Button variant="outline" size="icon-sm" aria-label="Refresh">
-        <RiRefreshLine />
+        <RefreshSharp aria-hidden />
       </Button>
       <Button variant="outline" size="icon" aria-label="Copy">
-        <RiFileCopyLine />
+        <CopySharp aria-hidden />
       </Button>
     </>
   );

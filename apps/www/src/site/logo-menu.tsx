@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
-import { RiBookOpenLine, RiFileCopyLine, RiHomeLine } from "@remixicon/react";
+import { BookOpenSharp } from "pixelarticons/react/BookOpenSharp.js";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
+import { HomeSharp } from "pixelarticons/react/HomeSharp.js";
 import { Link } from "@tanstack/react-router";
 import {
   ContextMenu,
@@ -34,17 +36,17 @@ export function LogoMenu({ children }: { children: ReactNode }) {
       <ContextMenuTrigger className="inline-flex">{children}</ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuItem onClick={() => void copy(logoSvg(currentForeground()))}>
-          <RiFileCopyLine aria-hidden="true" />
+          <CopySharp aria-hidden />
           Copy logo as SVG
         </ContextMenuItem>
         {inDesign ? (
           <ContextMenuItem render={<Link to="/" />}>
-            <RiHomeLine aria-hidden="true" />
+            <HomeSharp aria-hidden />
             Home
           </ContextMenuItem>
         ) : (
           <ContextMenuItem render={<Link to="/design" />}>
-            <RiBookOpenLine aria-hidden="true" />
+            <BookOpenSharp aria-hidden />
             Design guidelines
           </ContextMenuItem>
         )}

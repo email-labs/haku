@@ -12,7 +12,7 @@ import { Separator } from "@haku/ui/components/separator";
 import { textVariants } from "@haku/ui/components/text";
 import { Skeleton } from "@haku/ui/components/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@haku/ui/components/tooltip";
-import { RiSideBarLine } from "@remixicon/react";
+import { LayoutSharp } from "pixelarticons/react/LayoutSharp.js";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
@@ -251,7 +251,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       }}
       {...props}
     >
-      <RiSideBarLine />
+      <LayoutSharp aria-hidden />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>
   );
@@ -375,7 +375,7 @@ function SidebarGroupLabel({
       {
         className: cn(
           textVariants({ tone: "muted" }),
-          "flex h-8 shrink-0 items-center px-2 kicker outline-none transition-all duration-200 ease-linear group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring [&>svg]:size-4 [&>svg]:shrink-0",
+          "flex h-8 shrink-0 items-center px-2 kicker outline-none transition-all duration-200 ease-linear group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring svg-inert svg-icon",
           className,
         ),
       },
@@ -400,7 +400,7 @@ function SidebarGroupAction({
       {
         className: cn(
           textVariants({ tone: "foreground" }),
-          "absolute top-3.5 right-3 flex aspect-square w-5 items-center justify-center p-0 outline-none transition-transform group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0",
+          "absolute top-3.5 right-3 flex aspect-square w-5 items-center justify-center p-0 outline-none transition-transform group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring md:after:hidden svg-inert svg-icon",
           className,
         ),
       },
@@ -456,7 +456,7 @@ const sidebarMenuButtonVariants = cva(
     textVariants({ size: "xs", tone: "muted" }),
     "peer/menu-button group/menu-button relative flex w-full items-center gap-2 overflow-hidden py-2 pr-2 pl-4 text-left outline-none transition-all before:absolute before:left-2",
     menuItemPadding,
-    " group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! group-data-[collapsible=icon]:before:hidden hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground data-active:before:content-chevron data-open:fg-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+    " group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-1! group-data-[collapsible=icon]:before:hidden hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground data-active:before:content-chevron data-open:fg-sidebar-accent-foreground svg-inert svg-icon [&>span:last-child]:truncate",
   ],
   {
     variants: {
@@ -549,7 +549,7 @@ function SidebarMenuAction({
           textVariants({ tone: "foreground" }),
           "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center p-0 outline-none transition-transform group-data-[collapsible=icon]:hidden peer-hover/menu-button:fg-sidebar-accent-foreground",
           menuItemOffset,
-          " after:absolute after:-inset-2 hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0",
+          " after:absolute after:-inset-2 hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring md:after:hidden svg-inert svg-icon",
           showOnHover &&
             "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 peer-data-active/menu-button:fg-sidebar-accent-foreground aria-expanded:opacity-100 md:opacity-0",
           className,
@@ -601,7 +601,7 @@ function SidebarMenuSkeleton({
       className={cn("flex h-8 items-center gap-2 px-2", className)}
       {...props}
     >
-      {showIcon && <Skeleton className="size-4" data-sidebar="menu-skeleton-icon" />}
+      {showIcon && <Skeleton className="size-icon" data-sidebar="menu-skeleton-icon" />}
       <Skeleton
         className="h-4 max-w-skeleton flex-1"
         data-sidebar="menu-skeleton-text"
@@ -657,7 +657,7 @@ function SidebarMenuSubButton({
       {
         className: cn(
           textVariants({ size: "xs", tone: "foreground" }),
-          "flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden px-2 outline-none group-data-[collapsible=icon]:hidden hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring active:bg-sidebar-accent active:fg-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:fg-sidebar-accent-foreground",
+          "flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden px-2 outline-none group-data-[collapsible=icon]:hidden hover:bg-sidebar-accent hover:fg-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-sidebar-ring active:bg-sidebar-accent active:fg-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:fg-sidebar-accent-foreground [&>span:last-child]:truncate svg-inert svg-icon [&>svg]:fg-sidebar-accent-foreground",
           className,
         ),
       },

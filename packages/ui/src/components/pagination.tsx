@@ -1,6 +1,5 @@
 import * as React from "react";
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
-import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react";
 import { cn } from "cn";
 
 import { Button } from "@haku/ui/components/button";
@@ -102,7 +101,9 @@ function PaginationPrevious({
       className={className}
       {...props}
     >
-      <RiArrowLeftSLine data-icon="inline-start" />
+      <span aria-hidden data-icon="inline-start">
+        ‹
+      </span>
       <span className="hidden sm:inline">{children}</span>
     </Button>
   );
@@ -123,7 +124,9 @@ function PaginationNext({
       {...props}
     >
       <span className="hidden sm:inline">{children}</span>
-      <RiArrowRightSLine data-icon="inline-end" />
+      <span aria-hidden data-icon="inline-end">
+        ›
+      </span>
     </Button>
   );
 }

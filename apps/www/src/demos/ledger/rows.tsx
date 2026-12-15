@@ -7,7 +7,7 @@ import {
   LedgerRow,
 } from "@haku/ui/components/ledger";
 import { StatusMark, type StatusMarkState } from "@haku/ui/components/status-mark";
-import { RiMore2Line } from "@remixicon/react";
+import { MoreVerticalSharp } from "pixelarticons/react/MoreVerticalSharp.js";
 
 const domains: { name: string; state: StatusMarkState; word: string; records: number }[] = [
   { name: "example.com", state: "ok", word: "Verified", records: 4 },
@@ -41,7 +41,7 @@ export function LedgerRows() {
           </Text>
           <LedgerActions>
             <Text render={<span className="inline-flex" />} size="sm" tone="muted">
-              <RiMore2Line className="size-4" />
+              <MoreVerticalSharp aria-hidden className="size-icon" />
             </Text>
           </LedgerActions>
         </LedgerRow>

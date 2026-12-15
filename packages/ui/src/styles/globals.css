@@ -444,18 +444,22 @@
   max-width: calc(100% - 2rem);
 }
 
-/* Icons inside a control: svg-inert stops them taking clicks and shrinking; svg-<n> sizes the ones
-   that carry no size-* class of their own (svg-4 is 1rem, svg-3 is 0.75rem). */
+@utility size-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Icons inside a control: svg-inert stops them taking clicks and shrinking; svg-icon sizes the ones
+   that carry no size-* class of their own. Use px because Haku scales the root font size. */
 @utility svg-inert {
   & svg {
     pointer-events: none;
     flex-shrink: 0;
   }
 }
-@utility svg-* {
+@utility svg-icon {
   & svg:not([class*="size-"]) {
-    width: calc(var(--spacing) * --value(number));
-    height: calc(var(--spacing) * --value(number));
+    @apply size-icon;
   }
 }
 

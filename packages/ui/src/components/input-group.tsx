@@ -28,7 +28,7 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
 const inputGroupAddonVariants = cva(
   [
     textVariants({ size: "xs", tone: "muted" }),
-    "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 font-medium select-none group-data-disabled/input-group:opacity-50 svg-4",
+    "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 font-medium select-none group-data-disabled/input-group:opacity-50 svg-icon",
   ],
   {
     variants: {
@@ -89,7 +89,7 @@ function InputGroupAddon({
 const inputGroupButtonVariants = cva([textVariants({ size: "xs" }), "flex items-center gap-2"], {
   variants: {
     size: {
-      xs: "h-6 gap-1 px-1.5 svg-3",
+      xs: "h-6 gap-1 px-1.5",
       sm: "gap-1",
       "icon-xs": "size-6 p-0 has-[>svg]:p-0",
       "icon-sm": "size-7 p-0 has-[>svg]:p-0",
@@ -126,7 +126,7 @@ function InputGroupText({ className, ...props }: React.ComponentProps<"span">) {
     <span
       className={cn(
         textVariants({ size: "xs", tone: "muted" }),
-        "flex items-center gap-2 svg-inert svg-4",
+        "flex items-center gap-2 svg-inert svg-icon",
         className,
       )}
       {...props}

@@ -6,24 +6,27 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@haku/ui/components/dropdown-menu";
-import { RiDeleteBinLine, RiFileCopyLine, RiMore2Line, RiRefreshLine } from "@remixicon/react";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
+import { MoreVerticalSharp } from "pixelarticons/react/MoreVerticalSharp.js";
+import { RefreshSharp } from "pixelarticons/react/RefreshSharp.js";
+import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 
 export function DropdownMenuActions() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="outline" size="icon" aria-label="More" />}>
-        <RiMore2Line />
+        <MoreVerticalSharp aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent>
         <DropdownMenuItem>
-          <RiFileCopyLine /> Copy value
+          <CopySharp aria-hidden /> Copy value
         </DropdownMenuItem>
         <DropdownMenuItem>
-          <RiRefreshLine /> Check again
+          <RefreshSharp aria-hidden /> Check again
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive">
-          <RiDeleteBinLine /> Remove
+          <TrashSharp aria-hidden /> Remove
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

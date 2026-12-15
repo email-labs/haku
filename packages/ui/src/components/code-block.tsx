@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useCopy } from "@haku/ui/hooks/use-copy";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import { RiCheckLine, RiFileCopyLine } from "@remixicon/react";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
 import { Button } from "@haku/ui/components/button";
 import { ScrollArea } from "@haku/ui/components/scroll-area";
 import { cn } from "@haku/ui/lib/utils";
@@ -113,7 +113,7 @@ export function CodeBlock({
             aria-label={copied ? "Copied" : "Copy code"}
             onClick={copy}
           >
-            {copied ? <RiCheckLine /> : <RiFileCopyLine />}
+            {copied ? <span aria-hidden>✓</span> : <CopySharp aria-hidden />}
           </Button>
         </figcaption>
       )}

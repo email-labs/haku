@@ -16,7 +16,7 @@ Technical, between Render and PlanetScale, closest to OpenStatus. Unkey is the r
 - Glow is rare: status dots, a faintly lit panel edge, the hover of a primary button, and the envelope on the website's home page.
 - The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states.
 - A check in progress, such as a DNS check, is a `StatusMark` with its bracketed `Spinner`, plus the indeterminate `ProgressBar` sweep when it takes a while. No scan lines or other one-off effects.
-- Icons come from Pixelarticons, a pixel-art set on a 24px grid with square corners ([#210](https://github.com/hotkeyemail/haku/issues/210)). Interface icons are 20px or larger, set in exact px, because the grid blurs at 16px. A mark that a character already draws (`›`, `×`, `+`, `…`, `✓`) is CommitMono text, not an icon. Large decorative icons use the coverage ASCII form. Remix Icon stays in use until [#219](https://github.com/hotkeyemail/haku/issues/219) replaces it.
+- Icons come from Pixelarticons, a pixel-art set on a 24px grid ([#210](https://github.com/hotkeyemail/haku/issues/210)). Prefer the square-corner variants. Interface icons are 20px or larger, set in exact px, because the grid blurs at 16px. Draw character marks (`›`, `×`, `+`, `…`, `✓`) as CommitMono text. Large decorative icons use the coverage ASCII form.
 
 ## Words
 
@@ -77,7 +77,7 @@ Corners are square: `--radius` is `0` and the theme has no `rounded-*` utilities
 
 ### Type
 
-The sizes and tones are shown on the [Typography page](../apps/www/src/content/design/typography.mdx) (`/design/typography`). Icons come from Pixelarticons and take the colour of the text around them.
+The sizes and tones are shown on the [Typography page](../apps/www/src/content/design/typography.mdx) (`/design/typography`). Icons inherit the surrounding text colour through `currentColor`.
 
 Headings are set in JetBrains Mono (the `font-heading` token) and everything else in CommitMono. There are five text sizes: `xs`, `sm`, `base`, `lg` and `2xl`. `Text` writes them; no other file does. Each text variant carries its whole style: size, weight, line height, case and tracking. The roles are `heading` (uppercase, sized by its `level`), `title` (a medium-weight name inside a component), `body`, `muted`, `label`, `caption`, `code` and `stat`, and `numeric` turns on tabular figures. A component sets its text through `textVariants` (`variant`, `size`, `tone`, `numeric`). The lint rejects `font-*`, `leading-*`, `tracking-*`, `uppercase` and `tabular-nums` outside `Text` in apps and in the library's text components. Controls that own their typography (buttons, inputs, menus, tabs and similar) are exempt in `packages/ui/.oxlintrc.json`. Only a library component may set a colour outside `Text`: one that changes with state (`hover:fg-foreground`, `data-active:fg-foreground`) or reaches a child (`[&>svg]:fg-foreground`) uses `fg-<colour token>`, a utility that sets `color` and nothing else, and takes an opacity like any colour (`fg-muted-foreground/60`). The lint rejects `fg-*` outside `packages/ui/src/components`. An app colours text with `<Text tone>`, and colours an icon by placing it inside a `Text` (`<Text render={<span />} tone="muted"><Icon /></Text>`), since icons draw in `currentColor`. A state colour an app needs for one of its own screens is a named utility in that app's stylesheet.
 
@@ -87,7 +87,7 @@ Padding, margin, gap, space and inset use these steps and no others: 0, 0.5, 1, 
 
 ### Sizing
 
-Width, height, `size` and max and min sizes take any whole step (`w-72`, `size-5`), a fraction such as `w-1/2`, `full`, or `px` for a 1px hairline. Never a fractional step (`size-3.5`, `h-2.5`) and never an arbitrary value such as `w-[13px]`. The lint covers the `svg-<n>` utility too. A value that recurs becomes a named utility in `globals.css` (`w-ch`, `bg-skeleton`), and so does a selector Tailwind cannot name, such as the markup of Recharts or cmdk (`chart-frame`, `command-group`). A value set by an outside constraint, or a 1px hairline, may be written with a lint suppression that gives the reason.
+Width, height, `size` and max and min sizes take any whole step (`w-72`, `size-5`), a fraction such as `w-1/2`, `full`, or `px` for a 1px hairline. Never a fractional step (`size-3.5`, `h-2.5`) and never an arbitrary value such as `w-[13px]`. Use `size-icon` for a 20px icon and `svg-icon` to apply that size to SVGs inside a control. A value that recurs becomes a named utility in `globals.css` (`w-ch`, `bg-skeleton`), and so does a selector Tailwind cannot name, such as the markup of Recharts or cmdk (`chart-frame`, `command-group`). A value set by an outside constraint, or a 1px hairline, may be written with a lint suppression that gives the reason.
 
 ## Components
 
