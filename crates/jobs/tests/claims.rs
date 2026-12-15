@@ -30,6 +30,8 @@ const MINUTE: Duration = Duration::from_mins(1);
 const SETTINGS: &str = r#"{"kind":"external_smtp"}"#;
 /// Concurrent allocators, several times the claim limit.
 const ALLOCATORS: usize = 16;
+/// Claim calls each concurrent allocator makes per burst.
+const CLAIMS_PER_BURST: usize = 4;
 
 #[tokio::test]
 async fn a_takeover_before_the_handoff_record_adds_no_uncertainty() -> Result<()> {
@@ -474,50 +476,77 @@ async fn concurrent_allocation_never_exceeds_the_instance_claim_limit() -> Resul
     let Some(fixture) = Fixture::new().await? else {
         return Ok(());
     };
+    let limit = i64::from(DEFAULT_INSTANCE_CLAIM_LIMIT.get());
     // Submissions and Test Sends draw on the same limit.
     for _ in 0..12 {
         fixture.submission(&["one@example.net"]).await?;
         fixture.test_send().await?;
     }
     for round in 0..10 {
-        let mut allocators = tokio::task::JoinSet::new();
-        for allocator in 0..ALLOCATORS {
-            let registry = fixture.registry.clone();
-            allocators.spawn(async move {
-                let worker = Uuid::new_v4();
-                for _ in 0..4 {
-                    if allocator % 2 == 0 {
-                        DeliveryQueue::new(
-                            &registry,
-                            worker,
-                            DEFAULT_INSTANCE_CLAIM_LIMIT,
-                            RetryPolicy::default(),
-                        )
-                        .claim()
-                        .await?;
-                    } else {
-                        TestQueue::new(&registry, worker, DEFAULT_INSTANCE_CLAIM_LIMIT)
-                            .claim()
-                            .await?;
-                    }
-                }
-                Result::Ok(())
-            });
+        let mut live = 0;
+        let mut claimed = 0;
+        // `claim` skips an Instance whose advisory lock is held rather than blocking, so a
+        // single concurrent burst can finish before filling the limit; each burst still makes
+        // at least one claim while capacity remains.
+        for _ in 0..limit {
+            claimed += claim_burst(&fixture.registry).await?;
+            live = live_claims(&fixture.registry).await?;
+            assert!(live <= limit, "round {round}: {live} > {limit}");
+            if live == limit {
+                break;
+            }
         }
-        while let Some(allocator) = allocators.join_next().await {
-            allocator??;
-        }
-        let live: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM jobs WHERE claim_expires_at > clock_timestamp()",
-        )
-        .fetch_one(&fixture.registry)
-        .await?;
-        assert_eq!(live, 4, "round {round}");
+        assert_eq!(live, limit, "round {round}");
+        assert_eq!(claimed, limit, "round {round}");
         sqlx::query("UPDATE jobs SET claimed_by = NULL, claim_expires_at = NULL")
             .execute(&fixture.registry)
             .await?;
     }
     fixture.cleanup().await
+}
+
+async fn claim_burst(registry: &PgPool) -> Result<i64> {
+    let mut allocators = tokio::task::JoinSet::new();
+    for allocator in 0..ALLOCATORS {
+        let registry = registry.clone();
+        allocators.spawn(async move {
+            let worker = Uuid::new_v4();
+            let mut claimed = 0_i64;
+            for _ in 0..CLAIMS_PER_BURST {
+                let got = if allocator % 2 == 0 {
+                    DeliveryQueue::new(
+                        &registry,
+                        worker,
+                        DEFAULT_INSTANCE_CLAIM_LIMIT,
+                        RetryPolicy::default(),
+                    )
+                    .claim()
+                    .await?
+                    .is_some()
+                } else {
+                    TestQueue::new(&registry, worker, DEFAULT_INSTANCE_CLAIM_LIMIT)
+                        .claim()
+                        .await?
+                        .is_some()
+                };
+                claimed += i64::from(got);
+            }
+            Result::Ok(claimed)
+        });
+    }
+    let mut total = 0;
+    while let Some(allocator) = allocators.join_next().await {
+        total += allocator??;
+    }
+    Ok(total)
+}
+
+async fn live_claims(registry: &PgPool) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE claim_expires_at > clock_timestamp()")
+            .fetch_one(registry)
+            .await?,
+    )
 }
 
 fn failed() -> AttemptOutcome {
