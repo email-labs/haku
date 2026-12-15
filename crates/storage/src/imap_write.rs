@@ -13,6 +13,7 @@ use sqlx::{Connection, SqliteConnection, Transaction};
 
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, ReadMailboxError,
+    StorageLimits, StorageQuotaScope,
     delivery::{
         counter_u64, find_thread_for_message, increment_uid_next, insert_message_headers,
         insert_sent_date, next_uid_validity,
@@ -202,6 +203,8 @@ pub enum AppendResult {
     },
     /// Destination mailbox does not exist for this mail account.
     MailboxNotFound,
+    /// Adding the Message would exceed a Storage Quota.
+    OverStorageQuota(StorageQuotaScope),
 }
 
 /// Metadata and header search tree evaluated in SQLite over one mailbox.
@@ -727,6 +730,30 @@ impl InstanceDatabases {
         mailbox_name: &str,
         message: &AppendMessage,
     ) -> Result<AppendResult, WriteMailError> {
+        self.append_message_with_limits(
+            instance_id,
+            mail_account_id,
+            mailbox_name,
+            message,
+            StorageLimits::default(),
+        )
+        .await
+    }
+
+    /// Appends a Message if both Storage Quotas allow it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
+    pub async fn append_message_with_limits(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+        mailbox_name: &str,
+        message: &AppendMessage,
+        storage_limits: StorageLimits,
+    ) -> Result<AppendResult, WriteMailError> {
         let Some(mailbox_name) = normalize_mailbox_name(mailbox_name) else {
             return Ok(AppendResult::MailboxNotFound);
         };
@@ -757,6 +784,7 @@ impl InstanceDatabases {
                     &mailbox,
                     thread_id,
                     message,
+                    storage_limits,
                 )
                 .await?)
             }
@@ -1971,6 +1999,7 @@ async fn try_append_message(
     mailbox: &MailboxRowInfo,
     thread_id: ThreadId,
     message: &AppendMessage,
+    storage_limits: StorageLimits,
 ) -> Result<Option<AppendResult>, sqlx::Error> {
     let uid_validity = u32::try_from(mailbox.uid_validity).map_err(|_err| invalid_value())?;
     let uid = decode_uid(mailbox.uid_next)?;
@@ -1978,6 +2007,17 @@ async fn try_append_message(
     account
         .counter
         .write(connection, async |transaction, change| {
+            if let Some(scope) = storage_limits
+                .check_message(
+                    transaction,
+                    mail_account_id.as_str(),
+                    &message.message_object,
+                    message.size,
+                )
+                .await?
+            {
+                return Ok(Attempt::Abandon(AppendResult::OverStorageQuota(scope)));
+            }
             let uid_guard = increment_uid_next(transaction, &mailbox.id, mailbox.uid_next).await?;
             if uid_guard.rows_affected() != 1 {
                 return Ok(Attempt::Conflict);

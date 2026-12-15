@@ -609,3 +609,58 @@ async fn mailbox_write_that_keeps_losing_to_other_writes_reports_a_conflict() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
+    use haku_storage::{StorageLimits, StorageQuotaScope};
+
+    let (_dir, db, account) = setup().await?;
+    let instance = instance(1);
+    let sample = append_sample(20);
+    for (limits, scope) in [
+        (
+            StorageLimits {
+                mail_account: Some(511),
+                instance: None,
+            },
+            StorageQuotaScope::MailAccount,
+        ),
+        (
+            StorageLimits {
+                mail_account: None,
+                instance: Some(511),
+            },
+            StorageQuotaScope::Instance,
+        ),
+    ] {
+        let outcome = db
+            .append_message_with_limits(instance, &account, "INBOX", &sample, limits)
+            .await?;
+        assert_eq!(outcome, AppendResult::OverStorageQuota(scope));
+    }
+    assert_eq!(db.instance_storage_usage(instance).await?, 0);
+    assert_eq!(
+        db.mail_account_storage_usage(instance, &address()).await?,
+        Some(0)
+    );
+
+    let outcome = db
+        .append_message_with_limits(
+            instance,
+            &account,
+            "INBOX",
+            &sample,
+            StorageLimits {
+                mail_account: Some(512),
+                instance: Some(512),
+            },
+        )
+        .await?;
+    assert!(matches!(outcome, AppendResult::Appended { uid: u, .. } if u == uid(1)));
+    assert_eq!(db.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        db.mail_account_storage_usage(instance, &address()).await?,
+        Some(512)
+    );
+    Ok(())
+}

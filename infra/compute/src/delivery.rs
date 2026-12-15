@@ -23,7 +23,7 @@ use haku_contract::{
 };
 use haku_core::{email_address::EmailAddress, message::MessageId};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
-use haku_storage::{DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage};
+use haku_storage::{DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, StorageLimits};
 use mail_parser::MessageParser;
 
 use crate::{Compute, internal_error, internal_error_caused_by, write_conflict_caused_by};
@@ -57,8 +57,10 @@ pub(crate) async fn check_recipient(
             instance_storage_limit: None,
         }));
     };
-    let (storage_limit, instance_storage_limit) =
-        storage_limits(&compute, instance_id, &request.address).await?;
+    let StorageLimits {
+        mail_account: storage_limit,
+        instance: instance_storage_limit,
+    } = storage_limits(&compute.registry, instance_id, &request.address).await?;
     let recipient = if request
         .declared_size
         .zip(storage_limit)
@@ -94,10 +96,10 @@ fn exceeds_limit(used: u64, size: u64, limit: u64) -> bool {
 }
 
 pub(crate) async fn storage_limits(
-    compute: &Compute,
+    registry: &sqlx::PgPool,
     instance_id: InstanceId,
     address: &EmailAddress,
-) -> Result<(Option<u64>, Option<u64>), StatusCode> {
+) -> Result<StorageLimits, StatusCode> {
     let (account, instance): (Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT account.bytes, instances.storage_limit
          FROM instances
@@ -107,7 +109,7 @@ pub(crate) async fn storage_limits(
     )
     .bind(uuid::Uuid::from(instance_id))
     .bind(address.as_str())
-    .fetch_one(&compute.registry)
+    .fetch_one(registry)
     .await
     .map_err(|cause| internal_error_caused_by("cannot read storage limits", cause))?;
     let convert = |bytes: Option<i64>| {
@@ -116,7 +118,10 @@ pub(crate) async fn storage_limits(
             .transpose()
             .map_err(|cause| internal_error_caused_by("invalid storage limit", cause))
     };
-    Ok((convert(account)?, convert(instance)?))
+    Ok(StorageLimits {
+        mail_account: convert(account)?,
+        instance: convert(instance)?,
+    })
 }
 
 /// A failed inbound delivery and its response to Edge.
