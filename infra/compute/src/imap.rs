@@ -22,7 +22,10 @@ use haku_contract::{
     SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags,
     SubscribeMailboxRequest, SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
 };
-use haku_storage::{self as storage, AppendMessage, InstanceDatabases, MailAccountId};
+use haku_storage::{
+    self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId, StorageLimits,
+    StorageQuotaScope,
+};
 
 use crate::{
     Compute,
@@ -101,10 +104,10 @@ async fn read_mail_account_storage_quota(
         .await
         .map_err(|cause| internal_error_caused_by("cannot read mail account storage usage", cause))?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let (limit_bytes, _) = storage_limits(&compute, instance_id, &address).await?;
+    let limits = storage_limits(&compute.registry, instance_id, &address).await?;
     Ok(Json(MailAccountStorageQuotaResponse {
         usage_bytes,
-        limit_bytes,
+        limit_bytes: limits.mail_account,
     }))
 }
 
@@ -358,6 +361,33 @@ pub(crate) async fn append_message(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<AppendOutcome>, StatusCode> {
+    append_for(
+        &compute,
+        headers,
+        body,
+        async |instance_id, mail_account_id| {
+            let address = compute
+                .databases
+                .mail_account_address(instance_id, mail_account_id)
+                .await
+                .map_err(|cause| {
+                    internal_error_caused_by("cannot read the Mail Account address", cause)
+                })?;
+            storage_limits(&compute.registry, instance_id, &address).await
+        },
+    )
+    .await
+}
+
+async fn append_for(
+    compute: &Compute,
+    headers: HeaderMap,
+    body: Body,
+    load_storage_limits: impl AsyncFnOnce(
+        InstanceId,
+        &MailAccountId,
+    ) -> Result<StorageLimits, StatusCode>,
+) -> Result<Json<AppendOutcome>, StatusCode> {
     let request = parse_append_header(&headers)?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
     let limit = usize::try_from(compute.max_message_size).unwrap_or(usize::MAX);
@@ -374,6 +404,7 @@ pub(crate) async fn append_message(
     {
         return Ok(Json(AppendOutcome::MailboxNotFound));
     }
+    let storage_limits = load_storage_limits(instance_id, &mail_account_id).await?;
     let received_at = match request.received_at {
         Some(ts) => ts,
         None => {
@@ -390,7 +421,7 @@ pub(crate) async fn append_message(
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let outcome = compute
         .databases
-        .append_message(
+        .append_message_with_limits(
             instance_id,
             &mail_account_id,
             &request.mailbox_name,
@@ -408,6 +439,7 @@ pub(crate) async fn append_message(
                 deleted: request.deleted,
                 keywords: request.keywords.clone(),
             },
+            storage_limits,
         )
         .await
         .map_err(|cause| write_mail_error("cannot append message metadata", &cause))?;
@@ -430,6 +462,12 @@ pub(crate) async fn append_message(
             }))
         }
         storage::AppendResult::MailboxNotFound => Ok(Json(AppendOutcome::MailboxNotFound)),
+        storage::AppendResult::OverStorageQuota(StorageQuotaScope::MailAccount) => {
+            Ok(Json(AppendOutcome::MailAccountOverStorageQuota))
+        }
+        storage::AppendResult::OverStorageQuota(StorageQuotaScope::Instance) => {
+            Ok(Json(AppendOutcome::InstanceOverStorageQuota))
+        }
     }
 }
 
@@ -562,8 +600,8 @@ mod tests {
     use tokio::sync::broadcast;
 
     use super::{
-        append_message, copy_messages, create_mailbox, expunge_mailbox, move_messages,
-        search_mailbox, store_flags,
+        append_for, copy_messages, create_mailbox, expunge_mailbox, move_messages, search_mailbox,
+        store_flags,
     };
     use crate::Compute;
 
@@ -615,13 +653,15 @@ mod tests {
         Uid::new(value).expect("test UIDs are nonzero")
     }
 
-    async fn append_sample(
-        compute: &Arc<Compute>,
+    const SAMPLE_MESSAGE: &[u8] = b"From: =?utf-8?q?Ana_Garc=C3=ADa?= <ana@outside.test>\r\n\
+        Subject: =?utf-8?q?Caf=C3=A9_Budget?=\r\n\
+        Date: Fri, 4 Dec 2026 10:00:00 +0000\r\n\r\nHello\r\n";
+
+    async fn append_with_limits(
+        compute: &Compute,
         access: &MailAccountAccess,
-    ) -> anyhow::Result<Uid> {
-        let raw = b"From: =?utf-8?q?Ana_Garc=C3=ADa?= <ana@outside.test>\r\n\
-            Subject: =?utf-8?q?Caf=C3=A9_Budget?=\r\n\
-            Date: Fri, 4 Dec 2026 10:00:00 +0000\r\n\r\nHello\r\n";
+        limits: haku_storage::StorageLimits,
+    ) -> anyhow::Result<AppendOutcome> {
         let meta = AppendMessageRequest {
             mail_account: access.clone(),
             mailbox_name: "INBOX".to_owned(),
@@ -634,13 +674,24 @@ mod tests {
             APPEND_REQUEST_HEADER,
             HeaderValue::from_str(&BASE64.encode(serde_json::to_vec(&meta)?))?,
         );
-        let Json(appended) = append_message(
-            State(Arc::clone(compute)),
+        let Json(outcome) = append_for(
+            compute,
             headers,
-            Body::from(raw.as_slice()),
+            Body::from(SAMPLE_MESSAGE),
+            async |_, _| Ok(limits),
         )
         .await
         .map_err(|status| anyhow::anyhow!("append failed: {status}"))?;
+        Ok(outcome)
+    }
+
+    async fn append_sample(
+        compute: &Arc<Compute>,
+        access: &MailAccountAccess,
+    ) -> anyhow::Result<Uid> {
+        let raw = SAMPLE_MESSAGE;
+        let appended =
+            append_with_limits(compute, access, haku_storage::StorageLimits::default()).await?;
         let AppendOutcome::Appended {
             uid, imap_metadata, ..
         } = appended
@@ -665,6 +716,51 @@ mod tests {
             Some(&expected.body_structure)
         );
         Ok(uid)
+    }
+
+    #[tokio::test]
+    async fn append_over_a_storage_quota_is_refused_and_leaves_the_mailbox_unchanged()
+    -> anyhow::Result<()> {
+        let (_dir, compute, access) = test_compute().await?;
+        let size = u64::try_from(SAMPLE_MESSAGE.len())?;
+        for (limits, expected) in [
+            (
+                haku_storage::StorageLimits {
+                    mail_account: Some(size - 1),
+                    instance: None,
+                },
+                AppendOutcome::MailAccountOverStorageQuota,
+            ),
+            (
+                haku_storage::StorageLimits {
+                    mail_account: None,
+                    instance: Some(size - 1),
+                },
+                AppendOutcome::InstanceOverStorageQuota,
+            ),
+        ] {
+            let outcome = append_with_limits(&compute, &access, limits).await?;
+            assert_eq!(outcome, expected);
+        }
+        let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
+        let account_id: MailAccountId = access.mail_account_id.parse()?;
+        let inbox = compute
+            .databases
+            .mailbox_contents(instance_id, &account_id, "INBOX")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("INBOX exists"))?;
+        assert_eq!(inbox.messages.len(), 0);
+
+        let fits = haku_storage::StorageLimits {
+            mail_account: Some(size),
+            instance: Some(size),
+        };
+        let outcome = append_with_limits(&compute, &access, fits).await?;
+        assert!(
+            matches!(outcome, AppendOutcome::Appended { .. }),
+            "{outcome:?}"
+        );
+        Ok(())
     }
 
     #[tokio::test]

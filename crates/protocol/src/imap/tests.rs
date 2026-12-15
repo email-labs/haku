@@ -1003,3 +1003,29 @@ fn status_estimates_deleted_storage_from_flagged_message_sizes() {
         "* STATUS INBOX (DELETED-STORAGE 2)\r\na OK STATUS completed\r\n"
     );
 }
+
+#[test]
+fn append_reports_storage_quota_and_scope() {
+    let mut session = logged_in();
+    for (outcome, reply) in [
+        (
+            AppendResult::MailAccountOverStorageQuota,
+            "a NO [OVERQUOTA] The mail account's storage is full\r\n",
+        ),
+        (
+            AppendResult::InstanceOverStorageQuota,
+            "a NO [OVERQUOTA] The organization's storage is full\r\n",
+        ),
+    ] {
+        assert_eq!(
+            replies(&mut session, "a APPEND INBOX {3}\r\n"),
+            "+ Ready for literal data\r\n"
+        );
+        assert!(matches!(
+            next(&mut session, "abc\r\n"),
+            Event::AppendMessage(_)
+        ));
+        session.message_appended(outcome);
+        assert_eq!(drain(&mut session), reply);
+    }
+}

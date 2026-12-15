@@ -808,6 +808,8 @@ fn map_append_outcome(outcome: AppendOutcome) -> AppendResult {
         }
         AppendOutcome::MailboxNotFound => AppendResult::MailboxNotFound,
         AppendOutcome::MessageTooLarge => AppendResult::MessageTooLarge,
+        AppendOutcome::MailAccountOverStorageQuota => AppendResult::MailAccountOverStorageQuota,
+        AppendOutcome::InstanceOverStorageQuota => AppendResult::InstanceOverStorageQuota,
     }
 }
 
