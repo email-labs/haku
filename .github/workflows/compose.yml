@@ -10,7 +10,7 @@ jobs:
   compose:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Himalaya
         run: |
           curl --silent --show-error --fail --location --output "$RUNNER_TEMP/himalaya.tgz" \
@@ -28,8 +28,8 @@ jobs:
   jmap-test-suite:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Block smee.io (used by push subscription tests)
