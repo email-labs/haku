@@ -10,11 +10,14 @@ use serde_json::{Value, json};
 
 use super::{Reader, execute};
 
+mod storage_quota;
+
 struct Fixture {
     _directory: tempfile::TempDir,
     databases: InstanceDatabases,
     message_storage: MessageStorage,
     mail_account_id: MailAccountId,
+    registry: Option<sqlx::PgPool>,
 }
 
 const INSTANCE: u128 = 7;
@@ -46,6 +49,7 @@ impl Fixture {
             databases,
             message_storage,
             mail_account_id,
+            registry: None,
         })
     }
 
@@ -97,7 +101,7 @@ impl Fixture {
             compute: None,
             databases: &self.databases,
             message_storage: &self.message_storage,
-            registry: None,
+            registry: self.registry.as_ref(),
             instance_id: instance(),
             mail_account_id: &self.mail_account_id,
             limits: &Limits::DEFAULT,
