@@ -34,7 +34,9 @@ impl MessageObjectKey {
         &self.0
     }
 
-    fn of(bytes: &[u8]) -> Self {
+    /// Computes the key without writing an object.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         Self(
             Sha256::digest(bytes)

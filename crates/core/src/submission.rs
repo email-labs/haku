@@ -67,6 +67,10 @@ pub enum SubmissionRejection {
     WhitespaceBeforeHeaderColon,
     /// A Mail Account or Instance reached its rolling sending limit.
     RateLimit,
+    /// The Mail Account lacks room for the Sent copy.
+    MailAccountStorageFull,
+    /// The Instance lacks room for the outbound copy.
+    InstanceStorageFull,
     /// The Domain has no Sending Activation.
     NoActivation,
     /// The current activation generation has no verification yet.
@@ -103,6 +107,8 @@ impl SubmissionRejection {
             Self::BareLineEnding => "bare_line_ending",
             Self::WhitespaceBeforeHeaderColon => "whitespace_before_header_colon",
             Self::RateLimit => "rate_limit",
+            Self::MailAccountStorageFull => "mail_account_storage_full",
+            Self::InstanceStorageFull => "instance_storage_full",
             Self::NoActivation => "no_activation",
             Self::NotVerified => "not_verified",
             Self::MissingConnection => "missing_connection",

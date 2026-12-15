@@ -5,7 +5,11 @@ pub(super) mod jmap;
 use haku_core::{email_address::EmailAddress, submission::SubmissionId};
 use sqlx::{Connection, SqliteConnection};
 
-use crate::{InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey};
+use crate::{
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
+    delivery::counter_u64,
+    storage_usage::{account_storage_usage, exceeds_storage_limit, instance_storage_growth},
+};
 
 mod expiry;
 mod status;
@@ -67,7 +71,16 @@ impl SubmissionQuota {
     }
 }
 
-/// A prepared Submission whose Message Object is already durable.
+/// Storage Quota limits for the authenticated sender and its Instance.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubmissionStorageLimits {
+    /// Maximum bytes of Messages held by the Mail Account, if limited.
+    pub mail_account: Option<u64>,
+    /// Maximum bytes of distinct live Message Objects, if limited.
+    pub instance: Option<u64>,
+}
+
+/// A prepared Submission and the Storage Quotas that apply to it.
 pub struct NewSubmission<'a> {
     /// The stable ID of this Submission and its delivery Job.
     pub id: SubmissionId,
@@ -81,6 +94,10 @@ pub struct NewSubmission<'a> {
     pub message_object: &'a MessageObjectKey,
     /// Exact size of those bytes, in octets.
     pub message_size: i64,
+    /// Storage Quotas to recheck under the Instance Database write lock.
+    pub storage_limits: SubmissionStorageLimits,
+    /// Additional bytes needed for a client-managed Sent copy.
+    pub sent_copy_size: u64,
     /// Whether delivery requires 8BITMIME for the body.
     pub has_8bit_body: bool,
     /// Whether Compute signed the exact bytes with Haku-managed DKIM.
@@ -117,6 +134,12 @@ pub enum RecordSubmissionError {
     /// Accepting the recipients would exceed a rolling quota.
     #[error("rolling recipient limit reached")]
     RateLimit,
+    /// The Mail Account lacks room for the Sent copy.
+    #[error("Mail Account storage is full")]
+    MailAccountStorageFull,
+    /// The Instance lacks room for the outbound copy.
+    #[error("organization storage is full")]
+    InstanceStorageFull,
     /// The client's `ifInState` no longer matches the Mail Account.
     #[error("the submission state changed")]
     StateMismatch,
@@ -197,6 +220,32 @@ impl InstanceDatabases {
             limits,
         )
         .await
+    }
+
+    /// Checks Storage Quotas before writing the outbound Message Object.
+    ///
+    /// Returns the Instance bytes this candidate adds to the prepared batch.
+    ///
+    /// # Errors
+    ///
+    /// Refuses if the Sent copy or outbound object would exceed a Storage Quota.
+    pub async fn check_submission_storage(
+        &self,
+        instance_id: InstanceId,
+        submission: &NewSubmission<'_>,
+        earlier_growth: u64,
+        already_prepared: bool,
+    ) -> Result<u64, RecordSubmissionError> {
+        if submission.storage_limits.mail_account.is_none()
+            && submission.storage_limits.instance.is_none()
+        {
+            return Ok(0);
+        }
+        let mut connection = self.open(instance_id).await?;
+        let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let growth = check_storage(&mut tx, submission, earlier_growth, already_prepared).await?;
+        tx.commit().await?;
+        Ok(growth)
     }
 
     /// Reads both quota charges for a batch before it prepares Message Objects.
@@ -329,8 +378,37 @@ async fn record_prepared_submission(
         limits,
     )
     .await?;
+    check_storage(tx, submission, 0, false).await?;
     insert_submission(tx, id, submission, flag_version).await?;
     Ok(())
+}
+
+async fn check_storage(
+    tx: &mut SqliteConnection,
+    submission: &NewSubmission<'_>,
+    earlier_growth: u64,
+    already_prepared: bool,
+) -> Result<u64, RecordSubmissionError> {
+    let mut growth = 0;
+    if let Some(limit) = submission.storage_limits.instance {
+        let size = if already_prepared {
+            0
+        } else {
+            counter_u64(submission.message_size)?
+        };
+        let (used, added) = instance_storage_growth(tx, submission.message_object, size).await?;
+        if exceeds_storage_limit(used, earlier_growth.saturating_add(added), limit) {
+            return Err(RecordSubmissionError::InstanceStorageFull);
+        }
+        growth = added;
+    }
+    if let Some(limit) = submission.storage_limits.mail_account {
+        let used = account_storage_usage(tx, submission.mail_account_id.as_str()).await?;
+        if exceeds_storage_limit(used, submission.sent_copy_size, limit) {
+            return Err(RecordSubmissionError::MailAccountStorageFull);
+        }
+    }
+    Ok(growth)
 }
 
 async fn insert_submission(

@@ -2,7 +2,7 @@
 
 mod registry;
 
-use std::{error::Error, sync::Arc};
+use std::{collections::HashSet, error::Error, sync::Arc};
 
 use axum::{
     Json,
@@ -23,14 +23,14 @@ use haku_protocol::{
 };
 use haku_storage::{
     InstanceId, MailAccountId, MessageObjectKey, NewSubmission, RecordSubmissionError,
-    SubmissionQuota,
+    SubmissionQuota, SubmissionStorageLimits,
 };
 use tracing::Instrument as _;
 
 use crate::{
     Compute,
     access::parse_access,
-    delivery::{MessageMetadata, received_at},
+    delivery::{MessageMetadata, received_at, storage_limits},
     dkim::signing::PreparedOutbound,
 };
 
@@ -43,6 +43,15 @@ pub(crate) struct SubmissionAccount<'a> {
     pub(crate) mail_account_id: &'a MailAccountId,
     pub(crate) sender: &'a EmailAddress,
     pub(crate) now: i64,
+    pub(crate) storage_limits: SubmissionStorageLimits,
+}
+
+/// Cumulative storage and recipient admission for one JMAP create batch.
+pub(crate) struct SubmissionBatch {
+    pub(crate) quota: SubmissionQuota,
+    pub(crate) recipients: usize,
+    pub(crate) storage_growth: u64,
+    pub(crate) objects: HashSet<MessageObjectKey>,
 }
 
 /// Durable prepared bytes and the canonical envelope recipient list.
@@ -51,6 +60,7 @@ pub(crate) struct StoredSubmission {
     recipients: Vec<EmailAddress>,
     key: MessageObjectKey,
     message_size: i64,
+    sent_copy_size: u64,
     has_8bit_body: bool,
     haku_dkim_signed: bool,
     original_message_id: Option<String>,
@@ -70,16 +80,14 @@ impl StoredSubmission {
             recipients: &self.recipients,
             message_object: &self.key,
             message_size: self.message_size,
+            sent_copy_size: self.sent_copy_size,
+            storage_limits: account.storage_limits,
             has_8bit_body: self.has_8bit_body,
             haku_dkim_signed: self.haku_dkim_signed,
             accepted_at: account.now,
             original_message_id: self.original_message_id.as_deref(),
             original_subject: self.original_subject.as_deref(),
         }
-    }
-
-    pub(crate) fn recipient_count(&self) -> usize {
-        self.recipients.len()
     }
 }
 
@@ -245,6 +253,9 @@ impl Compute {
             mail_account_id,
             sender: &mail_account,
             now,
+            storage_limits: self
+                .submission_storage_limits(instance_id, &mail_account)
+                .await?,
         };
         let stored = self
             .prepare_and_store(&account, id, distinct, source, trace.as_bytes(), None)
@@ -257,9 +268,24 @@ impl Compute {
         .await
     }
 
+    /// Reads the Storage Quotas for an authenticated Submission.
+    pub(crate) async fn submission_storage_limits(
+        &self,
+        instance_id: InstanceId,
+        sender: &EmailAddress,
+    ) -> Result<SubmissionStorageLimits, SubmissionRejection> {
+        let (mail_account, instance) = storage_limits(self, instance_id, sender)
+            .await
+            .map_err(|_status| SubmissionRejection::Unavailable)?;
+        Ok(SubmissionStorageLimits {
+            mail_account,
+            instance,
+        })
+    }
+
     /// Checks readiness and quota, then stores the final outbound copy of a Message.
     ///
-    /// A batch passes its quota snapshot and the recipients its earlier creates will charge.
+    /// A JMAP batch provides its previously admitted creates and already stores its source Email.
     pub(crate) async fn prepare_and_store(
         &self,
         account: &SubmissionAccount<'_>,
@@ -267,7 +293,7 @@ impl Compute {
         recipients: Vec<EmailAddress>,
         source: &[u8],
         trace: &[u8],
-        quota: Option<(SubmissionQuota, usize)>,
+        batch: Option<&mut SubmissionBatch>,
     ) -> Result<StoredSubmission, SubmissionRejection> {
         if u64::try_from(source.len()).unwrap_or(u64::MAX) > self.max_message_size {
             return Err(SubmissionRejection::TooLarge);
@@ -276,9 +302,9 @@ impl Compute {
         let prepared = prepare_submission(account.sender, source, trace)?;
         let connection =
             registry::connection_kind(&self.registry, account.instance_id, domain).await?;
-        let checked = if let Some((quota, earlier_recipients)) = quota {
-            quota.check(
-                recipients.len().saturating_add(earlier_recipients),
+        let checked = if let Some(batch) = batch.as_ref() {
+            batch.quota.check(
+                recipients.len().saturating_add(batch.recipients),
                 self.sending_limits,
             )
         } else {
@@ -311,21 +337,44 @@ impl Compute {
         let message_size =
             i64::try_from(bytes.len()).map_err(|_overflow| SubmissionRejection::TooLarge)?;
         let original = MessageMetadata::parse(&bytes);
-        let key = self
-            .message_storage
-            .put(account.instance_id, &bytes)
-            .await
-            .map_err(|_cause| dependency_failed("store_message_object"))?;
-        Ok(StoredSubmission {
+        let stored = StoredSubmission {
             id,
             recipients,
-            key,
+            key: MessageObjectKey::of(&bytes),
             message_size,
+            sent_copy_size: if batch.is_none() {
+                u64::try_from(source.len()).map_err(|_overflow| SubmissionRejection::TooLarge)?
+            } else {
+                0
+            },
             has_8bit_body,
             haku_dkim_signed,
             original_message_id: original.message_id,
             original_subject: original.subject,
-        })
+        };
+        let (earlier_growth, already_prepared) = batch.as_ref().map_or((0, false), |batch| {
+            (batch.storage_growth, batch.objects.contains(&stored.key))
+        });
+        let growth = self
+            .databases
+            .check_submission_storage(
+                account.instance_id,
+                &stored.record(account),
+                earlier_growth,
+                already_prepared,
+            )
+            .await
+            .map_err(|error| storage_refusal(&error))?;
+        self.message_storage
+            .put(account.instance_id, &bytes)
+            .await
+            .map_err(|_cause| dependency_failed("store_message_object"))?;
+        if let Some(batch) = batch {
+            batch.recipients += stored.recipients.len();
+            batch.storage_growth = batch.storage_growth.saturating_add(growth);
+            batch.objects.insert(stored.key.clone());
+        }
+        Ok(stored)
     }
 
     async fn record_submission<F, Fut>(
@@ -409,6 +458,10 @@ fn storage_refusal(error: &RecordSubmissionError) -> SubmissionRejection {
     match error {
         RecordSubmissionError::MailAccountChanged => SubmissionRejection::ForbiddenMailFrom,
         RecordSubmissionError::RateLimit => SubmissionRejection::RateLimit,
+        RecordSubmissionError::MailAccountStorageFull => {
+            SubmissionRejection::MailAccountStorageFull
+        }
+        RecordSubmissionError::InstanceStorageFull => SubmissionRejection::InstanceStorageFull,
         RecordSubmissionError::ClosedFlag { .. }
         | RecordSubmissionError::QuotaChanged
         | RecordSubmissionError::StateMismatch

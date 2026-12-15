@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Compute,
     delivery::{new_uuid, received_at},
-    submission::{FlaggedWriteError, StoredSubmission, SubmissionAccount},
+    submission::{FlaggedWriteError, StoredSubmission, SubmissionAccount, SubmissionBatch},
 };
 
 use super::{Reader, get_response, properties, select, server_fail_caused_by};
@@ -444,6 +444,10 @@ impl Reader<'_> {
             mail_account_id: self.mail_account_id,
             sender: &sender,
             now: received_at().ok_or_else(|| unavailable("read_clock"))?,
+            storage_limits: compute
+                .submission_storage_limits(self.instance_id, &sender)
+                .await
+                .map_err(|_reason| unavailable("read_submission_storage_limits"))?,
         };
         self.prepare_and_commit(compute, &account, raw_creates, created_ids, if_in_state)
             .await
@@ -533,24 +537,21 @@ impl Reader<'_> {
         quota: SubmissionQuota,
     ) -> Result<PreparedCreates, MethodError> {
         let mut prepared = PreparedCreates::default();
-        let mut earlier_recipients = 0;
+        let mut batch = SubmissionBatch {
+            quota,
+            recipients: 0,
+            storage_growth: 0,
+            objects: std::collections::HashSet::new(),
+        };
         for (key, value) in raw_creates {
             let id = new_uuid()
                 .map(SubmissionId::from)
                 .map_err(|_cause| unavailable("assign_submission_id"))?;
             match self
-                .prepare_create(
-                    compute,
-                    account,
-                    id,
-                    value.clone(),
-                    created_ids,
-                    (quota, earlier_recipients),
-                )
+                .prepare_create(compute, account, id, value.clone(), created_ids, &mut batch)
                 .await
             {
                 Ok((source, stored, derived_envelope)) => {
-                    earlier_recipients += stored.recipient_count();
                     let created = created_object(
                         self.mail_account_id.as_str(),
                         &stored.record(account),
@@ -582,7 +583,7 @@ impl Reader<'_> {
         id: SubmissionId,
         value: Value,
         created_ids: &Map<String, Value>,
-        quota: (SubmissionQuota, usize),
+        batch: &mut SubmissionBatch,
     ) -> Result<(SubmissionSource, StoredSubmission, bool), CreateError> {
         let request: SubmissionCreate = serde_json::from_value(value)
             .map_err(|_invalid| invalid_properties(&["identityId", "emailId", "envelope"]))?;
@@ -595,7 +596,7 @@ impl Reader<'_> {
         let recipients = envelope_recipients(request.envelope.as_ref(), &bytes, account.sender)
             .map_err(|error| map_envelope_error(error, compute.max_message_size))?;
         let stored = compute
-            .prepare_and_store(account, id, recipients, &bytes, b"", Some(quota))
+            .prepare_and_store(account, id, recipients, &bytes, b"", Some(batch))
             .await
             .map_err(|reason| map_rejection(reason, compute.max_message_size))?;
         Ok((source, stored, request.envelope.is_none()))
@@ -900,6 +901,12 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
             );
         }
         SubmissionRejection::RateLimit => json!({"type":"rateLimit"}),
+        SubmissionRejection::MailAccountStorageFull => {
+            json!({"type":"overQuota", "description":"Mail Account storage is full"})
+        }
+        SubmissionRejection::InstanceStorageFull => {
+            json!({"type":"overQuota", "description":"Organization storage is full"})
+        }
         SubmissionRejection::Unavailable => {
             return CreateError::Method(unavailable("prepare_submission"));
         }
