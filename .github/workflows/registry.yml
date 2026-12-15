@@ -32,6 +32,10 @@ jobs:
       - run: bun run --filter @haku/api format:check
       - run: bun run --filter @haku/api lint
       - run: bun run --filter @haku/api typecheck
+      - run: bun run --filter @haku/sdk format:check
+      - run: bun run --filter @haku/sdk lint
+      - run: bun run --filter @haku/sdk typecheck
+      - run: bun run --filter @haku/sdk test
       - run: bun run --filter @haku/ui format:check
       - run: bun run --filter @haku/ui lint
       - run: bun run --filter @haku/ui typecheck
@@ -89,6 +93,12 @@ jobs:
             --request POST "$HAKU_COMPUTE_URL/internal/mail-accounts")
           test "$status" = 401
 
+          # A first startup with no terminal and no limits must refuse, not create an unlimited Instance.
+          if bun run --filter @haku/api seed; then
+            echo "the seed created an Instance without Storage Quota limits" >&2
+            exit 1
+          fi
+          test "$(psql "$HAKU_REGISTRY_URL" -At -c 'SELECT count(*) FROM instances')" = 0
           bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
           # A rerun without flags is unattended, so it leaves the limits alone.
           bun run --filter @haku/api seed

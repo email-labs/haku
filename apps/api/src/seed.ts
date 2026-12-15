@@ -5,7 +5,7 @@ import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { runCommand } from "./command";
-import { registryUrl, seedConfig } from "./config";
+import { registryUrl, seedConfig, seedStorageSettings } from "./config";
 import { Registry, registryLayer } from "./database";
 import { domains, instances } from "./schema";
 import {
@@ -149,7 +149,12 @@ await runCommand(
     const domain = configuration.address.slice(separator + 1).toLowerCase();
 
     const instanceId = configuration.instanceId.toLowerCase();
-    const flags = yield* parseStorageFlags(process.argv.slice(2));
+    const environment = yield* seedStorageSettings;
+    const given = yield* parseStorageFlags(process.argv.slice(2));
+    const flags = {
+      limit: given.limit ?? environment.limit,
+      mailAccountDefault: given.mailAccountDefault ?? environment.mailAccountDefault,
+    };
 
     yield* Effect.gen(function* () {
       const storage = yield* resolveStorageSetup({
