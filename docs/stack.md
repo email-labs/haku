@@ -41,7 +41,8 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Management API | Effect HttpApi (`effect/http-api`) | Decided |
 | UI | React | Candidate |
 | Routing and application framework | TanStack Start | Candidate |
-| Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML, so hosting can be chosen later |
+| Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML |
+| Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the provisional address `infra.hotkey.email`, with `X-Robots-Tag: noindex` until a permanent domain exists | Decided ([#173](https://github.com/hotkeyemail/haku/issues/173)) |
 | Website pages | MDX through `@mdx-js/rollup`, as a Vite plugin; each `.mdx` page is a route component | Candidate |
 | Server state | TanStack Query | Candidate |
 | UI primitives | Base UI | Candidate |
@@ -71,6 +72,7 @@ Constraints:
 - Zod is never imported by Haku code ([ADR 0001](adr/0001-effect-for-the-control-plane.md)).
 - The CLI is TypeScript so it shares the generated SDK with the console instead of keeping a second API client.
 - A plain bun workspace is enough; no build orchestrator.
+- `apps/www` pins Wrangler exactly, because its deploy behavior is the site's release. The address and `noindex` live in `apps/www/wrangler.jsonc` and `apps/www/public/_headers`; no page links to the provisional address. The deploy job in the [website workflow](../.github/workflows/www.yml) needs the `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` repository secrets ([research](research/cloudflare-workers-static-assets.md)).
 - `packages/ui` pins oxlint, `eslint-plugin-better-tailwindcss` and its test tools exactly. The lint fixtures in `packages/ui/test` fail the build if an upgrade silently disables a rule.
 
 ## Mail engine
