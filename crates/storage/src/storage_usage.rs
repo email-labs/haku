@@ -3,9 +3,48 @@
 use haku_core::email_address::EmailAddress;
 use sqlx::{Connection, SqliteConnection};
 
-use crate::{InstanceDatabases, InstanceId, MessageObjectKey, delivery::counter_u64};
+use crate::{
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, delivery::counter_u64,
+};
+
+/// A Mail Account's storage usage and the Change Counter at which it was read.
+#[derive(Debug)]
+pub struct MailAccountStorageSnapshot {
+    /// The canonical address used to find the limit in the Platform Registry.
+    pub address: EmailAddress,
+    /// The stored Message bytes.
+    pub used: u64,
+    /// The Mail Account's Change Counter.
+    pub change_counter: u64,
+}
 
 impl InstanceDatabases {
+    /// Reads the storage usage and Change Counter together for a Mail Account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read or the account no longer exists.
+    pub async fn mail_account_storage_snapshot(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+    ) -> Result<MailAccountStorageSnapshot, sqlx::Error> {
+        let mut connection = self.open(instance_id).await?;
+        let (address, used, change_counter): (String, i64, i64) = sqlx::query_as(
+            "SELECT address, storage_usage, change_counter FROM mail_accounts WHERE id = ?",
+        )
+        .bind(mail_account_id.as_str())
+        .fetch_one(&mut connection)
+        .await?;
+        Ok(MailAccountStorageSnapshot {
+            address: address
+                .parse()
+                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+            used: counter_u64(used)?,
+            change_counter: counter_u64(change_counter)?,
+        })
+    }
+
     /// Returns the Mail Account's stored Message bytes, or `None` if it does not exist.
     ///
     /// # Errors

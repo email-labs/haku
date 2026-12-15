@@ -2,7 +2,9 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{CORE_CAPABILITY, Limits, MAIL_CAPABILITY, SUBMISSION_CAPABILITY};
+use super::{
+    CORE_CAPABILITY, Limits, MAIL_CAPABILITY, STORAGE_QUOTA_CAPABILITY, SUBMISSION_CAPABILITY,
+};
 
 /// Where clients fetch the session (RFC 8620 section 2.2).
 pub const WELL_KNOWN_PATH: &str = "/.well-known/jmap";
@@ -23,7 +25,7 @@ pub const EVENT_SOURCE_PATH: &str = "/jmap/eventsource";
 ///
 /// A mail account's session also names its own ID, so the session state is
 /// this version followed by that ID.
-const SESSION_VERSION: u32 = 2;
+const SESSION_VERSION: u32 = 3;
 
 /// The Email sorts `Email/query` supports, advertised in the mail capability.
 pub const EMAIL_SORT_PROPERTIES: [&str; 3] = ["receivedAt", "size", "subject"];
@@ -74,6 +76,7 @@ impl Session<'_> {
             }),
         );
         capabilities.insert(MAIL_CAPABILITY.into(), json!({}));
+        capabilities.insert(STORAGE_QUOTA_CAPABILITY.into(), json!({}));
         capabilities.insert(SUBMISSION_CAPABILITY.into(), json!({}));
         let mut account_capabilities = Map::new();
         account_capabilities.insert(
@@ -87,6 +90,7 @@ impl Session<'_> {
                 "mayCreateTopLevelMailbox": true,
             }),
         );
+        account_capabilities.insert(STORAGE_QUOTA_CAPABILITY.into(), json!({}));
         account_capabilities.insert(
             SUBMISSION_CAPABILITY.into(),
             json!({"maxDelayedSend": 0, "submissionExtensions": {}}),
@@ -103,6 +107,7 @@ impl Session<'_> {
         );
         let mut primary_accounts = Map::new();
         primary_accounts.insert(MAIL_CAPABILITY.into(), self.account_id.into());
+        primary_accounts.insert(STORAGE_QUOTA_CAPABILITY.into(), self.account_id.into());
         primary_accounts.insert(SUBMISSION_CAPABILITY.into(), self.account_id.into());
         json!({
             "capabilities": capabilities,
@@ -122,6 +127,24 @@ impl Session<'_> {
 mod tests {
     use super::{Session, WELL_KNOWN_PATH};
     use crate::jmap::{Limits, SUPPORTED_CAPABILITIES};
+
+    #[test]
+    fn session_advertises_the_storage_quota_capability_for_its_account() {
+        let session = Session {
+            origin: "https://mail.example.test",
+            username: "someone@example.test",
+            account_id: "a1",
+            limits: &Limits::DEFAULT,
+        }
+        .to_json();
+        let capability = "urn:ietf:params:jmap:quota";
+        assert_eq!(session["capabilities"][capability], serde_json::json!({}));
+        assert_eq!(
+            session["accounts"]["a1"]["accountCapabilities"][capability],
+            serde_json::json!({})
+        );
+        assert_eq!(session["primaryAccounts"][capability], "a1");
+    }
 
     #[test]
     fn session_advertises_only_supported_capabilities_and_one_account() {

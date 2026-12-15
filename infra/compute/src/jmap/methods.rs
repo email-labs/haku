@@ -2,6 +2,7 @@
 
 mod content_filter;
 mod query_changes;
+mod storage_quota;
 mod submission;
 mod write;
 
@@ -12,7 +13,7 @@ use std::{
 
 use haku_core::message::{MessageId, ThreadId};
 use haku_protocol::jmap::{
-    CORE_CAPABILITY, Limits, MAIL_CAPABILITY, SUBMISSION_CAPABILITY,
+    CORE_CAPABILITY, Limits, MAIL_CAPABILITY, STORAGE_QUOTA_CAPABILITY, SUBMISSION_CAPABILITY,
     changes::{ChangesArguments, LoggedChange, page},
     email::{EmailGetArguments, EmailRecord},
     query::{
@@ -76,18 +77,16 @@ pub(crate) async fn execute(
     request: Request,
     session_state: String,
 ) -> Response {
-    let using = Using {
-        core: request.uses(CORE_CAPABILITY),
-        mail: request.uses(MAIL_CAPABILITY),
-        submission: request.uses(SUBMISSION_CAPABILITY),
-    };
+    let using = Using(&request.using);
     let had_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.unwrap_or_default();
     let initial_created_len = created_ids.len();
     let mut responses: Vec<Invocation> = Vec::with_capacity(request.method_calls.len());
     for call in request.method_calls {
         let result = match resolve_references(call.arguments, &responses) {
-            Ok(arguments) if call.name == "EmailSubmission/set" && using.submission => {
+            Ok(arguments)
+                if call.name == "EmailSubmission/set" && using.has(SUBMISSION_CAPABILITY) =>
+            {
                 match Box::pin(mail.submission_set_call(&call.call_id, arguments, &mut created_ids))
                     .await
                 {
@@ -124,22 +123,23 @@ pub(crate) async fn execute(
 
 /// The capabilities the request listed in `using`.
 #[derive(Clone, Copy, Debug)]
-struct Using {
-    core: bool,
-    mail: bool,
-    submission: bool,
-}
+struct Using<'a>(&'a [String]);
 
-impl Using {
+impl Using<'_> {
+    fn has(self, capability: &str) -> bool {
+        self.0.iter().any(|used| used == capability)
+    }
+
     fn supports(self, name: &str) -> bool {
         // RFC 8620 section 3.6.2: a method whose capability is not in `using` is unknown.
-        match name {
-            "Core/echo" => self.core,
+        let capability = match name {
+            "Core/echo" => CORE_CAPABILITY,
+            "Quota/get" | "Quota/changes" => STORAGE_QUOTA_CAPABILITY,
             "Identity/get"
             | "Identity/set"
             | "Identity/changes"
             | "EmailSubmission/get"
-            | "EmailSubmission/changes" => self.submission,
+            | "EmailSubmission/changes" => SUBMISSION_CAPABILITY,
             "Mailbox/get"
             | "Mailbox/changes"
             | "Mailbox/query"
@@ -152,9 +152,10 @@ impl Using {
             | "Email/set"
             | "Email/import"
             | "Email/queryChanges"
-            | "Mailbox/queryChanges" => self.mail,
-            _ => false,
-        }
+            | "Mailbox/queryChanges" => MAIL_CAPABILITY,
+            _ => return false,
+        };
+        self.has(capability)
     }
 }
 
@@ -163,7 +164,7 @@ impl Reader<'_> {
         &self,
         name: &str,
         arguments: Arguments,
-        using: Using,
+        using: Using<'_>,
         created_ids: &mut Map<String, Value>,
     ) -> Result<Arguments, MethodError> {
         if !using.supports(name) {
@@ -171,6 +172,18 @@ impl Reader<'_> {
         }
         match name {
             "Core/echo" => Ok(arguments),
+            "Quota/get" => {
+                self.storage_quota_get(
+                    decode_arguments(arguments)?,
+                    using.has(MAIL_CAPABILITY),
+                    created_ids,
+                )
+                .await
+            }
+            "Quota/changes" => {
+                self.storage_quota_changes(decode_arguments(arguments)?, using.has(MAIL_CAPABILITY))
+                    .await
+            }
             "Identity/get" | "Identity/set" | "Identity/changes" => {
                 self.identity_call(name, arguments, created_ids).await
             }
@@ -186,6 +199,17 @@ impl Reader<'_> {
                 )
                 .await
             }
+            _ => self.mail_call(name, arguments, created_ids).await,
+        }
+    }
+
+    async fn mail_call(
+        &self,
+        name: &str,
+        arguments: Arguments,
+        created_ids: &mut Map<String, Value>,
+    ) -> Result<Arguments, MethodError> {
+        match name {
             "Mailbox/get" => {
                 self.mailbox_get(decode_arguments(arguments)?, created_ids)
                     .await
@@ -699,7 +723,7 @@ fn parse_ids<T>(ids: &[String], from: impl Fn(uuid::Uuid) -> T) -> (Vec<T>, Vec<
 
 fn get_response(
     account_id: &str,
-    state: State,
+    state: impl Display,
     list: Vec<Value>,
     not_found: Vec<String>,
 ) -> Arguments {

@@ -46,6 +46,7 @@ pub use read::{
     MailboxRow, MailboxSnapshot, ReadMailError, ThreadSnapshot,
 };
 
+pub use storage_usage::MailAccountStorageSnapshot;
 pub use submissions::{
     AppliedSubmissionStatus, ExpiredSubmissions, NewSubmission, RecordSubmissionError,
     SendingLimits, StatusChange, SubmissionQuota, SubmissionRecipient, SubmissionStatus,
