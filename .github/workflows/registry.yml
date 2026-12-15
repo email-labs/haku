@@ -87,8 +87,11 @@ jobs:
             --request POST "$HAKU_COMPUTE_URL/internal/mail-accounts")
           test "$status" = 401
 
+          bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
+          # A rerun without flags is unattended, so it leaves the limits alone.
           bun run --filter @haku/api seed
-          bun run --filter @haku/api seed
+          test "$(psql "$HAKU_REGISTRY_URL" -At -c \
+            'SELECT storage_limit, mail_account_storage_default_bytes FROM instances')" = '10737418240|1073741824'
           status=$(curl --silent --show-error --retry 10 --retry-connrefused \
             --retry-delay 1 --max-time 2 --output /dev/null --write-out '%{http_code}' \
             --request POST "$HAKU_STORAGE_API_URL/v1/storage-quotas")

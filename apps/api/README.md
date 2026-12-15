@@ -47,6 +47,22 @@ additional variables before running the seed.
 bun run --filter @haku/api seed
 ```
 
+On the first run for an instance, run from a terminal, the seed asks for the
+Instance storage limit and the Mail Account default, suggesting 10 GiB and 1 GiB.
+Press Enter to accept a suggestion, answer with a size such as `500MiB` or a byte
+count, or answer `unlimited`. For unattended setup, pass the limits as flags,
+which skip their questions:
+
+```sh
+bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
+bun run --filter @haku/api seed --limit unlimited --mail-account-default unlimited
+```
+
+A run with no terminal and no flag leaves that limit unlimited, and so does a
+rerun for an instance that already exists, which never asks. A flag always applies,
+including on a rerun. Change the limits later with
+[`storage-quota set`](#manage-storage-quotas).
+
 The operator admits the seed domain to routing. Compute creates the local
 instance database on first use. If Compute is unavailable after the registry
 write, rerun with the same instance and address once it is available. The seed
