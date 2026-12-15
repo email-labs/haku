@@ -392,6 +392,14 @@ fn internal_error_caused_by(message: &'static str, cause: impl Display) -> Statu
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
+/// Logs a write that other writes to its Mail Account kept beating, and returns the status to send.
+///
+/// The condition is transient, so the status tells the caller to try again later.
+fn write_conflict_caused_by(message: &'static str, cause: impl Display) -> StatusCode {
+    tracing::warn!(event = "request.write_conflict", %cause, message);
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
 #[cfg(test)]
 mod tests {
     use argon2::{ARGON2ID_IDENT, Argon2, PasswordHash, PasswordVerifier};

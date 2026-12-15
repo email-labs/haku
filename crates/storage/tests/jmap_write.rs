@@ -1,5 +1,7 @@
 //! Exercise JMAP Mailbox/set, Email/set, Email/import and uploads against real SQLite files.
 
+mod support;
+
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId},
@@ -10,6 +12,7 @@ use haku_storage::{
     MailboxSetFailure, MailboxSetRequest, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS,
     UpdateEmailInput, UpdateMailboxInput,
 };
+use support::make_every_change_counter_guard_lose;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -557,5 +560,43 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
         .import_emails(instance(1), &s.account, Some(0), &[])
         .await;
     assert!(mismatch.is_err_and(|err| err.is_state_mismatch()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn jmap_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let databases = InstanceDatabases::new(directory.path().to_owned());
+    let addr = address("user");
+    databases
+        .create_mail_account(instance(1), &addr, "hash")
+        .await?;
+    let mail_account_id = databases
+        .mail_account_credential(instance(1), &addr)
+        .await?
+        .ok_or("mail account exists")?
+        .id;
+    make_every_change_counter_guard_lose(directory.path(), instance(1)).await?;
+
+    let error = databases
+        .set_mailboxes(
+            instance(1),
+            &mail_account_id,
+            &mailbox_set(
+                None,
+                vec![create_mailbox_input("w", uuid_str(10), "Work", None, None)],
+                Vec::new(),
+                Vec::new(),
+                false,
+            ),
+        )
+        .await
+        .err()
+        .ok_or("the write cannot win the change counter")?;
+
+    assert!(error.is_conflict(), "{error}");
+    assert!(!error.is_state_mismatch(), "{error}");
+    let mailboxes = databases.mailboxes(instance(1), &mail_account_id).await?;
+    assert_eq!(mailboxes.mailboxes.len(), 1);
     Ok(())
 }

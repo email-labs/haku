@@ -24,7 +24,7 @@ use haku_protocol::smtp::{TransmissionProtocol, received_header};
 use haku_storage::{DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage};
 use mail_parser::MessageParser;
 
-use crate::{Compute, internal_error, internal_error_caused_by};
+use crate::{Compute, internal_error, internal_error_caused_by, write_conflict_caused_by};
 
 /// Allows one address encoded as JSON.
 pub(crate) const CHECK_RECIPIENT_BODY_LIMIT: usize = 1024;
@@ -190,7 +190,13 @@ async fn store(
         .databases
         .deliver_message(instance_id, recipient, message)
         .await
-        .map_err(|cause| internal_error_caused_by("cannot store message metadata", cause))?
+        .map_err(|cause| {
+            if cause.is_conflict() {
+                write_conflict_caused_by("cannot store message metadata", cause)
+            } else {
+                internal_error_caused_by("cannot store message metadata", cause)
+            }
+        })?
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     crate::changes::publish(&compute.registry, instance_id).await;
     tracing::info!(

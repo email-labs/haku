@@ -2,7 +2,7 @@
 
 mod draft;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::Display};
 
 use haku_core::message::MessageId;
 use haku_protocol::jmap::{
@@ -638,9 +638,20 @@ pub(super) fn count_set_items(
 fn map_write_error(error: &JmapWriteError, fallback: &'static str) -> MethodError {
     if error.is_state_mismatch() {
         MethodError::new(MethodErrorKind::StateMismatch)
+    } else if error.is_conflict() {
+        // RFC 8620 section 3.6.1: serverUnavailable tells the client a later retry may succeed.
+        write_conflict_caused_by(fallback, error)
     } else {
         server_fail_caused_by(fallback, error)
     }
+}
+
+/// Logs a write that kept losing to other writes, and returns the method error to send.
+///
+/// RFC 8620 section 3.6.1: `serverUnavailable` tells the client a later retry may succeed.
+fn write_conflict_caused_by(message: &'static str, cause: impl Display) -> MethodError {
+    tracing::warn!(event = "jmap.write_conflict", %cause, message);
+    MethodError::new(MethodErrorKind::ServerUnavailable)
 }
 
 fn to_storage_mailbox_update(

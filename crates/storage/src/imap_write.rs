@@ -1,6 +1,9 @@
 //! Write and search operations supporting IMAP mail organisation.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::ControlFlow,
+};
 
 use haku_core::{
     message::{MessageId, ThreadId, Uid},
@@ -11,8 +14,11 @@ use sqlx::{Connection, SqliteConnection, Transaction};
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, ReadMailboxError,
     delivery::{
-        MAX_WRITE_ATTEMPTS, counter_u64, find_thread_for_message, increment_change_counter,
-        increment_uid_next, insert_message_headers, insert_sent_date, next_uid_validity,
+        counter_u64, find_thread_for_message, increment_uid_next, insert_message_headers,
+        insert_sent_date, next_uid_validity,
+    },
+    mail_account_write::{
+        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
 };
 
@@ -24,8 +30,38 @@ const MAX_MAILBOX_NAME_BYTES: usize = 255;
 
 /// A mailbox write could not be completed.
 #[derive(Debug, thiserror::Error)]
-#[error("could not update mail data")]
-pub struct WriteMailError(#[from] sqlx::Error);
+#[error(transparent)]
+pub struct WriteMailError(#[from] WriteMailErrorKind);
+
+#[derive(Debug, thiserror::Error)]
+enum WriteMailErrorKind {
+    #[error("other writes to the mail account kept the mail data from being updated")]
+    Conflict(#[from] WriteConflict),
+    #[error("could not update mail data")]
+    Storage(#[from] sqlx::Error),
+}
+
+impl From<sqlx::Error> for WriteMailError {
+    fn from(error: sqlx::Error) -> Self {
+        Self(WriteMailErrorKind::Storage(error))
+    }
+}
+
+impl From<WriteConflict> for WriteMailError {
+    fn from(conflict: WriteConflict) -> Self {
+        Self(WriteMailErrorKind::Conflict(conflict))
+    }
+}
+
+impl WriteMailError {
+    /// Returns whether other writes to the mail account kept winning on every attempt.
+    ///
+    /// The failure is transient: the same write can succeed when tried again later.
+    #[must_use]
+    pub fn is_conflict(&self) -> bool {
+        matches!(self.0, WriteMailErrorKind::Conflict(_))
+    }
+}
 
 /// One entry in a mail account's IMAP subscription list.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -305,7 +341,8 @@ impl InstanceDatabases {
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn create_mailbox(
         &self,
         instance_id: InstanceId,
@@ -319,30 +356,35 @@ impl InstanceDatabases {
             return Ok(MailboxMutationOutcome::CannotCreateInbox);
         }
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(MailboxMutationOutcome::NotFound);
-            };
-            let existing = existing_mailbox_names(&mut connection, mail_account_id).await?;
-            if existing.contains(&name) {
-                return Ok(MailboxMutationOutcome::AlreadyExists);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(MailboxMutationOutcome::NotFound));
+                };
+                let existing = existing_mailbox_names(connection, mail_account_id).await?;
+                if existing.contains(&name) {
+                    return Ok(Some(MailboxMutationOutcome::AlreadyExists));
+                }
+                let missing: Vec<String> = mailbox_ancestors(&name)
+                    .into_iter()
+                    .filter(|ancestor| !existing.contains(ancestor))
+                    .collect();
+                Ok(
+                    try_create_mailboxes(connection, mail_account_id, &account, &missing)
+                        .await?
+                        .then_some(MailboxMutationOutcome::Ok),
+                )
             }
-            let missing: Vec<String> = mailbox_ancestors(&name)
-                .into_iter()
-                .filter(|ancestor| !existing.contains(ancestor))
-                .collect();
-            if try_create_mailboxes(&mut connection, mail_account_id, &account, &missing).await? {
-                return Ok(MailboxMutationOutcome::Ok);
-            }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Deletes a non-INBOX mailbox without deleting its inferior hierarchical mailboxes.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn delete_mailbox(
         &self,
         instance_id: InstanceId,
@@ -356,30 +398,35 @@ impl InstanceDatabases {
             return Ok(MailboxMutationOutcome::CannotDeleteInbox);
         }
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(MailboxMutationOutcome::NotFound);
-            };
-            let Some(mailbox) =
-                read_mailbox_by_name(&mut connection, mail_account_id, &name).await?
-            else {
-                return Ok(MailboxMutationOutcome::NotFound);
-            };
-            if mailbox.role.as_deref() == Some("inbox") {
-                return Ok(MailboxMutationOutcome::CannotDeleteInbox);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(MailboxMutationOutcome::NotFound));
+                };
+                let Some(mailbox) =
+                    read_mailbox_by_name(connection, mail_account_id, &name).await?
+                else {
+                    return Ok(Some(MailboxMutationOutcome::NotFound));
+                };
+                if mailbox.role.as_deref() == Some("inbox") {
+                    return Ok(Some(MailboxMutationOutcome::CannotDeleteInbox));
+                }
+                Ok(
+                    try_delete_mailbox(connection, mail_account_id, &account, &mailbox)
+                        .await?
+                        .then_some(MailboxMutationOutcome::Ok),
+                )
             }
-            if try_delete_mailbox(&mut connection, mail_account_id, &account, &mailbox).await? {
-                return Ok(MailboxMutationOutcome::Ok);
-            }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Renames a mailbox (and its inferiors), handling `INBOX` per RFC 3501 section 6.3.5.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn rename_mailbox(
         &self,
         instance_id: InstanceId,
@@ -397,43 +444,42 @@ impl InstanceDatabases {
             return Ok(MailboxMutationOutcome::CannotRenameToInbox);
         }
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(MailboxMutationOutcome::NotFound);
-            };
-            let Some(source) =
-                read_mailbox_by_name(&mut connection, mail_account_id, &from).await?
-            else {
-                return Ok(MailboxMutationOutcome::NotFound);
-            };
-            let existing = existing_mailbox_names(&mut connection, mail_account_id).await?;
-            if existing.contains(&to) {
-                return Ok(MailboxMutationOutcome::AlreadyExists);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(MailboxMutationOutcome::NotFound));
+                };
+                let Some(source) = read_mailbox_by_name(connection, mail_account_id, &from).await?
+                else {
+                    return Ok(Some(MailboxMutationOutcome::NotFound));
+                };
+                let existing = existing_mailbox_names(connection, mail_account_id).await?;
+                if existing.contains(&to) {
+                    return Ok(Some(MailboxMutationOutcome::AlreadyExists));
+                }
+                if from != "INBOX" && is_child_of(&to, &from) {
+                    return Ok(Some(MailboxMutationOutcome::InvalidName));
+                }
+                Ok(try_rename_mailbox(
+                    connection,
+                    mail_account_id,
+                    &account,
+                    &source,
+                    &to,
+                    &existing,
+                )
+                .await?)
             }
-            if from != "INBOX" && is_child_of(&to, &from) {
-                return Ok(MailboxMutationOutcome::InvalidName);
-            }
-            let outcome = try_rename_mailbox(
-                &mut connection,
-                mail_account_id,
-                &account,
-                &source,
-                &to,
-                &existing,
-            )
-            .await?;
-            if let Some(outcome) = outcome {
-                return Ok(outcome);
-            }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Subscribes or unsubscribes a mailbox name; returns `(outcome, changed)`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn set_subscription(
         &self,
         instance_id: InstanceId,
@@ -445,30 +491,27 @@ impl InstanceDatabases {
             return Ok((MailboxMutationOutcome::InvalidName, false));
         };
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok((MailboxMutationOutcome::NotFound, false));
-            };
-            if let Some(changed) = try_set_subscription(
-                &mut connection,
-                mail_account_id,
-                &account,
-                &name,
-                subscribed,
-            )
-            .await?
-            {
-                return Ok((MailboxMutationOutcome::Ok, changed));
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some((MailboxMutationOutcome::NotFound, false)));
+                };
+                Ok(
+                    try_set_subscription(connection, mail_account_id, &account, &name, subscribed)
+                        .await?
+                        .map(|changed| (MailboxMutationOutcome::Ok, changed)),
+                )
             }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Updates flags on the given UIDs in a mailbox and returns the resulting flags.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument names one axis of an IMAP STORE operation"
@@ -485,41 +528,39 @@ impl InstanceDatabases {
     ) -> Result<StoreFlagsResult, WriteMailError> {
         let target_keywords = canonicalize_keywords(keywords);
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(StoreFlagsResult {
-                    found: false,
-                    changed: false,
-                    change_counter: 0,
-                    messages: Vec::new(),
-                });
-            };
-            let Some(_mailbox) =
-                read_mailbox_by_id(&mut connection, mail_account_id, mailbox_id).await?
-            else {
-                return Ok(StoreFlagsResult {
-                    found: false,
-                    changed: false,
-                    change_counter: account.change_counter_u64()?,
-                    messages: Vec::new(),
-                });
-            };
-            if let Some(result) = try_store_flags(
-                &mut connection,
-                mail_account_id,
-                &account,
-                mailbox_id,
-                uids,
-                mode,
-                deleted,
-                &target_keywords,
-            )
-            .await?
-            {
-                return Ok(result);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(StoreFlagsResult {
+                        found: false,
+                        changed: false,
+                        change_counter: 0,
+                        messages: Vec::new(),
+                    }));
+                };
+                let Some(_mailbox) =
+                    read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
+                else {
+                    return Ok(Some(StoreFlagsResult {
+                        found: false,
+                        changed: false,
+                        change_counter: account.change_counter_u64()?,
+                        messages: Vec::new(),
+                    }));
+                };
+                Ok(try_store_flags(
+                    connection,
+                    &account,
+                    mailbox_id,
+                    uids,
+                    mode,
+                    deleted,
+                    &target_keywords,
+                )
+                .await?)
             }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Copies the listed UIDs from `source_mailbox_id` to `destination_name`.
@@ -530,7 +571,8 @@ impl InstanceDatabases {
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn copy_messages(
         &self,
         instance_id: InstanceId,
@@ -559,7 +601,8 @@ impl InstanceDatabases {
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn move_messages(
         &self,
         instance_id: InstanceId,
@@ -599,43 +642,43 @@ impl InstanceDatabases {
             return Ok(TransferOutcome::DestinationNotFound);
         };
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(TransferOutcome::SourceNotFound);
-            };
-            let Some(source) =
-                read_mailbox_by_id(&mut connection, mail_account_id, source_mailbox_id).await?
-            else {
-                return Ok(TransferOutcome::SourceNotFound);
-            };
-            let Some(destination) =
-                read_mailbox_by_name(&mut connection, mail_account_id, &destination_name).await?
-            else {
-                return Ok(TransferOutcome::DestinationNotFound);
-            };
-            if let Some(outcome) = try_transfer_messages(
-                &mut connection,
-                mail_account_id,
-                &account,
-                &source,
-                &destination,
-                uids,
-                fallback_message_ids,
-                remove_source,
-            )
-            .await?
-            {
-                return Ok(outcome);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(TransferOutcome::SourceNotFound));
+                };
+                let Some(source) =
+                    read_mailbox_by_id(connection, mail_account_id, source_mailbox_id).await?
+                else {
+                    return Ok(Some(TransferOutcome::SourceNotFound));
+                };
+                let Some(destination) =
+                    read_mailbox_by_name(connection, mail_account_id, &destination_name).await?
+                else {
+                    return Ok(Some(TransferOutcome::DestinationNotFound));
+                };
+                Ok(try_transfer_messages(
+                    connection,
+                    mail_account_id,
+                    &account,
+                    &source,
+                    &destination,
+                    uids,
+                    fallback_message_ids,
+                    remove_source,
+                )
+                .await?)
             }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Permanently removes `\Deleted` messages from a mailbox (optionally restricted to `uids`).
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn expunge_mailbox(
         &self,
         instance_id: InstanceId,
@@ -644,38 +687,39 @@ impl InstanceDatabases {
         uids: Option<&[Uid]>,
     ) -> Result<ExpungeResult, WriteMailError> {
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(ExpungeResult {
-                    found: false,
-                    change_counter: 0,
-                    expunged_uids: Vec::new(),
-                });
-            };
-            let Some(_mailbox) =
-                read_mailbox_by_id(&mut connection, mail_account_id, mailbox_id).await?
-            else {
-                return Ok(ExpungeResult {
-                    found: false,
-                    change_counter: account.change_counter_u64()?,
-                    expunged_uids: Vec::new(),
-                });
-            };
-            if let Some(result) =
-                try_expunge_mailbox(&mut connection, mail_account_id, &account, mailbox_id, uids)
-                    .await?
-            {
-                return Ok(result);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(ExpungeResult {
+                        found: false,
+                        change_counter: 0,
+                        expunged_uids: Vec::new(),
+                    }));
+                };
+                let Some(_mailbox) =
+                    read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
+                else {
+                    return Ok(Some(ExpungeResult {
+                        found: false,
+                        change_counter: account.change_counter_u64()?,
+                        expunged_uids: Vec::new(),
+                    }));
+                };
+                Ok(
+                    try_expunge_mailbox(connection, mail_account_id, &account, mailbox_id, uids)
+                        .await?,
+                )
             }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Appends a message to the named mailbox, assigning its next UID and updating the change log.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or if writes keep conflicting.
+    /// Returns an error if the database cannot be opened or written, or one for which
+    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
     pub async fn append_message(
         &self,
         instance_id: InstanceId,
@@ -687,38 +731,37 @@ impl InstanceDatabases {
             return Ok(AppendResult::MailboxNotFound);
         };
         let mut connection = self.open(instance_id).await?;
-        for _ in 0..MAX_WRITE_ATTEMPTS {
-            let Some(account) = read_account_state(&mut connection, mail_account_id).await? else {
-                return Ok(AppendResult::MailboxNotFound);
-            };
-            let Some(mailbox) =
-                read_mailbox_by_name(&mut connection, mail_account_id, &mailbox_name).await?
-            else {
-                return Ok(AppendResult::MailboxNotFound);
-            };
-            let thread_id = find_thread_for_message(
-                &mut connection,
-                mail_account_id.as_str(),
-                message.subject.as_deref(),
-                message.header_message_id.as_deref(),
-                &message.references,
-            )
-            .await?
-            .unwrap_or_else(|| ThreadId::from(message.id));
-            if let Some(result) = try_append_message(
-                &mut connection,
-                mail_account_id,
-                &account,
-                &mailbox,
-                thread_id,
-                message,
-            )
-            .await?
-            {
-                return Ok(result);
+        write_mail_account(&mut connection, "write", mail_account_id, || {
+            async |connection, counter| {
+                let Some(account) = read_account_state(connection, counter).await? else {
+                    return Ok(Some(AppendResult::MailboxNotFound));
+                };
+                let Some(mailbox) =
+                    read_mailbox_by_name(connection, mail_account_id, &mailbox_name).await?
+                else {
+                    return Ok(Some(AppendResult::MailboxNotFound));
+                };
+                let thread_id = find_thread_for_message(
+                    connection,
+                    mail_account_id.as_str(),
+                    message.subject.as_deref(),
+                    message.header_message_id.as_deref(),
+                    &message.references,
+                )
+                .await?
+                .unwrap_or_else(|| ThreadId::from(message.id));
+                Ok(try_append_message(
+                    connection,
+                    mail_account_id,
+                    &account,
+                    &mailbox,
+                    thread_id,
+                    message,
+                )
+                .await?)
             }
-        }
-        Err(conflict_error())
+        })
+        .await
     }
 
     /// Searches a mailbox using plain SQL over message metadata and indexed headers.
@@ -772,13 +815,13 @@ impl InstanceDatabases {
 }
 
 struct AccountState {
-    change_counter: i64,
+    counter: ChangeCounter,
     last_uid_validity: i64,
 }
 
 impl AccountState {
     fn change_counter_u64(&self) -> Result<u64, sqlx::Error> {
-        counter_u64(self.change_counter)
+        counter_u64(self.counter.value())
     }
 }
 
@@ -791,18 +834,21 @@ struct MailboxRowInfo {
     is_subscribed: bool,
 }
 
+/// Reads what IMAP writes need of the Mail Account after its Change Counter, which guards both.
 async fn read_account_state(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
+    counter: Option<ChangeCounter>,
 ) -> Result<Option<AccountState>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT change_counter, last_uid_validity FROM mail_accounts WHERE id = ?",
-    )
-    .bind(mail_account_id.as_str())
-    .fetch_optional(connection)
-    .await?;
-    Ok(row.map(|(change_counter, last_uid_validity)| AccountState {
-        change_counter,
+    let Some(counter) = counter else {
+        return Ok(None);
+    };
+    let last_uid_validity =
+        sqlx::query_scalar::<_, i64>("SELECT last_uid_validity FROM mail_accounts WHERE id = ?")
+            .bind(counter.mail_account_id().as_str())
+            .fetch_optional(connection)
+            .await?;
+    Ok(last_uid_validity.map(|last_uid_validity| AccountState {
+        counter,
         last_uid_validity,
     }))
 }
@@ -895,37 +941,23 @@ async fn try_create_mailboxes(
     account: &AccountState,
     names: &[String],
 ) -> Result<bool, sqlx::Error> {
-    let new_change = account.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(false);
-    }
-    let mut last_uid_validity = account.last_uid_validity;
-    for name in names {
-        let Some(mailbox_id) = insert_mailbox(
-            &mut transaction,
-            mail_account_id,
-            name,
-            &mut last_uid_validity,
-        )
-        .await?
-        else {
-            transaction.rollback().await?;
-            return Ok(false);
-        };
-        record_change(
-            &mut transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            &mailbox_id,
-            "created",
-        )
+    let written = account
+        .counter
+        .write(connection, async |transaction, change| {
+            let mut last_uid_validity = account.last_uid_validity;
+            for name in names {
+                let Some(mailbox_id) =
+                    insert_mailbox(transaction, mail_account_id, name, &mut last_uid_validity)
+                        .await?
+                else {
+                    return Ok(Attempt::Conflict);
+                };
+                change.record(DataType::Mailbox, mailbox_id, ChangeKind::Created);
+            }
+            Ok(Attempt::Commit(()))
+        })
         .await?;
-    }
-    transaction.commit().await?;
-    Ok(true)
+    Ok(written.is_some())
 }
 
 async fn insert_mailbox(
@@ -976,12 +1008,21 @@ async fn try_delete_mailbox(
     account: &AccountState,
     mailbox: &MailboxRowInfo,
 ) -> Result<bool, sqlx::Error> {
-    let new_change = account.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(false);
-    }
+    let written = account
+        .counter
+        .write(connection, async |transaction, change| {
+            delete_mailbox_rows(transaction, mail_account_id, mailbox, change).await
+        })
+        .await?;
+    Ok(written.is_some())
+}
+
+async fn delete_mailbox_rows(
+    transaction: &mut Transaction<'_, sqlx::Sqlite>,
+    mail_account_id: &MailAccountId,
+    mailbox: &MailboxRowInfo,
+    change: &mut MailAccountChange,
+) -> Result<Attempt<()>, sqlx::Error> {
     let removed = sqlx::query_as::<_, (String, String)>(
         "SELECT mm.message_id, m.thread_id
          FROM mailbox_messages mm
@@ -989,42 +1030,32 @@ async fn try_delete_mailbox(
          WHERE mm.mailbox_id = ?",
     )
     .bind(&mailbox.id)
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut **transaction)
     .await?;
     sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ?")
         .bind(&mailbox.id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
     let deleted = sqlx::query("DELETE FROM mailboxes WHERE id = ? AND mail_account_id = ?")
         .bind(&mailbox.id)
         .bind(mail_account_id.as_str())
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
     if deleted.rows_affected() != 1 {
-        transaction.rollback().await?;
-        return Ok(false);
+        return Ok(Attempt::Conflict);
     }
     // RFC 3501 DELETE preserves subscribed names as non-selectable, while
     // ensuring unsubscribed deleted mailboxes leave no stale subscription row.
     set_subscription_row(
-        &mut transaction,
+        transaction,
         mail_account_id,
         &mailbox.name,
         mailbox.is_subscribed,
     )
     .await?;
-    record_change(
-        &mut transaction,
-        mail_account_id,
-        new_change,
-        DataType::Mailbox,
-        &mailbox.id,
-        "destroyed",
-    )
-    .await?;
-    cleanup_removed_messages(&mut transaction, mail_account_id, new_change, &removed).await?;
-    transaction.commit().await?;
-    Ok(true)
+    change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Destroyed);
+    cleanup_removed_messages(transaction, mail_account_id, change, &removed).await?;
+    Ok(Attempt::Commit(()))
 }
 
 async fn try_rename_mailbox(
@@ -1035,51 +1066,45 @@ async fn try_rename_mailbox(
     to: &str,
     existing: &HashSet<String>,
 ) -> Result<Option<MailboxMutationOutcome>, sqlx::Error> {
-    let new_change = account.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    let mut last_uid_validity = account.last_uid_validity;
-    let ancestors: Vec<String> = mailbox_ancestors(to)
-        .into_iter()
-        .filter(|ancestor| !existing.contains(ancestor))
-        .collect();
-    let outcome = if source.name == "INBOX" {
-        rename_inbox(
-            &mut transaction,
-            mail_account_id,
-            new_change,
-            source,
-            &ancestors,
-            &mut last_uid_validity,
-        )
-        .await?
-        .then_some(MailboxMutationOutcome::Ok)
-    } else {
-        rename_regular_mailbox(
-            &mut transaction,
-            mail_account_id,
-            new_change,
-            source,
-            to,
-            existing,
-            &ancestors,
-            &mut last_uid_validity,
-        )
-        .await?
-    };
-    let Some(outcome) = outcome else {
-        transaction.rollback().await?;
-        return Ok(None);
-    };
-    if outcome == MailboxMutationOutcome::Ok {
-        transaction.commit().await?;
-    } else {
-        transaction.rollback().await?;
-    }
-    Ok(Some(outcome))
+    account
+        .counter
+        .write(connection, async |transaction, change| {
+            let mut last_uid_validity = account.last_uid_validity;
+            let ancestors: Vec<String> = mailbox_ancestors(to)
+                .into_iter()
+                .filter(|ancestor| !existing.contains(ancestor))
+                .collect();
+            let outcome = if source.name == "INBOX" {
+                rename_inbox(
+                    transaction,
+                    mail_account_id,
+                    change,
+                    source,
+                    &ancestors,
+                    &mut last_uid_validity,
+                )
+                .await?
+                .then_some(MailboxMutationOutcome::Ok)
+            } else {
+                rename_regular_mailbox(
+                    transaction,
+                    mail_account_id,
+                    change,
+                    source,
+                    to,
+                    existing,
+                    &ancestors,
+                    &mut last_uid_validity,
+                )
+                .await?
+            };
+            Ok(match outcome {
+                None => Attempt::Conflict,
+                Some(MailboxMutationOutcome::Ok) => Attempt::Commit(MailboxMutationOutcome::Ok),
+                Some(outcome) => Attempt::Abandon(outcome),
+            })
+        })
+        .await
 }
 
 #[expect(
@@ -1089,7 +1114,7 @@ async fn try_rename_mailbox(
 async fn rename_regular_mailbox(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     to: &str,
     existing: &HashSet<String>,
@@ -1118,20 +1143,12 @@ async fn rename_regular_mailbox(
         else {
             return Ok(None);
         };
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            &parent_id,
-            "created",
-        )
-        .await?;
+        change.record(DataType::Mailbox, &parent_id, ChangeKind::Created);
     }
     rename_one_mailbox(
         transaction,
         mail_account_id,
-        new_change,
+        change,
         &source.id,
         &source.name,
         to,
@@ -1142,7 +1159,7 @@ async fn rename_regular_mailbox(
         rename_one_mailbox(
             transaction,
             mail_account_id,
-            new_change,
+            change,
             child_id,
             old_name,
             new_name,
@@ -1156,7 +1173,7 @@ async fn rename_regular_mailbox(
 async fn rename_one_mailbox(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     mailbox_id: &str,
     old_name: &str,
     new_name: &str,
@@ -1174,21 +1191,14 @@ async fn rename_one_mailbox(
         set_subscription_row(transaction, mail_account_id, old_name, false).await?;
         set_subscription_row(transaction, mail_account_id, new_name, true).await?;
     }
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Mailbox,
-        mailbox_id,
-        "updated",
-    )
-    .await
+    change.record(DataType::Mailbox, mailbox_id, ChangeKind::Updated);
+    Ok(())
 }
 
 async fn rename_inbox(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     inbox: &MailboxRowInfo,
     missing_targets: &[String],
     last_uid_validity: &mut i64,
@@ -1200,15 +1210,7 @@ async fn rename_inbox(
         else {
             return Ok(false);
         };
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            &id,
-            "created",
-        )
-        .await?;
+        change.record(DataType::Mailbox, &id, ChangeKind::Created);
         destination_id = Some(id);
     }
     let destination_id = destination_id.expect("target mailbox itself was absent and inserted");
@@ -1232,19 +1234,11 @@ async fn rename_inbox(
         .bind(&destination_id)
         .bind(message_id)
         .bind(uid)
-        .bind(new_change)
+        .bind(change.number())
         .bind(i64::from(*deleted))
         .execute(&mut **transaction)
         .await?;
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Email,
-            message_id,
-            "updated",
-        )
-        .await?;
+        change.record(DataType::Email, message_id, ChangeKind::Updated);
     }
     let next_uid = i64::try_from(rows.len() + 1).expect("UID count fits in i64");
     sqlx::query("UPDATE mailboxes SET uid_next = ? WHERE id = ?")
@@ -1252,15 +1246,7 @@ async fn rename_inbox(
         .bind(&destination_id)
         .execute(&mut **transaction)
         .await?;
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Mailbox,
-        &inbox.id,
-        "counts",
-    )
-    .await?;
+    change.record(DataType::Mailbox, &inbox.id, ChangeKind::Counts);
     Ok(true)
 }
 
@@ -1313,54 +1299,45 @@ async fn try_set_subscription(
     name: &str,
     subscribed: bool,
 ) -> Result<Option<bool>, sqlx::Error> {
-    let new_change = account.change_counter + 1;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    let mailbox = sqlx::query_as::<_, (String, bool)>(
-        "SELECT id, is_subscribed != 0 FROM mailboxes
-         WHERE mail_account_id = ? AND parent_id IS NULL AND name = ?",
-    )
-    .bind(mail_account_id.as_str())
-    .bind(name)
-    .fetch_optional(&mut *transaction)
-    .await?;
-    let sub_exists = is_name_subscribed(&mut transaction, mail_account_id, name).await?;
-    let currently_subscribed = mailbox.as_ref().map_or(sub_exists, |(_, is_sub)| *is_sub);
-    if currently_subscribed == subscribed && sub_exists == subscribed {
-        transaction.commit().await?;
-        return Ok(Some(false));
-    }
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    set_subscription_row(&mut transaction, mail_account_id, name, subscribed).await?;
-    if let Some((mailbox_id, _)) = &mailbox {
-        sqlx::query("UPDATE mailboxes SET is_subscribed = ? WHERE id = ?")
-            .bind(i64::from(subscribed))
-            .bind(mailbox_id)
-            .execute(&mut *transaction)
-            .await?;
-        record_change(
-            &mut transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            mailbox_id,
-            "updated",
+    account
+        .counter
+        .write_unless(
+            connection,
+            async |transaction| {
+                let mailbox = sqlx::query_as::<_, (String, bool)>(
+                    "SELECT id, is_subscribed != 0 FROM mailboxes
+                     WHERE mail_account_id = ? AND parent_id IS NULL AND name = ?",
+                )
+                .bind(mail_account_id.as_str())
+                .bind(name)
+                .fetch_optional(&mut **transaction)
+                .await?;
+                let sub_exists = is_name_subscribed(transaction, mail_account_id, name).await?;
+                let currently_subscribed =
+                    mailbox.as_ref().map_or(sub_exists, |(_, is_sub)| *is_sub);
+                if currently_subscribed == subscribed && sub_exists == subscribed {
+                    return Ok(ControlFlow::Break(false));
+                }
+                Ok(ControlFlow::Continue((mailbox, currently_subscribed)))
+            },
+            async |transaction, change, (mailbox, currently_subscribed)| {
+                set_subscription_row(transaction, mail_account_id, name, subscribed).await?;
+                if let Some((mailbox_id, _)) = &mailbox {
+                    sqlx::query("UPDATE mailboxes SET is_subscribed = ? WHERE id = ?")
+                        .bind(i64::from(subscribed))
+                        .bind(mailbox_id)
+                        .execute(&mut **transaction)
+                        .await?;
+                    change.record(DataType::Mailbox, mailbox_id, ChangeKind::Updated);
+                }
+                Ok(Attempt::Commit(currently_subscribed != subscribed))
+            },
         )
-        .await?;
-    }
-    transaction.commit().await?;
-    Ok(Some(currently_subscribed != subscribed))
+        .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "single transaction attempt for STORE flags"
-)]
 async fn try_store_flags(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     mailbox_id: &str,
     uids: &[Uid],
@@ -1381,28 +1358,18 @@ async fn try_store_flags(
             messages: updates.into_iter().map(|delta| delta.stored).collect(),
         }));
     }
-    let new_change = account.change_counter + 1;
-    let new_change_u64 = counter_u64(new_change)?;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    apply_flag_deltas(
-        &mut transaction,
-        mail_account_id,
-        mailbox_id,
-        new_change,
-        &updates,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(Some(StoreFlagsResult {
-        found: true,
-        changed: true,
-        change_counter: new_change_u64,
-        messages: updates.into_iter().map(|delta| delta.stored).collect(),
-    }))
+    account
+        .counter
+        .write(connection, async |transaction, change| {
+            apply_flag_deltas(transaction, mailbox_id, change, &updates).await?;
+            Ok(Attempt::Commit(StoreFlagsResult {
+                found: true,
+                changed: true,
+                change_counter: counter_u64(change.number())?,
+                messages: updates.into_iter().map(|delta| delta.stored).collect(),
+            }))
+        })
+        .await
 }
 
 struct LoadedFlagEntry {
@@ -1521,9 +1488,8 @@ fn compute_flag_delta(
 
 async fn apply_flag_deltas(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
     mailbox_id: &str,
-    new_change: i64,
+    change: &mut MailAccountChange,
     deltas: &[FlagDelta],
 ) -> Result<(), sqlx::Error> {
     let mut count_mailboxes = BTreeSet::new();
@@ -1534,7 +1500,7 @@ async fn apply_flag_deltas(
                  WHERE mailbox_id = ? AND uid = ?",
             )
             .bind(i64::from(delta.stored.deleted))
-            .bind(new_change)
+            .bind(change.number())
             .bind(mailbox_id)
             .bind(i64::from(delta.stored.uid.get()))
             .execute(&mut **transaction)
@@ -1547,15 +1513,7 @@ async fn apply_flag_deltas(
                 .execute(&mut **transaction)
                 .await?;
             insert_keywords(transaction, &delta.message_id, &delta.stored.keywords).await?;
-            record_change(
-                transaction,
-                mail_account_id,
-                new_change,
-                DataType::Email,
-                &delta.message_id,
-                "updated",
-            )
-            .await?;
+            change.record(DataType::Email, &delta.message_id, ChangeKind::Updated);
             if delta.seen_changed {
                 let mailboxes = sqlx::query_scalar::<_, String>(
                     "SELECT mailbox_id FROM mailbox_messages WHERE message_id = ?",
@@ -1568,15 +1526,7 @@ async fn apply_flag_deltas(
         }
     }
     for mb_id in count_mailboxes {
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            &mb_id,
-            "counts",
-        )
-        .await?;
+        change.record(DataType::Mailbox, &mb_id, ChangeKind::Counts);
     }
     Ok(())
 }
@@ -1613,44 +1563,41 @@ async fn try_transfer_messages(
         load_mailbox_message_ids(connection, &destination.id).await?
     };
     let count = i64::try_from(entries.len()).expect("entry count fits in i64");
-    let new_change = account.change_counter + 1;
-    let new_change_u64 = counter_u64(new_change)?;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    let uid_guard =
-        sqlx::query("UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ? AND uid_next = ?")
+    account
+        .counter
+        .write(connection, async |transaction, change| {
+            let uid_guard = sqlx::query(
+                "UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ? AND uid_next = ?",
+            )
             .bind(count)
             .bind(&destination.id)
             .bind(destination.uid_next)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
-    if uid_guard.rows_affected() != 1 {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    let (source_uids, destination_uids) = apply_transfer(
-        &mut transaction,
-        mail_account_id,
-        new_change,
-        source,
-        destination,
-        &entries,
-        &existing_in_dest,
-        fallback_message_ids,
-        remove_source,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(Some(TransferOutcome::Completed {
-        destination_uid_validity: dest_uid_validity,
-        source_uids,
-        destination_uids,
-        change_counter: new_change_u64,
-        changed: true,
-    }))
+            if uid_guard.rows_affected() != 1 {
+                return Ok(Attempt::Conflict);
+            }
+            let (source_uids, destination_uids) = apply_transfer(
+                transaction,
+                mail_account_id,
+                change,
+                source,
+                destination,
+                &entries,
+                &existing_in_dest,
+                fallback_message_ids,
+                remove_source,
+            )
+            .await?;
+            Ok(Attempt::Commit(TransferOutcome::Completed {
+                destination_uid_validity: dest_uid_validity,
+                source_uids,
+                destination_uids,
+                change_counter: counter_u64(change.number())?,
+                changed: true,
+            }))
+        })
+        .await
 }
 
 struct TransferEntry {
@@ -1711,7 +1658,7 @@ async fn load_mailbox_message_ids(
 async fn apply_transfer(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     destination: &MailboxRowInfo,
     entries: &[TransferEntry],
@@ -1728,7 +1675,7 @@ async fn apply_transfer(
         let target_message_id = transfer_single_entry(
             transaction,
             mail_account_id,
-            new_change,
+            change,
             source,
             destination,
             entry,
@@ -1745,22 +1692,14 @@ async fn apply_transfer(
         .bind(&destination.id)
         .bind(&target_message_id)
         .bind(new_uid_i64)
-        .bind(new_change)
+        .bind(change.number())
         .bind(i64::from(entry.deleted))
         .execute(&mut **transaction)
         .await?;
         source_uids.push(entry.uid);
         destination_uids.push(new_uid);
     }
-    record_transfer_mailbox_changes(
-        transaction,
-        mail_account_id,
-        new_change,
-        &source.id,
-        &destination.id,
-        remove_source,
-    )
-    .await?;
+    record_transfer_mailbox_changes(change, &source.id, &destination.id, remove_source);
     Ok((source_uids, destination_uids))
 }
 
@@ -1771,7 +1710,7 @@ async fn apply_transfer(
 async fn transfer_single_entry(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     destination: &MailboxRowInfo,
     entry: &TransferEntry,
@@ -1790,15 +1729,7 @@ async fn transfer_single_entry(
     let needs_duplicate = (source.id == destination.id && !remove_source)
         || existing_in_dest.contains(&entry.message_id);
     if !needs_duplicate {
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Email,
-            &entry.message_id,
-            "updated",
-        )
-        .await?;
+        change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
         return Ok(entry.message_id.clone());
     }
     let duplicate_id = fallback_iter
@@ -1807,69 +1738,26 @@ async fn transfer_single_entry(
     let new_id_str = duplicate_id.to_string();
     let thread_id =
         duplicate_message(transaction, mail_account_id, &entry.message_id, &new_id_str).await?;
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Email,
-        &new_id_str,
-        "created",
-    )
-    .await?;
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Thread,
-        &thread_id,
-        "updated",
-    )
-    .await?;
+    change.record(DataType::Email, &new_id_str, ChangeKind::Created);
+    change.record(DataType::Thread, &thread_id, ChangeKind::Updated);
     if remove_source {
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Email,
-            &entry.message_id,
-            "updated",
-        )
-        .await?;
+        change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
     }
     Ok(new_id_str)
 }
 
-async fn record_transfer_mailbox_changes(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    new_change: i64,
+fn record_transfer_mailbox_changes(
+    change: &mut MailAccountChange,
     source_id: &str,
     destination_id: &str,
     remove_source: bool,
-) -> Result<(), sqlx::Error> {
+) {
     if remove_source {
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            source_id,
-            "counts",
-        )
-        .await?;
+        change.record(DataType::Mailbox, source_id, ChangeKind::Counts);
     }
     if !remove_source || destination_id != source_id {
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Mailbox,
-            destination_id,
-            "counts",
-        )
-        .await?;
+        change.record(DataType::Mailbox, destination_id, ChangeKind::Counts);
     }
-    Ok(())
 }
 
 async fn duplicate_message(
@@ -1949,46 +1837,30 @@ async fn try_expunge_mailbox(
             expunged_uids: Vec::new(),
         }));
     }
-    let new_change = account.change_counter + 1;
-    let new_change_u64 = counter_u64(new_change)?;
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await? {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    let mut expunged_uids = Vec::with_capacity(targets.len());
-    let mut removed_messages = Vec::with_capacity(targets.len());
-    for (uid, message_id, thread_id) in targets {
-        sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ? AND uid = ?")
-            .bind(mailbox_id)
-            .bind(i64::from(uid.get()))
-            .execute(&mut *transaction)
-            .await?;
-        expunged_uids.push(uid);
-        removed_messages.push((message_id, thread_id));
-    }
-    cleanup_removed_messages(
-        &mut transaction,
-        mail_account_id,
-        new_change,
-        &removed_messages,
-    )
-    .await?;
-    record_change(
-        &mut transaction,
-        mail_account_id,
-        new_change,
-        DataType::Mailbox,
-        mailbox_id,
-        "counts",
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(Some(ExpungeResult {
-        found: true,
-        change_counter: new_change_u64,
-        expunged_uids,
-    }))
+    account
+        .counter
+        .write(connection, async |transaction, change| {
+            let mut expunged_uids = Vec::with_capacity(targets.len());
+            let mut removed_messages = Vec::with_capacity(targets.len());
+            for (uid, message_id, thread_id) in targets {
+                sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ? AND uid = ?")
+                    .bind(mailbox_id)
+                    .bind(i64::from(uid.get()))
+                    .execute(&mut **transaction)
+                    .await?;
+                expunged_uids.push(uid);
+                removed_messages.push((message_id, thread_id));
+            }
+            cleanup_removed_messages(transaction, mail_account_id, change, &removed_messages)
+                .await?;
+            change.record(DataType::Mailbox, mailbox_id, ChangeKind::Counts);
+            Ok(Attempt::Commit(ExpungeResult {
+                found: true,
+                change_counter: counter_u64(change.number())?,
+                expunged_uids,
+            }))
+        })
+        .await
 }
 
 async fn load_expunge_targets(
@@ -2036,7 +1908,7 @@ async fn load_expunge_targets(
 async fn cleanup_removed_messages(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    new_change: i64,
+    change: &mut MailAccountChange,
     removed: &[(String, String)],
 ) -> Result<(), sqlx::Error> {
     let mut affected_threads = BTreeSet::new();
@@ -2048,27 +1920,11 @@ async fn cleanup_removed_messages(
         .fetch_one(&mut **transaction)
         .await?;
         if still_in_mailbox {
-            record_change(
-                transaction,
-                mail_account_id,
-                new_change,
-                DataType::Email,
-                message_id,
-                "updated",
-            )
-            .await?;
+            change.record(DataType::Email, message_id, ChangeKind::Updated);
             continue;
         }
         delete_message_rows(transaction, message_id).await?;
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Email,
-            message_id,
-            "destroyed",
-        )
-        .await?;
+        change.record(DataType::Email, message_id, ChangeKind::Destroyed);
         affected_threads.insert(thread_id.clone());
     }
     for thread_id in affected_threads {
@@ -2080,19 +1936,11 @@ async fn cleanup_removed_messages(
         .fetch_one(&mut **transaction)
         .await?;
         let kind = if thread_remains {
-            "updated"
+            ChangeKind::Updated
         } else {
-            "destroyed"
+            ChangeKind::Destroyed
         };
-        record_change(
-            transaction,
-            mail_account_id,
-            new_change,
-            DataType::Thread,
-            &thread_id,
-            kind,
-        )
-        .await?;
+        change.record(DataType::Thread, &thread_id, kind);
     }
     Ok(())
 }
@@ -2124,46 +1972,35 @@ async fn try_append_message(
     thread_id: ThreadId,
     message: &AppendMessage,
 ) -> Result<Option<AppendResult>, sqlx::Error> {
-    let new_change = account.change_counter + 1;
-    let new_change_u64 = counter_u64(new_change)?;
     let uid_validity = u32::try_from(mailbox.uid_validity).map_err(|_err| invalid_value())?;
     let uid = decode_uid(mailbox.uid_next)?;
     let message_id = message.id.to_string();
-    let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-    let uid_guard = increment_uid_next(&mut transaction, &mailbox.id, mailbox.uid_next).await?;
-    if !guard_change_counter(&mut transaction, mail_account_id, account.change_counter).await?
-        || uid_guard.rows_affected() != 1
-    {
-        transaction.rollback().await?;
-        return Ok(None);
-    }
-    insert_appended_message_rows(
-        &mut transaction,
-        mail_account_id,
-        &mailbox.id,
-        mailbox.uid_next,
-        new_change,
-        thread_id,
-        &message_id,
-        message,
-    )
-    .await?;
-    record_append_changes(
-        &mut transaction,
-        mail_account_id,
-        new_change,
-        &mailbox.id,
-        thread_id,
-        message.id,
-        &message_id,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(Some(AppendResult::Appended {
-        uid_validity,
-        uid,
-        change_counter: new_change_u64,
-    }))
+    account
+        .counter
+        .write(connection, async |transaction, change| {
+            let uid_guard = increment_uid_next(transaction, &mailbox.id, mailbox.uid_next).await?;
+            if uid_guard.rows_affected() != 1 {
+                return Ok(Attempt::Conflict);
+            }
+            insert_appended_message_rows(
+                transaction,
+                mail_account_id,
+                &mailbox.id,
+                mailbox.uid_next,
+                change.number(),
+                thread_id,
+                &message_id,
+                message,
+            )
+            .await?;
+            record_append_changes(change, &mailbox.id, thread_id, message.id, &message_id);
+            Ok(Attempt::Commit(AppendResult::Appended {
+                uid_validity,
+                uid,
+                change_counter: counter_u64(change.number())?,
+            }))
+        })
+        .await
 }
 
 #[expect(
@@ -2229,81 +2066,21 @@ async fn insert_appended_message_rows(
     Ok(())
 }
 
-async fn record_append_changes(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    new_change: i64,
+fn record_append_changes(
+    change: &mut MailAccountChange,
     mailbox_id: &str,
     thread_id: ThreadId,
     raw_message_id: MessageId,
     message_id: &str,
-) -> Result<(), sqlx::Error> {
+) {
     let thread_kind = if thread_id == ThreadId::from(raw_message_id) {
-        "created"
+        ChangeKind::Created
     } else {
-        "updated"
+        ChangeKind::Updated
     };
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Email,
-        message_id,
-        "created",
-    )
-    .await?;
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Thread,
-        &thread_id.to_string(),
-        thread_kind,
-    )
-    .await?;
-    record_change(
-        transaction,
-        mail_account_id,
-        new_change,
-        DataType::Mailbox,
-        mailbox_id,
-        "counts",
-    )
-    .await
-}
-
-async fn guard_change_counter(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    expected_counter: i64,
-) -> Result<bool, sqlx::Error> {
-    let result =
-        increment_change_counter(transaction, mail_account_id.as_str(), expected_counter).await?;
-    Ok(result.rows_affected() == 1)
-}
-
-async fn record_change(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    change: i64,
-    data_type: DataType,
-    entity_id: &str,
-    kind: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO changes (mail_account_id, change, data_type, entity_id, kind)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (mail_account_id, change, data_type, entity_id)
-         DO UPDATE SET kind = excluded.kind",
-    )
-    .bind(mail_account_id.as_str())
-    .bind(change)
-    .bind(data_type.as_str())
-    .bind(entity_id)
-    .bind(kind)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
+    change.record(DataType::Email, message_id, ChangeKind::Created);
+    change.record(DataType::Thread, thread_id.to_string(), thread_kind);
+    change.record(DataType::Mailbox, mailbox_id, ChangeKind::Counts);
 }
 
 async fn insert_keywords(
@@ -2489,8 +2266,4 @@ fn decode_uid(uid: i64) -> Result<Uid, sqlx::Error> {
 
 fn invalid_value() -> sqlx::Error {
     sqlx::Error::Protocol("invalid value in the instance database".into())
-}
-
-fn conflict_error() -> WriteMailError {
-    sqlx::Error::Protocol("write kept conflicting with other writes".into()).into()
 }

@@ -1,5 +1,7 @@
 //! Exercise message delivery against real SQLite files and a real directory.
 
+mod support;
+
 use std::collections::BTreeSet;
 
 use haku_core::{
@@ -9,6 +11,7 @@ use haku_core::{
 use haku_storage::{
     DeliveryFingerprint, InstanceDatabases, InstanceId, MessageStorage, NewMessage,
 };
+use support::{make_every_change_counter_guard_lose, open_instance_database};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -88,16 +91,16 @@ async fn exhausted_uid_range_rejects_delivery_without_writing() -> TestResult {
         .bind(i64::from(u32::MAX) + 1)
         .execute(&mut connection)
         .await?;
-    assert!(
-        databases
-            .deliver_message(
-                instance(INSTANCE),
-                &address(),
-                &message(1, "a", "<1@x>", &[])
-            )
-            .await
-            .is_err()
-    );
+    let error = databases
+        .deliver_message(
+            instance(INSTANCE),
+            &address(),
+            &message(1, "a", "<1@x>", &[]),
+        )
+        .await
+        .err()
+        .ok_or("the UID range is exhausted")?;
+    assert!(!error.is_conflict(), "{error}");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
         .fetch_one(&mut connection)
         .await?;
@@ -363,5 +366,29 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
         Some(key.clone())
     );
     assert_eq!(storage.get(instance_id, &key).await?, bytes);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_that_keeps_losing_to_other_writes_reports_a_conflict() -> TestResult {
+    let (directory, databases) = seeded().await?;
+    make_every_change_counter_guard_lose(directory.path(), instance(INSTANCE)).await?;
+
+    let error = databases
+        .deliver_message(
+            instance(INSTANCE),
+            &address(),
+            &message(1, "a", "<1@x>", &[]),
+        )
+        .await
+        .err()
+        .ok_or("delivery cannot win the change counter")?;
+
+    assert!(error.is_conflict(), "{error}");
+    let mut connection = open_instance_database(directory.path(), instance(INSTANCE)).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(count, 0);
     Ok(())
 }
