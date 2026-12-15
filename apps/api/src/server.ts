@@ -5,10 +5,10 @@ import { billingStorageQuotaApi } from "@haku/sdk/billing-storage-quotas-contrac
 import { StorageQuotaAuthorization, storageQuotaApi } from "@haku/sdk/storage-quotas-contract";
 import { Data, Effect, Layer, Option, Redacted } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
-import { HttpApiBuilder, HttpApiError } from "effect/http-api";
+import { HttpApiBuilder } from "effect/http-api";
 
 import { runCommand } from "./command";
-import { constantTimeEqual } from "./authorization";
+import { bearerCheck, constantTimeEqual } from "./authorization";
 import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
 import { billingSecretSetting, controlPlaneConfig, registryUrl, storageApiBind } from "./config";
 import { registryLayer } from "./database";
@@ -22,12 +22,23 @@ class ManagementApiFailed extends Data.TaggedError("ManagementApiFailed")<{
 }> {}
 
 const authorize = (secret: Redacted.Redacted<string>) =>
-  Layer.succeed(StorageQuotaAuthorization, {
-    bearer: (response, { credential }) =>
-      constantTimeEqual(Redacted.value(credential), Redacted.value(secret))
-        ? response
-        : Effect.fail(new HttpApiError.Unauthorized()),
-  });
+  Layer.succeed(StorageQuotaAuthorization, { bearer: bearerCheck(Option.some(secret)) });
+
+/**
+ * Answers a request that failed outside the handlers, and logs only the failure's name:
+ * the error's message can carry request data.
+ */
+function reportRequestFailure(error: unknown) {
+  Effect.runSync(
+    Effect.logError("Management API request failed").pipe(
+      Effect.annotateLogs({
+        event: "management_api_request_failed",
+        failure: error instanceof Error ? error.name : typeof error,
+      }),
+    ),
+  );
+  return Response.json({ error: "Storage Quota request failed" }, { status: 500 });
+}
 
 await runCommand(
   Effect.gen(function* () {
@@ -75,7 +86,7 @@ await runCommand(
           port: Number(bind.port),
           maxRequestBodySize: maxRequestBytes,
           fetch: (request) => app.handler(request),
-          error: () => Response.json({ error: "Storage Quota request failed" }, { status: 500 }),
+          error: reportRequestFailure,
         }),
       catch: (cause) =>
         new ManagementApiFailed({ message: "Could not bind the management API", cause }),
