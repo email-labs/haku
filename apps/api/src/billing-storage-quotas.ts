@@ -9,9 +9,9 @@ import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
+import { bearerCheck } from "./authorization";
 import { Registry } from "./database";
 import { instances } from "./schema";
-import { constantTimeEqual } from "./authorization";
 import { storageQuotaOperationFailed } from "./storage-quotas";
 
 type BillingRequest = typeof billingStorageQuotaRequest.Type;
@@ -44,7 +44,7 @@ export const billingStorageQuotaHandlers = HttpApiBuilder.group(
     handlers.handle("manage", ({ payload }) =>
       execute(payload).pipe(
         Effect.catchTags({
-          EffectDrizzleQueryError: () => storageQuotaOperationFailed,
+          EffectDrizzleQueryError: storageQuotaOperationFailed,
         }),
       ),
     ),
@@ -52,10 +52,4 @@ export const billingStorageQuotaHandlers = HttpApiBuilder.group(
 
 /** Accepts only the billing secret. Without one configured, every request is refused. */
 export const authorizeBilling = (secret: Option.Option<Redacted.Redacted<string>>) =>
-  Layer.succeed(BillingAuthorization, {
-    bearer: (response, { credential }) =>
-      Option.isSome(secret) &&
-      constantTimeEqual(Redacted.value(credential), Redacted.value(secret.value))
-        ? response
-        : Effect.fail(new HttpApiError.Unauthorized()),
-  });
+  Layer.succeed(BillingAuthorization, { bearer: bearerCheck(secret) });

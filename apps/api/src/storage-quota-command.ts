@@ -21,11 +21,11 @@ const limit = (value: string | undefined) => {
   );
 };
 
-const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* () {
+const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: readonly string[]) {
   const { values, positionals } = yield* Effect.try({
     try: () =>
       parseArgs({
-        args: process.argv.slice(2),
+        args: [...args],
         allowPositionals: true,
         options: {
           instance: { type: "string" },
@@ -60,8 +60,9 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* () {
 
 await runCommand(
   Effect.gen(function* () {
-    const { action, instance, address, limitBytes, mailAccountDefaultBytes } =
-      yield* parseCommand();
+    const { action, instance, address, limitBytes, mailAccountDefaultBytes } = yield* parseCommand(
+      process.argv.slice(2),
+    );
     const url = yield* storageApiUrl;
     const secret = yield* controlPlaneSecretSetting;
     const sdk = storageQuotaEffects(url, secret);
