@@ -82,6 +82,8 @@ pub enum SetErrorKind {
     Forbidden,
     /// A value exceeds a server size limit.
     TooLarge,
+    /// A Storage Quota refused the write.
+    OverQuota,
     /// The ID does not match an existing object.
     NotFound,
     /// A `PatchObject` is malformed or conflicts with another path.
@@ -128,6 +130,12 @@ impl SetError {
     #[must_use]
     pub fn too_large(description: impl Into<String>) -> Self {
         Self::described(SetErrorKind::TooLarge, description)
+    }
+
+    /// Creates an `overQuota` error.
+    #[must_use]
+    pub fn over_quota(description: impl Into<String>) -> Self {
+        Self::described(SetErrorKind::OverQuota, description)
     }
 
     /// Creates a `notFound` error.
@@ -205,6 +213,7 @@ impl fmt::Display for SetErrorKind {
         let name = match self {
             Self::Forbidden => "forbidden",
             Self::TooLarge => "tooLarge",
+            Self::OverQuota => "overQuota",
             Self::NotFound => "notFound",
             Self::InvalidPatch => "invalidPatch",
             Self::WillDestroy => "willDestroy",
@@ -842,9 +851,26 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        SetErrorKind, parse_email_import, parse_email_patch, parse_mailbox_create,
+        SetError, SetErrorKind, parse_email_import, parse_email_patch, parse_mailbox_create,
         parse_mailbox_patch, resolve_creation_id, validate_keyword,
     };
+
+    #[test]
+    fn over_quota_serializes_with_the_standard_error_type() -> Result<(), serde_json::Error> {
+        let error = SetError::over_quota("the mail account's storage is full");
+        assert_eq!(
+            serde_json::to_value(&error)?,
+            json!({
+                "type": "overQuota",
+                "description": "the mail account's storage is full",
+            })
+        );
+        assert_eq!(
+            error.to_string(),
+            "overQuota: the mail account's storage is full"
+        );
+        Ok(())
+    }
 
     #[test]
     fn keyword_validation_follows_rfc_8621() {

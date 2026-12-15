@@ -274,12 +274,12 @@ impl Compute {
         instance_id: InstanceId,
         sender: &EmailAddress,
     ) -> Result<SubmissionStorageLimits, SubmissionRejection> {
-        let (mail_account, instance) = storage_limits(self, instance_id, sender)
+        let limits = storage_limits(&self.registry, instance_id, sender)
             .await
             .map_err(|_status| SubmissionRejection::Unavailable)?;
         Ok(SubmissionStorageLimits {
-            mail_account,
-            instance,
+            mail_account: limits.mail_account,
+            instance: limits.instance,
         })
     }
 

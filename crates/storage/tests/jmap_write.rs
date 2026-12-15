@@ -634,3 +634,176 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
     assert_eq!(s.databases.instance_storage_usage(instance).await?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResult {
+    use haku_storage::{StorageLimits, StorageQuotaScope};
+
+    let s = seeded().await?;
+    let instance = instance(1);
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    let limits = StorageLimits {
+        mail_account: Some(0),
+        instance: Some(512),
+    };
+    let first = key(99);
+    for _ in 0..2 {
+        s.databases
+            .record_upload_with_limits(
+                instance,
+                &s.account,
+                &first,
+                512,
+                "message/rfc822",
+                now,
+                limits,
+            )
+            .await?;
+    }
+    let second = key(100);
+    let refusal = s
+        .databases
+        .record_upload_with_limits(
+            instance,
+            &s.account,
+            &second,
+            512,
+            "message/rfc822",
+            now,
+            limits,
+        )
+        .await
+        .expect_err("a second distinct blob exceeds the Instance limit");
+    assert_eq!(
+        refusal.storage_quota_scope(),
+        Some(StorageQuotaScope::Instance)
+    );
+    assert!(
+        !s.databases
+            .mail_account_has_blob(instance, &s.account, &second, now)
+            .await?
+    );
+    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases
+            .mail_account_storage_usage(instance, &address("user"))
+            .await?,
+        Some(0)
+    );
+
+    s.databases
+        .record_upload(
+            instance,
+            &s.account,
+            &first,
+            512,
+            "message/rfc822",
+            now - UPLOAD_RETENTION_SECONDS,
+        )
+        .await?;
+    s.databases
+        .record_upload_with_limits(
+            instance,
+            &s.account,
+            &second,
+            512,
+            "message/rfc822",
+            now,
+            limits,
+        )
+        .await?;
+    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert!(
+        !s.databases
+            .mail_account_has_blob(instance, &s.account, &first, now)
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResult {
+    use haku_storage::{EmailImportFailure, StorageLimits, StorageQuotaScope};
+
+    let s = seeded().await?;
+    let instance = instance(1);
+    let item = |id, blob| ImportEmailInput {
+        imap_metadata: haku_core::message::ImapMetadata::default(),
+        creation_id: format!("e{id}"),
+        assigned_id: msg_id(id),
+        blob_id: key(blob),
+        mailbox_ids: vec![s.inbox_id.clone()],
+        keywords: Vec::new(),
+        size: 512,
+        received_at: 1_700_000_000,
+        subject: None,
+        header_message_id: None,
+        references: Vec::new(),
+        headers: Vec::new(),
+        sent_date: None,
+    };
+    let limits = StorageLimits {
+        mail_account: Some(1024),
+        instance: Some(512),
+    };
+    let imported = s
+        .databases
+        .import_emails_with_limits(
+            instance,
+            &s.account,
+            Some(0),
+            &[item(101, 99), item(102, 100), item(103, 99)],
+            limits,
+        )
+        .await?;
+    assert_eq!(
+        imported
+            .created
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["e101", "e103"]
+    );
+    assert_eq!(
+        imported.not_created,
+        [(
+            "e102".into(),
+            EmailImportFailure::OverStorageQuota(StorageQuotaScope::Instance)
+        )],
+    );
+
+    let edited = s
+        .databases
+        .set_emails_with_limits(
+            instance,
+            &s.account,
+            &EmailSetRequest {
+                if_in_state: Some(imported.new_state),
+                creates: vec![item(104, 99)],
+                updates: Vec::new(),
+                destroys: Vec::new(),
+            },
+            limits,
+        )
+        .await?;
+    assert_eq!(edited.old_state, edited.new_state);
+    assert_eq!(
+        edited.not_created,
+        [(
+            "e104".into(),
+            EmailImportFailure::OverStorageQuota(StorageQuotaScope::MailAccount)
+        )],
+    );
+    assert_eq!(s.databases.instance_storage_usage(instance).await?, 512);
+    assert_eq!(
+        s.databases
+            .mail_account_storage_usage(instance, &address("user"))
+            .await?,
+        Some(1024)
+    );
+    Ok(())
+}

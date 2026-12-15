@@ -1044,6 +1044,10 @@ pub enum AppendOutcome {
     MailboxNotFound,
     /// The message exceeds the server's size limit.
     MessageTooLarge,
+    /// The Mail Account's Storage Quota was reached.
+    MailAccountOverStorageQuota,
+    /// The Instance's Storage Quota was reached.
+    InstanceOverStorageQuota,
 }
 
 /// Metadata and header search criteria sent to [`SEARCH_MAILBOX_PATH`].

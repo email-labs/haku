@@ -296,6 +296,10 @@ pub enum AppendResult {
     MailboxNotFound,
     /// The message exceeded the maximum allowed size (`[TOOBIG]`).
     MessageTooLarge,
+    /// The Mail Account's Storage Quota was reached (`[OVERQUOTA]`).
+    MailAccountOverStorageQuota,
+    /// The Instance's Storage Quota was reached (`[OVERQUOTA]`).
+    InstanceOverStorageQuota,
     /// Mail data was temporarily unavailable.
     Unavailable,
 }
@@ -1050,6 +1054,16 @@ impl Session {
             }
             AppendResult::MessageTooLarge => {
                 self.reply(format!("{tag} NO [TOOBIG] Message exceeds maximum size"));
+            }
+            AppendResult::MailAccountOverStorageQuota => {
+                self.reply(format!(
+                    "{tag} NO [OVERQUOTA] The mail account's storage is full"
+                ));
+            }
+            AppendResult::InstanceOverStorageQuota => {
+                self.reply(format!(
+                    "{tag} NO [OVERQUOTA] The organization's storage is full"
+                ));
             }
             AppendResult::Unavailable => self.unavailable(&tag),
         }

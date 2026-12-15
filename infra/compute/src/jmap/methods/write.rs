@@ -20,7 +20,7 @@ use haku_protocol::jmap::{
 use haku_storage::{
     CreateMailboxInput, EmailImportFailure, EmailPatchInput, EmailSetFailure, EmailSetRequest,
     ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest, MessageObjectKey,
-    UpdateEmailInput, UpdateMailboxInput,
+    StorageLimits, UpdateEmailInput, UpdateMailboxInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -189,9 +189,17 @@ impl Reader<'_> {
             updates: update_inputs,
             destroys,
         };
+        let storage_limits = self
+            .creation_storage_limits(!request.creates.is_empty())
+            .await?;
         let result = self
             .databases
-            .set_emails(self.instance_id, self.mail_account_id, &request)
+            .set_emails_with_limits(
+                self.instance_id,
+                self.mail_account_id,
+                &request,
+                storage_limits,
+            )
             .await
             .map_err(|error| map_write_error(&error, "cannot update messages"))?;
 
@@ -251,9 +259,16 @@ impl Reader<'_> {
             collect_prepared(&mut inputs, &mut not_created, creation_id, item)?;
         }
 
+        let storage_limits = self.creation_storage_limits(!inputs.is_empty()).await?;
         let result = self
             .databases
-            .import_emails(self.instance_id, self.mail_account_id, if_in_state, &inputs)
+            .import_emails_with_limits(
+                self.instance_id,
+                self.mail_account_id,
+                if_in_state,
+                &inputs,
+                storage_limits,
+            )
             .await
             .map_err(|error| map_write_error(&error, "cannot import messages"))?;
 
@@ -270,6 +285,25 @@ impl Reader<'_> {
             not_created,
         }
         .into_arguments())
+    }
+
+    async fn creation_storage_limits(
+        &self,
+        has_creates: bool,
+    ) -> Result<StorageLimits, MethodError> {
+        let Some(registry) = self.registry.filter(|_| has_creates) else {
+            return Ok(StorageLimits::default());
+        };
+        let address = self
+            .databases
+            .mail_account_address(self.instance_id, self.mail_account_id)
+            .await
+            .map_err(|cause| {
+                server_fail_caused_by("cannot read the Mail Account address", cause)
+            })?;
+        crate::delivery::storage_limits(registry, self.instance_id, &address)
+            .await
+            .map_err(|_status| MethodError::new(MethodErrorKind::ServerFail))
     }
 
     async fn prepare_import(
@@ -552,6 +586,7 @@ fn record_creation_failures(
             EmailImportFailure::UnknownMailbox(id) => {
                 SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
             }
+            EmailImportFailure::OverStorageQuota(scope) => SetError::over_quota(scope.to_string()),
         };
         insert_set_error(failures, id, &error);
     }
@@ -762,5 +797,44 @@ fn email_failure_to_set_error(failure: &EmailSetFailure) -> SetError {
         EmailSetFailure::UnknownMailbox(id) => {
             SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use haku_storage::{EmailImportFailure, StorageQuotaScope};
+    use serde_json::{Map, json};
+
+    use super::record_creation_failures;
+
+    #[test]
+    fn creations_refused_by_a_storage_quota_report_over_quota() {
+        let mut failures = Map::new();
+        record_creation_failures(
+            &mut failures,
+            vec![
+                (
+                    "mine".to_owned(),
+                    EmailImportFailure::OverStorageQuota(StorageQuotaScope::MailAccount),
+                ),
+                (
+                    "ours".to_owned(),
+                    EmailImportFailure::OverStorageQuota(StorageQuotaScope::Instance),
+                ),
+            ],
+        );
+        assert_eq!(
+            serde_json::Value::Object(failures),
+            json!({
+                "mine": {
+                    "type": "overQuota",
+                    "description": "The mail account's storage is full",
+                },
+                "ours": {
+                    "type": "overQuota",
+                    "description": "The organization's storage is full",
+                },
+            })
+        );
     }
 }
