@@ -66,7 +66,7 @@ pub(crate) async fn check_recipient(
         .zip(storage_limit)
         .is_some_and(|(size, limit)| exceeds_limit(used, size, limit))
     {
-        RecipientCheck::MailAccountOverQuota
+        RecipientCheck::MailAccountOverStorageQuota
     } else if let Some((size, limit)) = request.declared_size.zip(instance_storage_limit) {
         let used = compute
             .databases
@@ -76,7 +76,7 @@ pub(crate) async fn check_recipient(
                 internal_error_caused_by("cannot read instance storage usage", cause)
             })?;
         if exceeds_limit(used, size, limit) {
-            RecipientCheck::InstanceOverQuota
+            RecipientCheck::InstanceOverStorageQuota
         } else {
             RecipientCheck::Accepted
         }
@@ -109,7 +109,7 @@ pub(crate) async fn storage_limits(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryError {
     Status(StatusCode),
-    InstanceOverQuota,
+    InstanceOverStorageQuota,
 }
 
 impl From<StatusCode> for DeliveryError {
@@ -122,7 +122,7 @@ impl IntoResponse for DeliveryError {
     fn into_response(self) -> Response {
         match self {
             Self::Status(status) => status.into_response(),
-            Self::InstanceOverQuota => (
+            Self::InstanceOverStorageQuota => (
                 StatusCode::INSUFFICIENT_STORAGE,
                 [(STORAGE_QUOTA_SCOPE_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE)],
             )
@@ -198,8 +198,8 @@ async fn deliver_at(
         .await
         {
             Ok(()) => {}
-            Err(DeliveryError::InstanceOverQuota) => {
-                refusal = Some(DeliveryError::InstanceOverQuota);
+            Err(DeliveryError::InstanceOverStorageQuota) => {
+                refusal = Some(DeliveryError::InstanceOverStorageQuota);
             }
             Err(error @ DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE)) => {
                 refusal.get_or_insert(error);
@@ -293,10 +293,10 @@ async fn store(
         )
         .await
         .map_err(|cause| {
-            if cause.is_mail_account_over_quota() {
+            if cause.is_mail_account_over_storage_quota() {
                 StatusCode::INSUFFICIENT_STORAGE.into()
-            } else if cause.is_instance_over_quota() {
-                DeliveryError::InstanceOverQuota
+            } else if cause.is_instance_over_storage_quota() {
+                DeliveryError::InstanceOverStorageQuota
             } else if cause.is_conflict() {
                 write_conflict_caused_by("cannot store message metadata", cause).into()
             } else {

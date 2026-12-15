@@ -15,7 +15,7 @@ import {
 } from "./storage-quotas-contract";
 
 type InstanceUpdate = typeof instanceStorageQuotaUpdate.Type;
-type QuotaRequest = typeof storageQuotaRequest.Type;
+type StorageQuotaRequest = typeof storageQuotaRequest.Type;
 
 /** Creates the Effect operations for Storage Quota administration. */
 export function storageQuotaEffects(origin: URL, token: Redacted.Redacted<string>) {
@@ -25,7 +25,7 @@ export function storageQuotaEffects(origin: URL, token: Redacted.Redacted<string
     Effect.succeed(token),
   );
 
-  function send<A>(payload: QuotaRequest, schema: Schema.Codec<A, unknown>) {
+  function send<A>(payload: StorageQuotaRequest, schema: Schema.Codec<A, unknown>) {
     return Effect.gen(function* () {
       const client = yield* HttpApiClient.make(storageQuotaApi, { baseUrl: origin });
       const response = yield* client.storageQuotas.manage({ payload });

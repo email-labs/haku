@@ -324,9 +324,9 @@ pub enum RecipientCheck {
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
     /// The declared size would exceed the Mail Account storage limit.
-    MailAccountOverQuota,
+    MailAccountOverStorageQuota,
     /// The declared size would exceed the Instance storage limit.
-    InstanceOverQuota,
+    InstanceOverStorageQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }

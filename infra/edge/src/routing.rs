@@ -63,9 +63,9 @@ pub(crate) enum Route {
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
     /// The declared message size exceeds the available Mail Account storage.
-    MailAccountOverQuota,
+    MailAccountOverStorageQuota,
     /// The declared message size exceeds the available Instance storage.
-    InstanceOverQuota,
+    InstanceOverStorageQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }
@@ -110,7 +110,7 @@ impl Routes {
             if cache.generation == generation
                 && !matches!(
                     route,
-                    Route::MailAccountOverQuota | Route::InstanceOverQuota
+                    Route::MailAccountOverStorageQuota | Route::InstanceOverStorageQuota
                 )
             {
                 cache.store(address.as_str(), route, Instant::now());

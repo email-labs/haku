@@ -214,9 +214,9 @@ impl fmt::Debug for Event {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecipientStatus {
     /// The declared size exceeds the Mail Account storage available.
-    MailAccountOverQuota,
+    MailAccountOverStorageQuota,
     /// The declared size exceeds the Instance storage available.
-    InstanceOverQuota,
+    InstanceOverStorageQuota,
     /// A mail account of a routed domain.
     Accepted,
     /// The domain is routed here but has no such mail account.
@@ -353,8 +353,8 @@ impl Session {
             }
             RecipientStatus::UnknownMailAccount => "550 5.1.1 No such mail account",
             RecipientStatus::RelayDenied => "550 5.7.1 Relaying denied",
-            RecipientStatus::MailAccountOverQuota => MAIL_ACCOUNT_STORAGE_FULL,
-            RecipientStatus::InstanceOverQuota => INSTANCE_STORAGE_FULL,
+            RecipientStatus::MailAccountOverStorageQuota => MAIL_ACCOUNT_STORAGE_FULL,
+            RecipientStatus::InstanceOverStorageQuota => INSTANCE_STORAGE_FULL,
             RecipientStatus::Unavailable => "451 4.4.3 Recipient check failed, try again later",
         };
         self.reply(reply);
