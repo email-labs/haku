@@ -154,6 +154,14 @@ _Avoid_: Blob store, object store
 The raw stored bytes of one email. Copies within one **Instance** can refer to the same **Message Object**.
 _Avoid_: Blob (except in JMAP), raw message file
 
+**Storage Quota**:
+The most bytes of mail a **Mail Account** or an **Instance** may hold, counted in **Message** sizes for a **Mail Account** and distinct **Message Objects** for an **Instance**.
+_Avoid_: Quota (alone), disk limit, mailbox size limit
+
+**Recipient Limit**:
+The most envelope recipients a **Mail Account** or an **Instance** may send to in a rolling 24 hours.
+_Avoid_: Quota, sending quota, rate limit
+
 **Delivery Fingerprint**:
 A hash of a received message that ignores the trace header fields added on each delivery attempt, used to recognise a sender's retry.
 _Avoid_: Dedupe key, message hash
