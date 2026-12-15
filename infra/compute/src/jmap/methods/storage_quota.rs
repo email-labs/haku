@@ -1,5 +1,6 @@
 //! JMAP Storage Quota reporting for the signed-in Mail Account.
 
+use anyhow::Context as _;
 use haku_protocol::jmap::{
     changes::ChangesArguments,
     query::GetArguments,
@@ -42,14 +43,16 @@ impl StorageQuota {
         registry: Option<&sqlx::PgPool>,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-    ) -> Result<Self, sqlx::Error> {
+    ) -> anyhow::Result<Self> {
         let snapshot = databases
             .mail_account_storage_snapshot(instance_id, mail_account_id)
-            .await?;
+            .await
+            .context("cannot read the Mail Account's storage usage")?;
         let limit = match registry {
             Some(registry) => {
                 crate::storage_quotas::limits(registry, instance_id, &snapshot.address)
-                    .await?
+                    .await
+                    .context("cannot read the Mail Account's storage limit")?
                     .mail_account
             }
             None => None,
@@ -96,7 +99,12 @@ impl Reader<'_> {
             self.mail_account_id,
         )
         .await
-        .map_err(|cause| server_fail_caused_by("cannot read Mail Account storage quota", cause))
+        .map_err(|cause| {
+            server_fail_caused_by(
+                "cannot read Mail Account storage quota",
+                format!("{cause:#}"),
+            )
+        })
     }
 
     /// Returns the account Storage Quota with the requested properties.

@@ -2,6 +2,7 @@
 
 mod support;
 
+use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
@@ -12,6 +13,8 @@ use haku_storage::{
     NewMessage, StoreFlagsResult, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
 };
 use support::make_every_change_counter_guard_lose;
+
+const NOW: i64 = 1_800_000_000;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -190,10 +193,20 @@ async fn delete_recreate_and_subscriptions_preserve_imap_rules() -> TestResult {
 #[tokio::test]
 async fn rename_inbox_moves_messages_and_leaves_inbox_empty() -> TestResult {
     let (_dir, db, account) = setup().await?;
-    db.deliver_message(instance(1), &address(), &message(1, "One", 100))
-        .await?;
-    db.deliver_message(instance(1), &address(), &message(2, "Two", 200))
-        .await?;
+    db.deliver_message(
+        instance(1),
+        &address(),
+        &message(1, "One", 100),
+        StorageLimits::default(),
+    )
+    .await?;
+    db.deliver_message(
+        instance(1),
+        &address(),
+        &message(2, "Two", 200),
+        StorageLimits::default(),
+    )
+    .await?;
     db.create_mailbox(instance(1), &account, "INBOX/Keep")
         .await?;
 
@@ -225,14 +238,8 @@ async fn rename_inbox_moves_messages_and_leaves_inbox_empty() -> TestResult {
 #[tokio::test]
 async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
     let (_dir, db, account) = setup().await?;
-    let m1 = db
-        .deliver_message(instance(1), &address(), &message(1, "Alpha", 100))
-        .await?
-        .ok_or("delivered")?;
-    let m2 = db
-        .deliver_message(instance(1), &address(), &message(2, "Beta", 200))
-        .await?
-        .ok_or("delivered")?;
+    let m1 = deliver(&db, &message(1, "Alpha", 100)).await?;
+    let m2 = deliver(&db, &message(2, "Beta", 200)).await?;
     db.create_mailbox(instance(1), &account, "Archive").await?;
     let inbox = db
         .mailbox_contents(instance(1), &account, "INBOX")
@@ -272,6 +279,8 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
             "Archive",
             &[m1.uid, m2.uid],
             &[],
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     assert!(matches!(
@@ -325,11 +334,21 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
 async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
     let (_dir, db, account) = setup().await?;
     let m1 = db
-        .deliver_message(instance(1), &address(), &message(1, "Alpha", 100))
+        .deliver_message(
+            instance(1),
+            &address(),
+            &message(1, "Alpha", 100),
+            StorageLimits::default(),
+        )
         .await?
         .ok_or("delivered")?;
     let m2 = db
-        .deliver_message(instance(1), &address(), &message(2, "Beta", 200))
+        .deliver_message(
+            instance(1),
+            &address(),
+            &message(2, "Beta", 200),
+            StorageLimits::default(),
+        )
         .await?
         .ok_or("delivered")?;
     db.create_mailbox(instance(1), &account, "Archive").await?;
@@ -340,12 +359,14 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .ok_or("INBOX exists")?;
 
     let refused = db
-        .deliver_message_with_limits(
+        .deliver_message(
             instance(1),
             &address(),
             &message(3, "Gamma", 300),
-            Some(200),
-            None,
+            StorageLimits {
+                mail_account: Some(200),
+                instance: None,
+            },
         )
         .await
         .expect_err("the account is already over the lowered limit");
@@ -403,7 +424,7 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
             .await?,
         Some(200)
     );
-    assert_eq!(db.instance_storage_usage(instance(1)).await?, 200);
+    assert_eq!(db.instance_storage_usage(instance(1), NOW).await?, 200);
     Ok(())
 }
 
@@ -437,12 +458,20 @@ async fn append_threads_with_existing_conversation() -> TestResult {
             instance(1),
             &address(),
             &message(1, "Quarterly Plan", 1_796_400_000),
+            StorageLimits::default(),
         )
         .await?
         .ok_or("delivered")?;
     let appended_sample = append_sample(20);
     let appended = db
-        .append_message(instance(1), &account, "INBOX", &appended_sample)
+        .append_message(
+            instance(1),
+            &account,
+            "INBOX",
+            &appended_sample,
+            StorageLimits::default(),
+            NOW,
+        )
         .await?;
     assert!(matches!(appended, AppendResult::Appended { uid: u, .. } if u == uid(2)));
     let thread = db
@@ -459,10 +488,18 @@ async fn plain_sql_search_covers_metadata_and_headers() -> TestResult {
         instance(1),
         &address(),
         &message(1, "Quarterly Plan", 1_796_400_000),
+        StorageLimits::default(),
     )
     .await?;
-    db.append_message(instance(1), &account, "INBOX", &append_sample(20))
-        .await?;
+    db.append_message(
+        instance(1),
+        &account,
+        "INBOX",
+        &append_sample(20),
+        StorageLimits::default(),
+        NOW,
+    )
+    .await?;
     let inbox = db
         .mailbox_contents(instance(1), &account, "INBOX")
         .await?
@@ -544,8 +581,13 @@ async fn plain_sql_search_covers_metadata_and_headers() -> TestResult {
 #[tokio::test]
 async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
     let (_dir, db, owner) = setup().await?;
-    db.deliver_message(instance(1), &address(), &message(1, "Secret", 100))
-        .await?;
+    db.deliver_message(
+        instance(1),
+        &address(),
+        &message(1, "Secret", 100),
+        StorageLimits::default(),
+    )
+    .await?;
     let other: EmailAddress = "other@example.test".parse()?;
     db.create_mail_account(instance(1), &other, "hash").await?;
     let intruder = db
@@ -584,6 +626,8 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
             "INBOX",
             &[uid(1)],
             &[],
+            StorageLimits::default(),
+            NOW,
         )
         .await?,
         TransferOutcome::SourceNotFound
@@ -612,7 +656,7 @@ async fn mailbox_write_that_keeps_losing_to_other_writes_reports_a_conflict() ->
 
 #[tokio::test]
 async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
-    use haku_storage::{StorageLimits, StorageQuotaScope};
+    use haku_storage::StorageQuotaScope;
 
     let (_dir, db, account) = setup().await?;
     let instance = instance(1);
@@ -634,18 +678,18 @@ async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
         ),
     ] {
         let outcome = db
-            .append_message_with_limits(instance, &account, "INBOX", &sample, limits)
+            .append_message(instance, &account, "INBOX", &sample, limits, NOW)
             .await?;
         assert_eq!(outcome, AppendResult::OverStorageQuota(scope));
     }
-    assert_eq!(db.instance_storage_usage(instance).await?, 0);
+    assert_eq!(db.instance_storage_usage(instance, NOW).await?, 0);
     assert_eq!(
         db.mail_account_storage_usage(instance, &address()).await?,
         Some(0)
     );
 
     let outcome = db
-        .append_message_with_limits(
+        .append_message(
             instance,
             &account,
             "INBOX",
@@ -654,13 +698,232 @@ async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
                 mail_account: Some(512),
                 instance: Some(512),
             },
+            NOW,
         )
         .await?;
     assert!(matches!(outcome, AppendResult::Appended { uid: u, .. } if u == uid(1)));
-    assert_eq!(db.instance_storage_usage(instance).await?, 512);
+    assert_eq!(db.instance_storage_usage(instance, NOW).await?, 512);
     assert_eq!(
         db.mail_account_storage_usage(instance, &address()).await?,
         Some(512)
     );
+    Ok(())
+}
+
+/// Delivers to the test Mail Account's INBOX, with no Storage Quota.
+async fn deliver(
+    db: &InstanceDatabases,
+    message: &NewMessage,
+) -> Result<haku_storage::StoredMessage, Box<dyn std::error::Error>> {
+    Ok(db
+        .deliver_message(instance(1), &address(), message, StorageLimits::default())
+        .await?
+        .ok_or("delivered")?)
+}
+
+/// Two delivered Messages, 100 and 200 octets, in the INBOX of a Mail Account that holds 300.
+async fn inbox_holding_300_octets() -> Result<
+    (
+        tempfile::TempDir,
+        InstanceDatabases,
+        MailAccountId,
+        String,
+        Vec<Uid>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let (directory, db, account) = setup().await?;
+    let mut uids = Vec::new();
+    for (id, subject, received_at) in [(1, "Alpha", 100), (2, "Beta", 200)] {
+        let stored = db
+            .deliver_message(
+                instance(1),
+                &address(),
+                &message(id, subject, received_at),
+                StorageLimits::default(),
+            )
+            .await?
+            .ok_or("delivered")?;
+        uids.push(stored.uid);
+    }
+    let inbox = db
+        .mailbox_contents(instance(1), &account, "INBOX")
+        .await?
+        .ok_or("INBOX exists")?;
+    Ok((directory, db, account, inbox.id, uids))
+}
+
+fn spare_message_id() -> Vec<MessageId> {
+    vec![MessageId::from(uuid::Uuid::from_u128(99))]
+}
+
+#[tokio::test]
+async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_nothing()
+-> TestResult {
+    use haku_storage::StorageQuotaScope;
+
+    let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
+    for (limits, scope) in [
+        (
+            StorageLimits {
+                mail_account: Some(399),
+                instance: None,
+            },
+            StorageQuotaScope::MailAccount,
+        ),
+        (
+            StorageLimits {
+                mail_account: None,
+                instance: Some(299),
+            },
+            StorageQuotaScope::Instance,
+        ),
+    ] {
+        // Copying into the same mailbox duplicates the 100-octet Message.
+        let outcome = db
+            .copy_messages(
+                instance(1),
+                &account,
+                &inbox,
+                "INBOX",
+                &uids[..1],
+                &spare_message_id(),
+                limits,
+                NOW,
+            )
+            .await?;
+        assert_eq!(outcome, TransferOutcome::OverStorageQuota(scope));
+    }
+    let contents = db
+        .mailbox_contents(instance(1), &account, "INBOX")
+        .await?
+        .ok_or("INBOX exists")?;
+    assert_eq!(contents.messages.len(), 2);
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(300)
+    );
+
+    let fits = db
+        .copy_messages(
+            instance(1),
+            &account,
+            &inbox,
+            "INBOX",
+            &uids[..1],
+            &spare_message_id(),
+            StorageLimits {
+                mail_account: Some(400),
+                instance: Some(300),
+            },
+            NOW,
+        )
+        .await?;
+    assert!(
+        matches!(
+            fits,
+            TransferOutcome::Completed { ref destination_uids, .. } if destination_uids == &[uid(3)]
+        ),
+        "a refused copy leaves the next UID available: {fits:?}"
+    );
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(400)
+    );
+    assert_eq!(db.instance_storage_usage(instance(1), NOW).await?, 300);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_into_another_mailbox_shares_the_message_so_a_full_mail_account_allows_it()
+-> TestResult {
+    let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
+    db.create_mailbox(instance(1), &account, "Archive").await?;
+
+    let outcome = db
+        .copy_messages(
+            instance(1),
+            &account,
+            &inbox,
+            "Archive",
+            &uids,
+            &[],
+            StorageLimits {
+                mail_account: Some(300),
+                instance: Some(300),
+            },
+            NOW,
+        )
+        .await?;
+
+    assert!(matches!(
+        outcome,
+        TransferOutcome::Completed { changed: true, .. }
+    ));
+    assert_eq!(
+        db.mail_account_storage_usage(instance(1), &address())
+            .await?,
+        Some(300)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_full() -> TestResult {
+    use haku_storage::StorageQuotaScope;
+
+    let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
+    db.create_mailbox(instance(1), &account, "Archive").await?;
+    let unlimited = StorageLimits::default();
+    db.copy_messages(
+        instance(1),
+        &account,
+        &inbox,
+        "Archive",
+        &uids[..1],
+        &[],
+        unlimited,
+        NOW,
+    )
+    .await?;
+
+    let outcome = db
+        .copy_messages(
+            instance(1),
+            &account,
+            &inbox,
+            "Archive",
+            &uids[..1],
+            &spare_message_id(),
+            StorageLimits {
+                mail_account: Some(300),
+                instance: None,
+            },
+            NOW,
+        )
+        .await?;
+
+    assert_eq!(
+        outcome,
+        TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_move_is_never_refused_for_storage() -> TestResult {
+    let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
+    db.create_mailbox(instance(1), &account, "Archive").await?;
+
+    let outcome = db
+        .move_messages(instance(1), &account, &inbox, "Archive", &uids, &[])
+        .await?;
+
+    assert!(matches!(
+        outcome,
+        TransferOutcome::Completed { changed: true, .. }
+    ));
     Ok(())
 }

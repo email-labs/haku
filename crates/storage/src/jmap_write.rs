@@ -4,13 +4,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use haku_core::{
     message::{MessageId, ThreadId},
+    storage_quota::{StorageLimits, exceeds_storage_limit},
     thread::base_subject,
 };
 use sqlx::{Connection, Row, SqliteConnection};
 
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, StorageLimits,
-    StorageQuotaScope,
+    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, StorageQuotaScope,
     delivery::{
         counter_u64, find_thread_by_keys, increment_uid_next_by, insert_mailbox_message,
         insert_message_headers, insert_sent_date, insert_thread_key_list, next_uid_validity,
@@ -19,7 +19,8 @@ use crate::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
     storage_usage::{
-        exceeds_storage_limit, live_instance_storage_usage, message_object_storage_growth,
+        check_instance, live_instance_storage_usage, mail_account_exceeded,
+        message_object_storage_growth,
     },
 };
 
@@ -315,31 +316,8 @@ pub struct EmailImportResult {
 impl InstanceDatabases {
     /// Records a JMAP blob upload for a mail account with a 24-hour expiry.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the database cannot be opened, migrated or written.
-    pub async fn record_upload(
-        &self,
-        instance_id: InstanceId,
-        mail_account_id: &MailAccountId,
-        blob_id: &MessageObjectKey,
-        size: u64,
-        media_type: &str,
-        uploaded_at: i64,
-    ) -> Result<(), JmapWriteError> {
-        self.record_upload_with_limits(
-            instance_id,
-            mail_account_id,
-            blob_id,
-            size,
-            media_type,
-            uploaded_at,
-            StorageLimits::default(),
-        )
-        .await
-    }
-
-    /// Records a blob upload if its reference fits within the Instance's Storage Quota.
+    /// The upload counts against the Instance's Storage Quota unless its Message Object already
+    /// has a live reference. `uploaded_at` also expires the uploads that lapsed before it.
     ///
     /// # Errors
     ///
@@ -349,7 +327,7 @@ impl InstanceDatabases {
         clippy::too_many_arguments,
         reason = "an upload needs blob metadata and the applicable storage limit"
     )]
-    pub async fn record_upload_with_limits(
+    pub async fn record_upload(
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
@@ -362,9 +340,8 @@ impl InstanceDatabases {
         let expires_at = uploaded_at.saturating_add(UPLOAD_RETENTION_SECONDS);
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        if let Some(scope) = storage_limits
-            .check_instance(&mut transaction, blob_id, size)
-            .await?
+        if let Some(scope) =
+            check_instance(&mut transaction, storage_limits, blob_id, size, uploaded_at).await?
         {
             transaction.rollback().await?;
             return Err(WriteErrorKind::OverStorageQuota(scope).into());
@@ -453,6 +430,9 @@ impl InstanceDatabases {
 
     /// Executes an `Email/set` batch atomically against the instance database.
     ///
+    /// New Messages are checked against `storage_limits` and refused per creation. `now` expires
+    /// uploads that lapsed, so only live references count towards the Instance.
+    ///
     /// # Errors
     ///
     /// Returns `StateMismatch` if `if_in_state` does not match the current counter,
@@ -463,27 +443,8 @@ impl InstanceDatabases {
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
         request: &EmailSetRequest,
-    ) -> Result<EmailSetResult, JmapWriteError> {
-        self.set_emails_with_limits(
-            instance_id,
-            mail_account_id,
-            request,
-            StorageLimits::default(),
-        )
-        .await
-    }
-
-    /// Executes `Email/set` with Storage Quota checks on new Messages.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::set_emails`]. Quota refusals are reported per creation.
-    pub async fn set_emails_with_limits(
-        &self,
-        instance_id: InstanceId,
-        mail_account_id: &MailAccountId,
-        request: &EmailSetRequest,
         storage_limits: StorageLimits,
+        now: i64,
     ) -> Result<EmailSetResult, JmapWriteError> {
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "Email/set", mail_account_id, || {
@@ -502,6 +463,7 @@ impl InstanceDatabases {
                     plan,
                     &request.creates,
                     storage_limits,
+                    now,
                 )
                 .await?)
             }
@@ -510,6 +472,9 @@ impl InstanceDatabases {
     }
 
     /// Executes an `Email/import` batch atomically against the instance database.
+    ///
+    /// New Messages are checked against `storage_limits` and refused per creation. `now` expires
+    /// uploads that lapsed, so only live references count towards the Instance.
     ///
     /// # Errors
     ///
@@ -522,29 +487,8 @@ impl InstanceDatabases {
         mail_account_id: &MailAccountId,
         if_in_state: Option<u64>,
         items: &[ImportEmailInput],
-    ) -> Result<EmailImportResult, JmapWriteError> {
-        self.import_emails_with_limits(
-            instance_id,
-            mail_account_id,
-            if_in_state,
-            items,
-            StorageLimits::default(),
-        )
-        .await
-    }
-
-    /// Executes `Email/import` with Storage Quota checks on new Messages.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::import_emails`]. Quota refusals are reported per creation.
-    pub async fn import_emails_with_limits(
-        &self,
-        instance_id: InstanceId,
-        mail_account_id: &MailAccountId,
-        if_in_state: Option<u64>,
-        items: &[ImportEmailInput],
         storage_limits: StorageLimits,
+        now: i64,
     ) -> Result<EmailImportResult, JmapWriteError> {
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "Email/import", mail_account_id, || {
@@ -552,7 +496,7 @@ impl InstanceDatabases {
                 let counter = counter.ok_or(sqlx::Error::RowNotFound)?;
                 let snapshot = read_import_snapshot(connection, counter).await?;
                 check_state(if_in_state, snapshot.counter.value())?;
-                Ok(commit_email_import(connection, &snapshot, items, storage_limits).await?)
+                Ok(commit_email_import(connection, &snapshot, items, storage_limits, now).await?)
             }
         })
         .await
@@ -1668,6 +1612,7 @@ async fn commit_email_set(
     plan: EmailSetPlan,
     creates: &[ImportEmailInput],
     storage_limits: StorageLimits,
+    now: i64,
 ) -> Result<Option<EmailSetResult>, sqlx::Error> {
     let mail_account_id = snapshot.counter.mail_account_id();
     snapshot
@@ -1679,6 +1624,7 @@ async fn commit_email_set(
                 &snapshot.mailbox_uid_next,
                 creates,
                 storage_limits,
+                now,
             )
             .await?;
             if !plan.has_mutations() && drafts.created.is_empty() {
@@ -1842,6 +1788,7 @@ async fn plan_email_import<'a>(
     mailbox_uid_next: &HashMap<String, i64>,
     items: &'a [ImportEmailInput],
     storage_limits: StorageLimits,
+    now: i64,
 ) -> Result<EmailImportPlan<'a>, sqlx::Error> {
     let mut plan = EmailImportPlan {
         created: Vec::new(),
@@ -1866,7 +1813,7 @@ async fn plan_email_import<'a>(
             continue;
         }
         if let Some(scope) = growth
-            .admit(connection, mail_account_id, item, storage_limits)
+            .admit(connection, mail_account_id, item, storage_limits, now)
             .await?
         {
             plan.not_created.push((
@@ -1940,11 +1887,16 @@ impl ImportStorageGrowth {
         mail_account_id: &MailAccountId,
         item: &ImportEmailInput,
         limits: StorageLimits,
+        now: i64,
     ) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
         let mail_account_bytes = self.mail_account_bytes.saturating_add(item.size);
-        if limits
-            .mail_account_exceeded(connection, mail_account_id.as_str(), mail_account_bytes)
-            .await?
+        if mail_account_exceeded(
+            connection,
+            limits,
+            mail_account_id.as_str(),
+            mail_account_bytes,
+        )
+        .await?
         {
             return Ok(Some(StorageQuotaScope::MailAccount));
         }
@@ -1952,7 +1904,7 @@ impl ImportStorageGrowth {
             let used = if let Some(used) = self.instance_bytes {
                 used
             } else {
-                let used = live_instance_storage_usage(connection).await?;
+                let used = live_instance_storage_usage(connection, now).await?;
                 self.instance_bytes = Some(used);
                 used
             };
@@ -1977,6 +1929,7 @@ async fn commit_email_import(
     snapshot: &ImportSnapshot,
     items: &[ImportEmailInput],
     storage_limits: StorageLimits,
+    now: i64,
 ) -> Result<Option<EmailImportResult>, sqlx::Error> {
     let mail_account_id = snapshot.counter.mail_account_id();
     snapshot
@@ -1988,6 +1941,7 @@ async fn commit_email_import(
                 &snapshot.mailbox_uid_next,
                 items,
                 storage_limits,
+                now,
             )
             .await?;
             let old_state = counter_u64(snapshot.counter.value())?;

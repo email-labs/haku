@@ -1,7 +1,7 @@
 //! `EmailSubmission` calls against a real Platform Registry. Without one they return early.
 
 use anyhow::{Context, Result};
-use haku_core::{email_address::EmailAddress, message::MessageId};
+use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
     MailAccountId, NewJmapSubmission, NewSubmission, RecordSubmissionError, SendingLimits,
@@ -12,6 +12,8 @@ use sqlx::Connection;
 use tracing::instrument::WithSubscriber as _;
 
 use super::{Reader, execute};
+
+const NOW: i64 = 1_800_000_000;
 use crate::submission::tests::Fixture;
 
 const ADDRESS: &str = "reader@example.test";
@@ -260,6 +262,7 @@ async fn an_imported_email_with_a_bare_line_ending_is_refused_and_nothing_is_que
             u64::try_from(raw.len())?,
             "message/rfc822",
             crate::delivery::received_at().context("system clock")?,
+            StorageLimits::default(),
         )
         .await?;
     let responses = request(
@@ -391,7 +394,7 @@ async fn the_guarded_batch_write_fails_only_when_a_concurrent_send_changes_what_
         recipients: &recipients,
         message_object: &key,
         message_size: 11,
-        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        storage_limits: haku_core::storage_quota::StorageLimits::default(),
         sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
@@ -697,7 +700,7 @@ async fn jmap_reports_over_quota_without_creating_a_submission() -> Result<()> {
     let used = fixture
         .compute
         .databases
-        .instance_storage_usage(fixture.instance)
+        .instance_storage_usage(fixture.instance, NOW)
         .await?;
     sqlx::query("UPDATE instances SET storage_limit = 0")
         .execute(&fixture.compute.registry)
@@ -714,7 +717,7 @@ async fn jmap_reports_over_quota_without_creating_a_submission() -> Result<()> {
         fixture
             .compute
             .databases
-            .instance_storage_usage(fixture.instance)
+            .instance_storage_usage(fixture.instance, NOW)
             .await?,
         used
     );

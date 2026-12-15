@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{StorageUsageRequest, StorageUsageResponse};
-use haku_core::email_address::EmailAddress;
-use haku_storage::{InstanceId, StorageLimits};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+use haku_storage::InstanceId;
 use uuid::Uuid;
 
-use crate::{Compute, internal_error_caused_by};
+use crate::{Compute, internal_error, internal_error_caused_by};
 
 /// Resolves the effective Mail Account limit, an override or else the Instance default, and the
 /// Instance limit for a routed address.
@@ -68,9 +68,11 @@ pub(crate) async fn usage(
         if exists.is_none() {
             return Err(StatusCode::NOT_FOUND);
         }
+        let now = crate::delivery::received_at()
+            .ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
         compute
             .databases
-            .instance_storage_usage(instance_id)
+            .instance_storage_usage(instance_id, now)
             .await
             .map_err(|cause| {
                 internal_error_caused_by("cannot read instance storage usage", cause)

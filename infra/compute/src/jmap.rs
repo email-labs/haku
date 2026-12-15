@@ -33,9 +33,7 @@ use haku_protocol::jmap::{
     request::{RequestError, parse_request},
     session::Session,
 };
-use haku_storage::{
-    InstanceId, MailAccountCredential, MailAccountId, MessageObjectKey, StorageLimits,
-};
+use haku_storage::{InstanceId, MailAccountCredential, MailAccountId, MessageObjectKey};
 use http_body_util::LengthLimitError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -254,7 +252,8 @@ async fn upload_for(
     account_id: &str,
     headers: &HeaderMap,
     body: Body,
-    load_storage_limits: impl AsyncFnOnce() -> Result<StorageLimits, StatusCode>,
+    load_storage_limits: impl AsyncFnOnce()
+        -> Result<haku_core::storage_quota::StorageLimits, StatusCode>,
 ) -> Result<Response, Response> {
     if account_id != signed_in.mail_account_id.as_str() {
         return Err(StatusCode::NOT_FOUND.into_response());
@@ -295,7 +294,7 @@ async fn upload_for(
         .ok_or_else(|| internal_error("system clock is before the Unix epoch").into_response())?;
     compute
         .databases
-        .record_upload_with_limits(
+        .record_upload(
             signed_in.instance_id,
             &signed_in.mail_account_id,
             &key,
@@ -671,8 +670,8 @@ mod tests {
         tokio::spawn(async move { api_for(&compute, &signed_in, &json_headers(), body).await })
     }
 
-    async fn unlimited_storage() -> Result<haku_storage::StorageLimits, StatusCode> {
-        Ok(haku_storage::StorageLimits::default())
+    async fn unlimited_storage() -> Result<haku_core::storage_quota::StorageLimits, StatusCode> {
+        Ok(haku_core::storage_quota::StorageLimits::default())
     }
 
     fn spawn_upload(
@@ -921,7 +920,7 @@ mod tests {
     -> anyhow::Result<()> {
         let harness = TestHarness::new().await?;
         let account_id = harness.mail_account_one.mail_account_id.as_str();
-        let upload = async |body: &'static str, limits: haku_storage::StorageLimits| {
+        let upload = async |body: &'static str, limits: haku_core::storage_quota::StorageLimits| {
             upload_for(
                 &harness.compute,
                 &harness.mail_account_one,
@@ -932,7 +931,7 @@ mod tests {
             )
             .await
         };
-        let instance_limit = |bytes| haku_storage::StorageLimits {
+        let instance_limit = |bytes| haku_core::storage_quota::StorageLimits {
             mail_account: None,
             instance: Some(bytes),
         };
@@ -948,7 +947,7 @@ mod tests {
         assert_eq!(unwrap_response(fits).status(), StatusCode::CREATED);
 
         // A Mail Account's limit applies to its Messages, not to its uploads.
-        let account_limit = haku_storage::StorageLimits {
+        let account_limit = haku_core::storage_quota::StorageLimits {
             mail_account: Some(0),
             instance: None,
         };

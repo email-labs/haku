@@ -1,7 +1,7 @@
 //! Edge's operations: checking recipients and storing received messages.
 
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     net::IpAddr,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -21,9 +21,15 @@ use haku_contract::{
     RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RecipientCheck, STORAGE_QUOTA_SCOPE_HEADER,
     parse_recipients,
 };
-use haku_core::{email_address::EmailAddress, message::MessageId};
+use haku_core::{
+    email_address::EmailAddress,
+    message::MessageId,
+    storage_quota::{StorageLimits, exceeds_storage_limit},
+};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
-use haku_storage::{DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, StorageLimits};
+use haku_storage::{
+    DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, StorageQuotaScope,
+};
 use mail_parser::MessageParser;
 
 use crate::{Compute, internal_error, internal_error_caused_by, write_conflict_caused_by};
@@ -40,8 +46,7 @@ pub(crate) async fn check_recipient(
         return Ok(Json(CheckRecipientResponse {
             recipient: RecipientCheck::NotRouted,
             instance_id: None,
-            storage_limit: None,
-            instance_storage_limit: None,
+            storage_limits: StorageLimits::default(),
         }));
     };
     let used = compute
@@ -53,29 +58,27 @@ pub(crate) async fn check_recipient(
         return Ok(Json(CheckRecipientResponse {
             recipient: RecipientCheck::UnknownMailAccount,
             instance_id: Some(instance_id.into()),
-            storage_limit: None,
-            instance_storage_limit: None,
+            storage_limits: StorageLimits::default(),
         }));
     };
-    let StorageLimits {
-        mail_account: storage_limit,
-        instance: instance_storage_limit,
-    } = storage_limits(&compute.registry, instance_id, &request.address).await?;
+    let limits = storage_limits(&compute.registry, instance_id, &request.address).await?;
     let recipient = if request
         .declared_size
-        .zip(storage_limit)
-        .is_some_and(|(size, limit)| exceeds_limit(used, size, limit))
+        .zip(limits.mail_account)
+        .is_some_and(|(size, limit)| exceeds_storage_limit(used, size, limit))
     {
         RecipientCheck::MailAccountOverStorageQuota
-    } else if let Some((size, limit)) = request.declared_size.zip(instance_storage_limit) {
+    } else if let Some((size, limit)) = request.declared_size.zip(limits.instance) {
+        let now =
+            received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
         let used = compute
             .databases
-            .instance_storage_usage(instance_id)
+            .instance_storage_usage(instance_id, now)
             .await
             .map_err(|cause| {
                 internal_error_caused_by("cannot read instance storage usage", cause)
             })?;
-        if exceeds_limit(used, size, limit) {
+        if exceeds_storage_limit(used, size, limit) {
             RecipientCheck::InstanceOverStorageQuota
         } else {
             RecipientCheck::Accepted
@@ -86,13 +89,8 @@ pub(crate) async fn check_recipient(
     Ok(Json(CheckRecipientResponse {
         recipient,
         instance_id: Some(instance_id.into()),
-        storage_limit,
-        instance_storage_limit,
+        storage_limits: limits,
     }))
-}
-
-fn exceeds_limit(used: u64, size: u64, limit: u64) -> bool {
-    used > limit || size > limit - used
 }
 
 pub(crate) async fn storage_limits(
@@ -168,32 +166,48 @@ async fn deliver_at(
         received_at,
     );
     let message = build_message(received, &authentication_results, &message);
-    let mut objects: HashMap<InstanceId, MessageObjectKey> = HashMap::new();
+    let message_object = MessageObjectKey::of(&message);
+    let mut stored_in: HashSet<InstanceId> = HashSet::new();
     let mut refusal = None;
     for DeliveryRecipient {
         instance_id,
         address: recipient,
-        storage_limit,
-        instance_storage_limit,
+        storage_limits,
     } in &recipients
     {
         let instance_id = InstanceId::from(*instance_id);
-        let message_object =
-            get_or_store_message_object(compute, instance_id, &message, &mut objects).await?;
         let new_message = new_message(
             new_message_id()?,
-            message_object,
+            message_object.clone(),
             fingerprint.clone(),
             &message,
             received_at,
         );
+        // A refusal is found before the Message Object is written, so a delivery refused for
+        // every recipient leaves nothing behind. The guarded write below checks again.
+        if let Some(scope) = compute
+            .databases
+            .check_delivery_storage(instance_id, recipient, &new_message, *storage_limits)
+            .await
+            .map_err(|cause| internal_error_caused_by("cannot check storage limits", cause))?
+        {
+            match scope {
+                StorageQuotaScope::MailAccount => {
+                    refusal.get_or_insert(DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE));
+                }
+                StorageQuotaScope::Instance => {
+                    refusal = Some(DeliveryError::InstanceOverStorageQuota);
+                }
+            }
+            continue;
+        }
+        store_message_object(compute, instance_id, &message, &mut stored_in).await?;
         match store(
             compute,
             instance_id,
             recipient,
             &new_message,
-            *storage_limit,
-            *instance_storage_limit,
+            *storage_limits,
         )
         .await
         {
@@ -256,22 +270,23 @@ fn build_message(received: String, authentication_results: &str, message: &[u8])
     combined
 }
 
-async fn get_or_store_message_object(
+/// Writes the Message Object once for each Instance that receives it.
+async fn store_message_object(
     compute: &Compute,
     instance_id: InstanceId,
     message: &[u8],
-    objects: &mut HashMap<InstanceId, MessageObjectKey>,
-) -> Result<MessageObjectKey, StatusCode> {
-    if let Some(key) = objects.get(&instance_id) {
-        return Ok(key.clone());
+    stored_in: &mut HashSet<InstanceId>,
+) -> Result<(), StatusCode> {
+    if stored_in.contains(&instance_id) {
+        return Ok(());
     }
-    let key = compute
+    compute
         .message_storage
         .put(instance_id, message)
         .await
         .map_err(|cause| internal_error_caused_by("cannot store a message object", cause))?;
-    objects.insert(instance_id, key.clone());
-    Ok(key)
+    stored_in.insert(instance_id);
+    Ok(())
 }
 
 async fn store(
@@ -279,18 +294,11 @@ async fn store(
     instance_id: InstanceId,
     recipient: &EmailAddress,
     message: &NewMessage,
-    storage_limit: Option<u64>,
-    instance_storage_limit: Option<u64>,
+    storage_limits: StorageLimits,
 ) -> Result<(), DeliveryError> {
     let stored = compute
         .databases
-        .deliver_message_with_limits(
-            instance_id,
-            recipient,
-            message,
-            storage_limit,
-            instance_storage_limit,
-        )
+        .deliver_message(instance_id, recipient, message, storage_limits)
         .await
         .map_err(|cause| {
             if cause.is_mail_account_over_storage_quota() {
@@ -441,7 +449,7 @@ pub(crate) mod tests {
         RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, ReadMessageRequest,
         format_recipients,
     };
-    use haku_core::email_address::EmailAddress;
+    use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
     use haku_protocol::smtp::TransmissionProtocol;
     use haku_storage::{InstanceDatabases, InstanceId, MessageObjectKey, MessageStorage};
     use sqlx::postgres::PgPoolOptions;
@@ -520,8 +528,7 @@ pub(crate) mod tests {
             .map(|address| {
                 Ok(DeliveryRecipient {
                     instance_id: instance().into(),
-                    storage_limit: None,
-                    instance_storage_limit: None,
+                    storage_limits: StorageLimits::default(),
                     address: address.parse()?,
                 })
             })
@@ -719,7 +726,7 @@ pub(crate) mod tests {
             "ESMTP",
         )?;
         let mut routes = recipients(&headers).ok_or_else(|| anyhow::anyhow!("valid recipients"))?;
-        routes[0].storage_limit = Some(0);
+        routes[0].storage_limits.mail_account = Some(0);
         headers.insert(RECIPIENTS_HEADER, format_recipients(&routes).parse()?);
         let status = deliver_at(
             &compute,
@@ -734,6 +741,107 @@ pub(crate) mod tests {
         );
         assert_eq!(read_inbox_messages(&compute, &full).await?, []);
         assert_eq!(read_inbox_messages(&compute, &available).await?.len(), 1);
+        Ok(())
+    }
+
+    /// Counts the Message Objects under the test Compute's message storage.
+    fn stored_object_count(dir: &std::path::Path) -> anyhow::Result<usize> {
+        fn count(path: &std::path::Path) -> std::io::Result<usize> {
+            if !path.exists() {
+                return Ok(0);
+            }
+            let mut total = 0;
+            for entry in std::fs::read_dir(path)? {
+                let path = entry?.path();
+                total += if path.is_dir() { count(&path)? } else { 1 };
+            }
+            Ok(total)
+        }
+        Ok(count(&dir.join("messages"))?)
+    }
+
+    #[tokio::test]
+    async fn a_delivery_refused_for_every_recipient_writes_no_message_object() -> anyhow::Result<()>
+    {
+        for (limits, refusal) in [
+            (
+                StorageLimits {
+                    mail_account: Some(0),
+                    instance: None,
+                },
+                DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE),
+            ),
+            (
+                StorageLimits {
+                    mail_account: None,
+                    instance: Some(0),
+                },
+                DeliveryError::InstanceOverStorageQuota,
+            ),
+        ] {
+            let (dir, compute) = test_compute(64 * 1024).await?;
+            let full = create_mail_account(&compute, "full@example.test").await?;
+            let mut headers = delivery_headers(
+                &["full@example.test"],
+                "192.0.2.1",
+                "client.example",
+                "ESMTP",
+            )?;
+            let mut routes =
+                recipients(&headers).ok_or_else(|| anyhow::anyhow!("valid recipients"))?;
+            routes[0].storage_limits = limits;
+            headers.insert(RECIPIENTS_HEADER, format_recipients(&routes).parse()?);
+
+            let status = deliver_at(
+                &compute,
+                &headers,
+                Body::from("Subject: quota test\r\n\r\nBody\r\n"),
+                1_796_589_121,
+            )
+            .await;
+
+            assert_eq!(status, Err(refusal));
+            assert_eq!(read_inbox_messages(&compute, &full).await?, []);
+            assert_eq!(
+                stored_object_count(dir.path())?,
+                0,
+                "a refused delivery leaves nothing to clean up"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_retry_for_a_recipient_whose_copy_filled_the_mail_account_still_succeeds()
+    -> anyhow::Result<()> {
+        let (_dir, compute) = test_compute(64 * 1024).await?;
+        let account = create_mail_account(&compute, "full@example.test").await?;
+        let mut headers = delivery_headers(
+            &["full@example.test"],
+            "192.0.2.1",
+            "client.example",
+            "ESMTP",
+        )?;
+        let body = "Subject: quota test\r\nMessage-ID: <retry@outside.example>\r\n\r\nBody\r\n";
+        deliver_at(&compute, &headers, Body::from(body), 1_796_589_121)
+            .await
+            .map_err(|error| anyhow::anyhow!("first delivery failed with {error:?}"))?;
+        let stored = read_inbox_messages(&compute, &account).await?.len();
+        let mut routes = recipients(&headers).ok_or_else(|| anyhow::anyhow!("valid recipients"))?;
+        // The stored copy is the whole of this Mail Account's allowance.
+        routes[0].storage_limits.mail_account = Some(
+            compute
+                .databases
+                .mail_account_storage_usage(instance(), &"full@example.test".parse()?)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("mail account exists"))?,
+        );
+        headers.insert(RECIPIENTS_HEADER, format_recipients(&routes).parse()?);
+
+        let retry = deliver_at(&compute, &headers, Body::from(body), 1_796_589_181).await;
+
+        assert_eq!(retry, Ok(StatusCode::NO_CONTENT));
+        assert_eq!(read_inbox_messages(&compute, &account).await?.len(), stored);
         Ok(())
     }
 

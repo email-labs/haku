@@ -3,6 +3,7 @@
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::message::Uid;
+use haku_core::storage_quota::StorageLimits;
 use haku_core::submission::SubmissionId;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -217,10 +218,8 @@ pub struct DeliveryRecipient {
     pub instance_id: Uuid,
     /// The mail account address.
     pub address: EmailAddress,
-    /// The Platform Registry storage limit observed when Edge accepted the recipient.
-    pub storage_limit: Option<u64>,
-    /// The Instance storage limit observed when Edge accepted the recipient.
-    pub instance_storage_limit: Option<u64>,
+    /// The Platform Registry storage limits observed when Edge accepted the recipient.
+    pub storage_limits: StorageLimits,
 }
 
 /// Identifies an Instance storage refusal on an HTTP 507 delivery response.
@@ -234,8 +233,11 @@ pub const INSTANCE_STORAGE_QUOTA_SCOPE: &str = "instance";
 pub fn format_recipients(recipients: &[DeliveryRecipient]) -> String {
     recipients
         .iter()
-        .map(
-            |recipient| match (recipient.storage_limit, recipient.instance_storage_limit) {
+        .map(|recipient| {
+            match (
+                recipient.storage_limits.mail_account,
+                recipient.storage_limits.instance,
+            ) {
                 (account, Some(instance)) => format!(
                     "{};{};{}:{}",
                     recipient.instance_id,
@@ -250,8 +252,8 @@ pub fn format_recipients(recipients: &[DeliveryRecipient]) -> String {
                     recipient.address.as_str()
                 ),
                 (None, None) => format!("{}:{}", recipient.instance_id, recipient.address.as_str()),
-            },
-        )
+            }
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -263,7 +265,7 @@ pub fn parse_recipients(value: &str) -> Option<Vec<DeliveryRecipient>> {
         .split(',')
         .map(|item| {
             let (route, address) = item.split_once(':')?;
-            let (instance_id, storage_limit, instance_storage_limit) = match route.split_once(';') {
+            let (instance_id, mail_account, instance) = match route.split_once(';') {
                 Some((id, limits)) => match limits.split_once(';') {
                     Some(("", instance)) => (id, None, Some(instance.parse().ok()?)),
                     Some((account, instance)) => (
@@ -278,8 +280,10 @@ pub fn parse_recipients(value: &str) -> Option<Vec<DeliveryRecipient>> {
             Some(DeliveryRecipient {
                 instance_id: instance_id.parse().ok()?,
                 address: address.parse().ok()?,
-                storage_limit,
-                instance_storage_limit,
+                storage_limits: StorageLimits {
+                    mail_account,
+                    instance,
+                },
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -338,12 +342,9 @@ pub struct CheckRecipientResponse {
     pub recipient: RecipientCheck,
     /// The instance the address's domain is routed to, unless the domain is not routed.
     pub instance_id: Option<Uuid>,
-    /// The Mail Account storage limit for an accepted recipient.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage_limit: Option<u64>,
-    /// The Instance storage limit for an accepted recipient.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_storage_limit: Option<u64>,
+    /// The storage limits for an accepted recipient.
+    #[serde(default, skip_serializing_if = "StorageLimits::is_unlimited")]
+    pub storage_limits: StorageLimits,
 }
 
 /// The control-plane operation for reading Storage Quota usage.
@@ -564,14 +565,15 @@ pub struct DkimErrorResponse {
 mod tests {
     use uuid::Uuid;
 
+    use haku_core::storage_quota::StorageLimits;
+
     use super::{DeliveryRecipient, MAX_DELIVERY_RECIPIENTS, format_recipients, parse_recipients};
 
     fn recipient(address: &str) -> DeliveryRecipient {
         DeliveryRecipient {
             instance_id: Uuid::from_u128(7),
             address: address.parse().expect("test address is valid"),
-            storage_limit: None,
-            instance_storage_limit: None,
+            storage_limits: StorageLimits::default(),
         }
     }
 
@@ -590,12 +592,14 @@ mod tests {
     #[test]
     fn recipient_routes_preserve_independent_storage_limits() {
         let mut both = recipient("a@example.test");
-        both.storage_limit = Some(100);
-        both.instance_storage_limit = Some(200);
+        both.storage_limits = StorageLimits {
+            mail_account: Some(100),
+            instance: Some(200),
+        };
         let mut instance_only = recipient("b@example.test");
-        instance_only.instance_storage_limit = Some(0);
+        instance_only.storage_limits.instance = Some(0);
         let mut account_only = recipient("c@example.test");
-        account_only.storage_limit = Some(300);
+        account_only.storage_limits.mail_account = Some(300);
         let routes = [both, instance_only, account_only];
         assert_eq!(
             parse_recipients(&format_recipients(&routes)).as_deref(),
@@ -995,6 +999,10 @@ pub enum TransferOutcome {
     SourceNotFound,
     /// The destination mailbox does not exist.
     DestinationNotFound,
+    /// A `COPY` would add a Message beyond the Mail Account's Storage Quota.
+    MailAccountOverStorageQuota,
+    /// A `COPY` would add a Message beyond the Instance's Storage Quota.
+    InstanceOverStorageQuota,
 }
 
 /// Expunges `\Deleted` messages from a mailbox.

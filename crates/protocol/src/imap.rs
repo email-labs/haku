@@ -53,6 +53,12 @@ pub const MAX_COMMAND_SIZE: u32 = 64 * 1024;
 /// Default maximum message size accepted in `APPEND` when the host specifies none (25 MiB).
 pub const DEFAULT_MAX_APPEND_SIZE: u64 = 25 * 1024 * 1024;
 
+/// Text of an `[OVERQUOTA]` refusal caused by the Mail Account's Storage Quota.
+const MAIL_ACCOUNT_STORAGE_FULL: &str = "The mail account's storage is full";
+
+/// Text of an `[OVERQUOTA]` refusal caused by the Instance's Storage Quota.
+const INSTANCE_STORAGE_FULL: &str = "The organization's storage is full";
+
 /// The capabilities advertised before and after authentication.
 const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE QUOTA QUOTA=RES-STORAGE";
 
@@ -226,6 +232,10 @@ pub enum TransferResult {
     SourceNotFound,
     /// The destination mailbox does not exist.
     DestinationNotFound,
+    /// The Mail Account's Storage Quota was reached (`[OVERQUOTA]`).
+    MailAccountOverStorageQuota,
+    /// The Instance's Storage Quota was reached (`[OVERQUOTA]`).
+    InstanceOverStorageQuota,
     /// Mail data was temporarily unavailable.
     Unavailable,
 }
@@ -906,6 +916,12 @@ impl Session {
             TransferResult::DestinationNotFound => {
                 self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
             }
+            TransferResult::MailAccountOverStorageQuota => {
+                self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
+            }
+            TransferResult::InstanceOverStorageQuota => {
+                self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
+            }
             TransferResult::Unavailable => self.unavailable(&tag),
         }
     }
@@ -951,6 +967,12 @@ impl Session {
             }
             TransferResult::DestinationNotFound => {
                 self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
+            }
+            TransferResult::MailAccountOverStorageQuota => {
+                self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
+            }
+            TransferResult::InstanceOverStorageQuota => {
+                self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
             }
             TransferResult::Unavailable => self.unavailable(&tag),
         }
@@ -1056,14 +1078,10 @@ impl Session {
                 self.reply(format!("{tag} NO [TOOBIG] Message exceeds maximum size"));
             }
             AppendResult::MailAccountOverStorageQuota => {
-                self.reply(format!(
-                    "{tag} NO [OVERQUOTA] The mail account's storage is full"
-                ));
+                self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
             }
             AppendResult::InstanceOverStorageQuota => {
-                self.reply(format!(
-                    "{tag} NO [OVERQUOTA] The organization's storage is full"
-                ));
+                self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
             }
             AppendResult::Unavailable => self.unavailable(&tag),
         }

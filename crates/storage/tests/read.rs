@@ -1,5 +1,6 @@
 //! Exercise the reads behind JMAP against real SQLite files.
 
+use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId},
@@ -58,7 +59,7 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
         message(3, "Re: Plans", 200, &["1@x"]),
     ] {
         databases
-            .deliver_message(instance(1), &address(), &message)
+            .deliver_message(instance(1), &address(), &message, StorageLimits::default())
             .await?
             .ok_or("mail account exists")?;
     }

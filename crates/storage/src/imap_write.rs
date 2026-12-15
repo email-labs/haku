@@ -7,13 +7,14 @@ use std::{
 
 use haku_core::{
     message::{MessageId, ThreadId, Uid},
+    storage_quota::StorageLimits,
     thread::base_subject,
 };
 use sqlx::{Connection, SqliteConnection, Transaction};
 
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, ReadMailboxError,
-    StorageLimits, StorageQuotaScope,
+    StorageQuotaScope,
     delivery::{
         counter_u64, find_thread_for_message, increment_uid_next, insert_message_headers,
         insert_sent_date, next_uid_validity,
@@ -21,6 +22,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
+    storage_usage::{check_duplicates, check_message},
 };
 
 /// Hierarchy delimiter in Haku mailbox names (RFC 3501 section 6.3.8).
@@ -147,6 +149,8 @@ pub enum TransferOutcome {
     SourceNotFound,
     /// The destination mailbox does not exist for this mail account.
     DestinationNotFound,
+    /// A `COPY` would add a Message that does not fit a Storage Quota. `MOVE` is never refused.
+    OverStorageQuota(StorageQuotaScope),
 }
 
 /// Result of [`InstanceDatabases::expunge_mailbox`].
@@ -570,12 +574,19 @@ impl InstanceDatabases {
     ///
     /// `fallback_message_ids` provides fresh IDs when the destination already holds
     /// the same message (such as copying into the same mailbox); its length must be
-    /// at least `uids.len()`.
+    /// at least `uids.len()`. Such a copy adds a Message, so the guarded write checks it
+    /// against `storage_limits` and refuses it with [`TransferOutcome::OverStorageQuota`] if
+    /// it does not fit. A copy into another mailbox shares the Message and adds nothing, so it
+    /// is never refused. `now` expires uploads when the Instance's usage is read.
     ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened or written, or one for which
     /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "COPY names its mailboxes and UIDs, and carries the storage check of the Messages it adds"
+    )]
     pub async fn copy_messages(
         &self,
         instance_id: InstanceId,
@@ -584,6 +595,8 @@ impl InstanceDatabases {
         destination_name: &str,
         uids: &[Uid],
         fallback_message_ids: &[MessageId],
+        storage_limits: StorageLimits,
+        now: i64,
     ) -> Result<TransferOutcome, WriteMailError> {
         self.transfer_messages(
             instance_id,
@@ -592,7 +605,10 @@ impl InstanceDatabases {
             destination_name,
             uids,
             fallback_message_ids,
-            false,
+            TransferMode::Copy {
+                storage_limits,
+                now,
+            },
         )
         .await
     }
@@ -600,7 +616,8 @@ impl InstanceDatabases {
     /// Moves the listed UIDs from `source_mailbox_id` to `destination_name`.
     ///
     /// `fallback_message_ids` provides fresh IDs when a different destination mailbox
-    /// already holds the same message; its length must be at least `uids.len()`.
+    /// already holds the same message; its length must be at least `uids.len()`. A move is
+    /// never refused for storage, so a lowered limit leaves mail free to be reorganised.
     ///
     /// # Errors
     ///
@@ -622,14 +639,14 @@ impl InstanceDatabases {
             destination_name,
             uids,
             fallback_message_ids,
-            true,
+            TransferMode::Move,
         )
         .await
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "shared COPY and MOVE helper parameterized over remove_source"
+        reason = "shared COPY and MOVE helper parameterized over the transfer mode"
     )]
     async fn transfer_messages(
         &self,
@@ -639,7 +656,7 @@ impl InstanceDatabases {
         destination_name: &str,
         uids: &[Uid],
         fallback_message_ids: &[MessageId],
-        remove_source: bool,
+        mode: TransferMode,
     ) -> Result<TransferOutcome, WriteMailError> {
         let Some(destination_name) = normalize_mailbox_name(destination_name) else {
             return Ok(TransferOutcome::DestinationNotFound);
@@ -668,7 +685,7 @@ impl InstanceDatabases {
                     &destination,
                     uids,
                     fallback_message_ids,
-                    remove_source,
+                    mode,
                 )
                 .await?)
             }
@@ -719,6 +736,9 @@ impl InstanceDatabases {
 
     /// Appends a message to the named mailbox, assigning its next UID and updating the change log.
     ///
+    /// The same guarded write checks `storage_limits` and charges the Message. `now` expires
+    /// uploads, since `message.received_at` can be a date the client chose.
+    ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened or written, or one for which
@@ -729,30 +749,8 @@ impl InstanceDatabases {
         mail_account_id: &MailAccountId,
         mailbox_name: &str,
         message: &AppendMessage,
-    ) -> Result<AppendResult, WriteMailError> {
-        self.append_message_with_limits(
-            instance_id,
-            mail_account_id,
-            mailbox_name,
-            message,
-            StorageLimits::default(),
-        )
-        .await
-    }
-
-    /// Appends a Message if both Storage Quotas allow it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database cannot be opened or written, or one for which
-    /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
-    pub async fn append_message_with_limits(
-        &self,
-        instance_id: InstanceId,
-        mail_account_id: &MailAccountId,
-        mailbox_name: &str,
-        message: &AppendMessage,
         storage_limits: StorageLimits,
+        now: i64,
     ) -> Result<AppendResult, WriteMailError> {
         let Some(mailbox_name) = normalize_mailbox_name(mailbox_name) else {
             return Ok(AppendResult::MailboxNotFound);
@@ -785,6 +783,7 @@ impl InstanceDatabases {
                     thread_id,
                     message,
                     storage_limits,
+                    now,
                 )
                 .await?)
             }
@@ -1571,8 +1570,9 @@ async fn try_transfer_messages(
     destination: &MailboxRowInfo,
     uids: &[Uid],
     fallback_message_ids: &[MessageId],
-    remove_source: bool,
+    mode: TransferMode,
 ) -> Result<Option<TransferOutcome>, sqlx::Error> {
+    let remove_source = mode.removes_source();
     let entries = load_transfer_entries(connection, &source.id, uids).await?;
     let dest_uid_validity =
         u32::try_from(destination.uid_validity).map_err(|_err| invalid_value())?;
@@ -1594,6 +1594,39 @@ async fn try_transfer_messages(
     account
         .counter
         .write(connection, async |transaction, change| {
+            if let TransferMode::Copy {
+                storage_limits,
+                now,
+            } = mode
+            {
+                let duplicated: Vec<u64> = entries
+                    .iter()
+                    .filter(|entry| {
+                        needs_duplicate(
+                            source,
+                            destination,
+                            remove_source,
+                            &existing_in_dest,
+                            entry,
+                        )
+                    })
+                    .map(|entry| entry.size)
+                    .collect();
+                if !duplicated.is_empty()
+                    && let Some(scope) = check_duplicates(
+                        transaction,
+                        storage_limits,
+                        mail_account_id.as_str(),
+                        duplicated
+                            .iter()
+                            .fold(0, |total: u64, size| total.saturating_add(*size)),
+                        now,
+                    )
+                    .await?
+                {
+                    return Ok(Attempt::Abandon(TransferOutcome::OverStorageQuota(scope)));
+                }
+            }
             let uid_guard = sqlx::query(
                 "UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ? AND uid_next = ?",
             )
@@ -1628,10 +1661,42 @@ async fn try_transfer_messages(
         .await
 }
 
+/// What a `COPY` or `MOVE` does, and for `COPY` the check of the Messages it adds.
+#[derive(Clone, Copy)]
+enum TransferMode {
+    Copy {
+        storage_limits: StorageLimits,
+        now: i64,
+    },
+    Move,
+}
+
+impl TransferMode {
+    fn removes_source(self) -> bool {
+        match self {
+            Self::Copy { .. } => false,
+            Self::Move => true,
+        }
+    }
+}
+
 struct TransferEntry {
     uid: Uid,
     message_id: String,
     deleted: bool,
+    /// The RFC 822 size of the Message, in octets.
+    size: u64,
+}
+
+/// Whether the entry's Message is copied as a new Message instead of shared with the destination.
+fn needs_duplicate(
+    source: &MailboxRowInfo,
+    destination: &MailboxRowInfo,
+    remove_source: bool,
+    existing_in_dest: &HashSet<String>,
+    entry: &TransferEntry,
+) -> bool {
+    (source.id == destination.id && !remove_source) || existing_in_dest.contains(&entry.message_id)
 }
 
 async fn load_transfer_entries(
@@ -1644,9 +1709,10 @@ async fn load_transfer_entries(
     }
     let sorted: BTreeSet<u32> = uids.iter().map(|uid| uid.get()).collect();
     let list = placeholders(sorted.len());
-    let mut query = sqlx::query_as::<_, (i64, String, bool)>(sqlx::AssertSqlSafe(format!(
-        "SELECT uid, message_id, deleted != 0 FROM mailbox_messages
-         WHERE mailbox_id = ? AND uid IN ({list}) ORDER BY uid"
+    let mut query = sqlx::query_as::<_, (i64, String, bool, i64)>(sqlx::AssertSqlSafe(format!(
+        "SELECT b.uid, b.message_id, b.deleted != 0, m.size
+         FROM mailbox_messages b JOIN messages m ON m.id = b.message_id
+         WHERE b.mailbox_id = ? AND b.uid IN ({list}) ORDER BY b.uid"
     )))
     .bind(mailbox_id);
     for uid in &sorted {
@@ -1656,11 +1722,12 @@ async fn load_transfer_entries(
         .fetch_all(connection)
         .await?
         .into_iter()
-        .map(|(uid, message_id, deleted)| {
+        .map(|(uid, message_id, deleted, size)| {
             Ok(TransferEntry {
                 uid: decode_uid(uid)?,
                 message_id,
                 deleted,
+                size: counter_u64(size)?,
             })
         })
         .collect()
@@ -1754,9 +1821,7 @@ async fn transfer_single_entry(
             .execute(&mut **transaction)
             .await?;
     }
-    let needs_duplicate = (source.id == destination.id && !remove_source)
-        || existing_in_dest.contains(&entry.message_id);
-    if !needs_duplicate {
+    if !needs_duplicate(source, destination, remove_source, existing_in_dest, entry) {
         change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
         return Ok(entry.message_id.clone());
     }
@@ -1992,6 +2057,10 @@ async fn delete_message_rows(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single transaction attempt for APPEND, with the storage check it makes"
+)]
 async fn try_append_message(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
@@ -2000,6 +2069,7 @@ async fn try_append_message(
     thread_id: ThreadId,
     message: &AppendMessage,
     storage_limits: StorageLimits,
+    now: i64,
 ) -> Result<Option<AppendResult>, sqlx::Error> {
     let uid_validity = u32::try_from(mailbox.uid_validity).map_err(|_err| invalid_value())?;
     let uid = decode_uid(mailbox.uid_next)?;
@@ -2007,14 +2077,15 @@ async fn try_append_message(
     account
         .counter
         .write(connection, async |transaction, change| {
-            if let Some(scope) = storage_limits
-                .check_message(
-                    transaction,
-                    mail_account_id.as_str(),
-                    &message.message_object,
-                    message.size,
-                )
-                .await?
+            if let Some(scope) = check_message(
+                transaction,
+                storage_limits,
+                mail_account_id.as_str(),
+                &message.message_object,
+                message.size,
+                now,
+            )
+            .await?
             {
                 return Ok(Attempt::Abandon(AppendResult::OverStorageQuota(scope)));
             }

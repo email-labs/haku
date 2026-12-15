@@ -46,11 +46,10 @@ pub use read::{
     MailboxRow, MailboxSnapshot, ReadMailError, ThreadSnapshot,
 };
 
-pub use storage_usage::{MailAccountStorageSnapshot, StorageLimits, StorageQuotaScope};
+pub use storage_usage::{MailAccountStorageSnapshot, ReadStorageUsageError, StorageQuotaScope};
 pub use submissions::{
     AppliedSubmissionStatus, ExpiredSubmissions, NewSubmission, RecordSubmissionError,
     SendingLimits, StatusChange, SubmissionQuota, SubmissionRecipient, SubmissionStatus,
-    SubmissionStorageLimits,
     jmap::{
         JmapSubmissionCommit, JmapSubmissionRow, NewJmapSubmission, SubmissionGuard,
         SubmissionSource,

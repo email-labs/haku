@@ -230,16 +230,14 @@ impl Connection<'_> {
                     let status = match routes.resolve(&address, session.declared_size()).await {
                         Some(Route::Accepted {
                             instance_id,
-                            storage_limit,
-                            instance_storage_limit,
+                            storage_limits,
                         }) => {
                             instances.insert(
                                 address.as_str().to_owned(),
                                 DeliveryRecipient {
                                     instance_id,
                                     address,
-                                    storage_limit,
-                                    instance_storage_limit,
+                                    storage_limits,
                                 },
                             );
                             RecipientStatus::Accepted
@@ -381,6 +379,7 @@ mod tests {
         HELO_HEADER, MAIL_FROM_HEADER, MailAccountAccess, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER,
         RECIPIENTS_HEADER, RecipientCheck,
     };
+    use haku_core::storage_quota::StorageLimits;
     use haku_protocol::smtp::{Session, SessionConfig};
     use secrecy::SecretString;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -450,8 +449,7 @@ mod tests {
                         Ok(Json(CheckRecipientResponse {
                             recipient,
                             instance_id,
-                            storage_limit: None,
-                            instance_storage_limit: None,
+                            storage_limits: StorageLimits::default(),
                         }))
                     },
                 ),
