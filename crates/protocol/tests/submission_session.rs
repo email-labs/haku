@@ -283,3 +283,32 @@ fn unsupported_parameters_are_reported_only_for_a_signed_in_client() {
         unsupported
     );
 }
+
+#[test]
+fn storage_quota_refusals_are_permanent_after_data() {
+    use haku_core::submission::{SubmissionOutcome, SubmissionRejection};
+
+    for (reason, expected) in [
+        (
+            SubmissionRejection::MailAccountStorageFull,
+            "552 5.2.2 Mail Account storage is full\r\n",
+        ),
+        (
+            SubmissionRejection::InstanceStorageFull,
+            "552 5.2.2 Organization storage is full\r\n",
+        ),
+    ] {
+        let mut session = submission(true);
+        reply(&mut session, "EHLO client.example\r\n");
+        sign_in(&mut session);
+        assert!(reply(&mut session, "MAIL FROM:<mail@example.test>\r\n").starts_with("250 "));
+        assert!(reply(&mut session, "RCPT TO:<a@outside.test>\r\n").starts_with("250 "));
+        exchange(&mut session, "DATA\r\n");
+        assert!(matches!(
+            exchange(&mut session, "test\r\n.\r\n").as_slice(),
+            [Event::MessageData(_), Event::MessageEnded]
+        ));
+        session.submission_finished(SubmissionOutcome::Rejected(reason));
+        assert_eq!(reply(&mut session, ""), expected);
+    }
+}

@@ -239,7 +239,12 @@ async fn record_candidate(
         .await
         .map_err(|error| {
             // Preflight found room for the whole batch, so what fits has changed.
-            if matches!(error, RecordSubmissionError::RateLimit) {
+            if matches!(
+                error,
+                RecordSubmissionError::RateLimit
+                    | RecordSubmissionError::MailAccountStorageFull
+                    | RecordSubmissionError::InstanceStorageFull
+            ) {
                 RecordSubmissionError::QuotaChanged
             } else {
                 error

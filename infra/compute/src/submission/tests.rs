@@ -24,6 +24,49 @@ const MESSAGE: &[u8] = b"From: mail@example.test\r\nBcc: blind@external.test\r\n
 const SIGNING_KEK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[tokio::test]
+async fn smtp_storage_refusals_leave_no_outbound_message_object() -> Result<()> {
+    let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
+        return Ok(());
+    };
+    fixture.activate().await?;
+    let account = fixture.mail_account(&ADDRESS.parse()?).await?;
+    let recipients = ["blind@external.test".parse()?];
+    let send = || {
+        fixture.compute.accept_submission(
+            SubmissionEnvelope {
+                instance_id: fixture.instance,
+                mail_account_id: &account,
+                id: Uuid::from_u128(1).into(),
+                sender: ADDRESS,
+                recipients: &recipients,
+            },
+            MESSAGE,
+            "",
+            NOW,
+        )
+    };
+    sqlx::query("UPDATE instances SET storage_limit = 0")
+        .execute(&fixture.compute.registry)
+        .await?;
+    assert!(matches!(send().await, Err(reason) if reason.as_str() == "instance_storage_full"));
+    assert!(!fixture.message_directory().exists());
+    sqlx::query("UPDATE instances SET storage_limit = NULL")
+        .execute(&fixture.compute.registry)
+        .await?;
+    sqlx::query(
+        "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
+    )
+    .bind(Uuid::from(fixture.instance))
+    .bind(ADDRESS)
+    .execute(&fixture.compute.registry)
+    .await?;
+    assert!(matches!(send().await, Err(reason) if reason.as_str() == "mail_account_storage_full"));
+    assert!(!fixture.message_directory().exists());
+    assert_eq!(fixture.committed().await?, 0);
+    fixture.cleanup().await
+}
+
+#[tokio::test]
 async fn a_signed_submission_survives_selector_demotion_before_commit() -> Result<()> {
     let Some(mut fixture) = Fixture::new(SendingLimits::default()).await? else {
         return Ok(());
@@ -567,6 +610,8 @@ async fn the_guarded_write_rechecks_the_instance_quota() -> Result<()> {
         recipients: &recipients,
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: NOW,
@@ -580,6 +625,8 @@ async fn the_guarded_write_rechecks_the_instance_quota() -> Result<()> {
         recipients: &recipients,
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: NOW,
@@ -626,6 +673,8 @@ async fn the_guarded_write_rechecks_the_mail_account_quota() -> Result<()> {
         recipients: &recipients,
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: NOW,
@@ -754,6 +803,8 @@ async fn lost_commit_reply_reads_the_same_id_before_any_retry() -> Result<()> {
         recipients: &["someone@outside.test".parse()?],
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: NOW,
@@ -1033,6 +1084,8 @@ async fn closing_a_flag_while_acceptance_is_in_flight_requires_a_new_version() -
         recipients: &["someone@outside.test".parse()?],
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: NOW,
@@ -1189,6 +1242,10 @@ impl Fixture {
                 .await?;
         for table in [
             "domains",
+            "instances",
+            "mail_account_storage_limits",
+            "sending_catalog",
+            "test_send_results",
             "sending_activations",
             "instance_outbox_flags",
             "jobs",
@@ -1210,6 +1267,10 @@ impl Fixture {
         .execute(&scoped)
         .await?;
         sqlx::query("CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains")
+            .execute(&scoped)
+            .await?;
+        sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+            .bind(id)
             .execute(&scoped)
             .await?;
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")

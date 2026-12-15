@@ -391,6 +391,8 @@ async fn the_guarded_batch_write_fails_only_when_a_concurrent_send_changes_what_
         recipients: &recipients,
         message_object: &key,
         message_size: 11,
+        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+        sent_copy_size: 0,
         has_8bit_body: false,
         haku_dkim_signed: false,
         accepted_at: 1_800_000_000,
@@ -680,5 +682,41 @@ async fn a_jmap_send_keeps_what_a_failure_notice_names_the_email_by() -> Result<
     assert_eq!(status.original_subject.as_deref(), Some("Quarterly plan"));
     assert!(status.original_message_id.is_some());
     assert_eq!(status.recipients[0].address, "someone@example.net");
+    fixture.cleanup().await
+}
+
+#[tokio::test]
+async fn jmap_reports_over_quota_without_creating_a_submission() -> Result<()> {
+    let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
+        return Ok(());
+    };
+    fixture.activate().await?;
+    let address = ADDRESS.parse()?;
+    let account = fixture.mail_account(&address).await?;
+    let (email, _) = draft(&fixture, &account, ADDRESS).await?;
+    let used = fixture
+        .compute
+        .databases
+        .instance_storage_usage(fixture.instance)
+        .await?;
+    sqlx::query("UPDATE instances SET storage_limit = 0")
+        .execute(&fixture.compute.registry)
+        .await?;
+    let reply = send(&fixture, &account, &email, &["a"]).await?;
+    assert_eq!(
+        reply[1]["notCreated"]["a"],
+        json!({
+            "type":"overQuota", "description":"Organization storage is full",
+        })
+    );
+    assert_eq!(committed(&fixture, &account).await?, 0);
+    assert_eq!(
+        fixture
+            .compute
+            .databases
+            .instance_storage_usage(fixture.instance)
+            .await?,
+        used
+    );
     fixture.cleanup().await
 }

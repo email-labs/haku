@@ -325,11 +325,12 @@ mod tests {
         response::{IntoResponse, Response},
     };
     use haku_contract::PrepareTestSendRequest;
-    use haku_storage::{DkimMode, InstanceId, NewSelector};
+    use haku_storage::{DkimMode, InstanceId, NewSelector, SendingLimits};
     use sqlx::postgres::PgPoolOptions;
     use uuid::Uuid;
 
-    use super::prepare;
+    use super::{prepare, queue};
+    use crate::submission::tests::Fixture;
 
     async fn answer(response: Response) -> anyhow::Result<(StatusCode, Vec<u8>)> {
         let status = response.status();
@@ -441,5 +442,73 @@ mod tests {
             (StatusCode::UNPROCESSABLE_ENTITY, Vec::new())
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_send_is_accepted_when_both_storage_quotas_are_full() -> anyhow::Result<()> {
+        let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
+            return Ok(());
+        };
+        let instance = Uuid::from(fixture.instance);
+        let domain = format!("test-{}.example.test", instance.simple());
+        let sender = format!("sender@{domain}").parse()?;
+        fixture.mail_account(&sender).await?;
+        let registry = &fixture.compute.registry;
+        let mut ownership = registry.begin().await?;
+        sqlx::query("INSERT INTO public.instances (id, storage_limit) VALUES ($1, 0)")
+            .bind(instance)
+            .execute(&mut *ownership)
+            .await?;
+        sqlx::query("INSERT INTO public.domains (name, instance_id) VALUES ($1, $2)")
+            .bind(&domain)
+            .bind(instance)
+            .execute(&mut *ownership)
+            .await?;
+        ownership.commit().await?;
+        sqlx::query("UPDATE instances SET storage_limit = 0")
+            .execute(registry)
+            .await?;
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
+        )
+        .bind(instance)
+        .bind(sender.as_str())
+        .execute(registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
+             VALUES ('{\"test\":{\"kind\":\"external_smtp\"}}', '{}', now(), $1)",
+        )
+        .bind(instance)
+        .execute(registry)
+        .await?;
+        let request = PrepareTestSendRequest {
+            test_id: instance,
+            expected_instance_id: instance,
+            domain: domain.clone(),
+            from: sender.clone(),
+            to: "recipient@example.net".parse()?,
+            connection: "test".to_owned(),
+        };
+
+        let result = queue(&fixture.compute, request).await;
+        sqlx::query("DELETE FROM public.domains WHERE name = $1")
+            .bind(&domain)
+            .execute(registry)
+            .await?;
+        sqlx::query("DELETE FROM public.instances WHERE id = $1")
+            .bind(instance)
+            .execute(registry)
+            .await?;
+        assert!(matches!(result, Ok(None)));
+        let databases = &fixture.compute.databases;
+        assert_eq!(databases.instance_storage_usage(fixture.instance).await?, 0);
+        assert_eq!(
+            databases
+                .mail_account_storage_usage(fixture.instance, &sender)
+                .await?,
+            Some(0)
+        );
+        fixture.cleanup().await
     }
 }
