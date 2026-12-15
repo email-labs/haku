@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { billingStorageQuotaClient } from "@haku/sdk/billing-storage-quotas";
-import { BillingManaged, storageQuotaClient } from "@haku/sdk/storage-quotas";
+import { BillingManagedError } from "@haku/sdk/errors";
+import { storageQuotaClient } from "@haku/sdk/storage-quotas";
 
 const {
   HAKU_STORAGE_API_URL,
@@ -55,10 +56,13 @@ test(
         billingManaged: true,
       });
 
-      await assert.rejects(users.updateInstance(instance, { limitBytes: "9000" }), BillingManaged);
+      await assert.rejects(
+        users.updateInstance(instance, { limitBytes: "9000" }),
+        BillingManagedError,
+      );
       await assert.rejects(
         users.updateInstance(instance, { limitBytes: null, mailAccountDefaultBytes: "1000" }),
-        BillingManaged,
+        BillingManagedError,
       );
       assert.deepEqual(await users.readInstance(instance), {
         limitBytes: "5000",
@@ -90,7 +94,7 @@ test("a plan with unlimited storage still protects the Instance limit", { skip }
     const settings = await users.readInstance(instance);
     assert.equal(settings.limitBytes, null);
     assert.equal(settings.billingManaged, true);
-    await assert.rejects(users.updateInstance(instance, { limitBytes: "1" }), BillingManaged);
+    await assert.rejects(users.updateInstance(instance, { limitBytes: "1" }), BillingManagedError);
   } finally {
     await billing.releasePlanLimit(instance);
     await users.updateInstance(instance, { limitBytes: null });

@@ -1,9 +1,9 @@
 /** Effect client derived from the Storage Quota management API. */
 
 import { Effect, Redacted, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
+import { overManagementTransport } from "./management-transport";
 import {
   StorageQuotaAuthorization,
   instanceStorageQuota,
@@ -30,12 +30,7 @@ export function storageQuotaEffects(origin: URL, token: Redacted.Redacted<string
       const client = yield* HttpApiClient.make(storageQuotaApi, { baseUrl: origin });
       const response = yield* client.storageQuotas.manage({ payload });
       return yield* Schema.decodeUnknownEffect(schema)(response);
-    }).pipe(
-      Effect.timeout("30 seconds"),
-      Effect.provide(authorize),
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.provide(FetchHttpClient.layer),
-    );
+    }).pipe((call) => overManagementTransport(call, authorize));
   }
   return {
     /** Reports Instance usage, the Instance limit and the Mail Account default. */
