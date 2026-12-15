@@ -4,6 +4,8 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
+    "./billing-storage-quotas": "./src/billing-storage-quotas.ts",
+    "./billing-storage-quotas-contract": "./src/billing-storage-quotas-contract.ts",
     "./storage-quotas": "./src/storage-quotas.ts",
     "./storage-quotas-effect": "./src/storage-quotas-effect.ts",
     "./storage-quotas-contract": "./src/storage-quotas-contract.ts"

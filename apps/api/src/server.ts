@@ -1,14 +1,16 @@
 /** Hosts the administrator management API on a private listener. */
 
-import { timingSafeEqual } from "node:crypto";
 import { serve } from "bun";
+import { billingStorageQuotaApi } from "@haku/sdk/billing-storage-quotas-contract";
 import { StorageQuotaAuthorization, storageQuotaApi } from "@haku/sdk/storage-quotas-contract";
-import { Data, Effect, Layer, Redacted } from "effect";
+import { Data, Effect, Layer, Option, Redacted } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
 import { runCommand } from "./command";
-import { controlPlaneConfig, registryUrl, storageApiBind } from "./config";
+import { constantTimeEqual } from "./authorization";
+import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
+import { billingSecretSetting, controlPlaneConfig, registryUrl, storageApiBind } from "./config";
 import { registryLayer } from "./database";
 import { storageQuotaHandlers } from "./storage-quotas";
 
@@ -19,30 +21,43 @@ class ManagementApiFailed extends Data.TaggedError("ManagementApiFailed")<{
   cause: unknown;
 }> {}
 
-const authorize = (secret: Redacted.Redacted<string>) => {
-  const expected = Buffer.from(Redacted.value(secret));
-  return Layer.succeed(StorageQuotaAuthorization, {
-    bearer: (response, { credential }) => {
-      const supplied = Buffer.from(Redacted.value(credential));
-      return supplied.length === expected.length && timingSafeEqual(supplied, expected)
+const authorize = (secret: Redacted.Redacted<string>) =>
+  Layer.succeed(StorageQuotaAuthorization, {
+    bearer: (response, { credential }) =>
+      constantTimeEqual(Redacted.value(credential), Redacted.value(secret))
         ? response
-        : Effect.fail(new HttpApiError.Unauthorized());
-    },
+        : Effect.fail(new HttpApiError.Unauthorized()),
   });
-};
 
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
     const bind = yield* storageApiBind;
     const registry = yield* registryUrl;
-    const routes = HttpApiBuilder.layer(storageQuotaApi, { openapiPath: "/openapi.json" }).pipe(
-      Layer.provide(storageQuotaHandlers(config)),
+    const billingSecret = yield* billingSecretSetting;
+    if (
+      Option.isSome(billingSecret) &&
+      constantTimeEqual(Redacted.value(billingSecret.value), Redacted.value(config.secret))
+    ) {
+      return yield* new ManagementApiFailed({
+        message: "HAKU_BILLING_SECRET must differ from HAKU_CONTROL_PLANE_SECRET",
+        cause: undefined,
+      });
+    }
+    const routes = Layer.mergeAll(
+      HttpApiBuilder.layer(storageQuotaApi, { openapiPath: "/openapi.json" }).pipe(
+        Layer.provide(storageQuotaHandlers(config)),
+      ),
+      HttpApiBuilder.layer(billingStorageQuotaApi, {
+        openapiPath: "/billing/openapi.json",
+      }).pipe(Layer.provide(billingStorageQuotaHandlers)),
+    ).pipe(
       Layer.provideMerge(
         Layer.mergeAll(
           registryLayer(registry),
           FetchHttpClient.layer,
           authorize(config.secret),
+          authorizeBilling(billingSecret),
           HttpServer.layerServices,
         ),
       ),
