@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from "@haku/ui/components/dialog";
 import { InputGroup, InputGroupAddon } from "@haku/ui/components/input-group";
-import { RiSearchLine, RiCheckLine } from "@remixicon/react";
+import { Search } from "pixelarticons/react/Search.js";
 
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
   return (
@@ -74,7 +74,7 @@ function CommandInput({
           {...props}
         />
         <InputGroupAddon>
-          <RiSearchLine className="size-4 shrink-0 opacity-50" />
+          <Search aria-hidden className="size-icon shrink-0 opacity-50" />
         </InputGroupAddon>
       </InputGroup>
     </div>
@@ -147,13 +147,18 @@ function CommandItem({
       data-slot="command-item"
       className={cn(
         textVariants({ size: "sm" }),
-        "group/command-item relative flex cursor-default items-center gap-3 px-4 py-2 before:w-2 before:fg-muted-foreground data-selected:before:content-chevron outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-muted dark:data-selected:bg-muted/60 data-selected:fg-foreground svg-inert svg-4 data-selected:*:[svg]:fg-foreground",
+        "group/command-item relative flex cursor-default items-center gap-3 px-4 py-2 before:w-2 before:fg-muted-foreground data-selected:before:content-chevron outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-muted dark:data-selected:bg-muted/60 data-selected:fg-foreground svg-inert svg-icon data-selected:*:[svg]:fg-foreground",
         className,
       )}
       {...props}
     >
       {children}
-      <RiCheckLine className="ml-auto opacity-0 command-item-with-shortcut:hidden group-data-checked/command-item:opacity-100" />
+      <span
+        aria-hidden
+        className="ml-auto opacity-0 command-item-with-shortcut:hidden group-data-checked/command-item:opacity-100"
+      >
+        ✓
+      </span>
     </CommandPrimitive.Item>
   );
 }

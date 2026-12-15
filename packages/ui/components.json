@@ -9,7 +9,6 @@
     "baseColor": "neutral",
     "cssVariables": true
   },
-  "iconLibrary": "remixicon",
   "aliases": {
     "components": "@haku/ui/components",
     "utils": "@haku/ui/lib/utils",

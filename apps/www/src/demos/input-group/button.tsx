@@ -4,7 +4,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@haku/ui/components/input-group";
-import { RiFileCopyLine } from "@remixicon/react";
+import { CopySharp } from "pixelarticons/react/CopySharp.js";
 
 export function InputGroupWithButton() {
   return (
@@ -12,7 +12,7 @@ export function InputGroupWithButton() {
       <InputGroupInput aria-label="SMTP host" readOnly defaultValue="smtp.haku.example" />
       <InputGroupAddon align="inline-end">
         <InputGroupButton aria-label="Copy SMTP host">
-          <RiFileCopyLine />
+          <CopySharp aria-hidden />
         </InputGroupButton>
       </InputGroupAddon>
     </InputGroup>

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { RiArrowDownSLine, RiCheckLine, RiCloseLine } from "@remixicon/react";
+import { ChevronDown } from "pixelarticons/react/ChevronDown.js";
 import { cn } from "cn";
 import { textVariants } from "./text";
 
@@ -32,7 +32,7 @@ function ComboboxValue({ ...props }: ComboboxPrimitive.Value.Props) {
 
 const iconButton = cn(
   textVariants({ tone: "muted" }),
-  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center outline-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 svg-inert svg-4",
+  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center outline-none hover:fg-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 svg-inert svg-icon",
 );
 
 function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Trigger.Props) {
@@ -42,7 +42,7 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
       className={cn(iconButton, className)}
       {...props}
     >
-      {children ?? <RiArrowDownSLine />}
+      {children ?? <ChevronDown aria-hidden />}
     </ComboboxPrimitive.Trigger>
   );
 }
@@ -55,7 +55,7 @@ function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
       className={cn(iconButton, className)}
       {...props}
     >
-      <RiCloseLine />
+      <span aria-hidden>×</span>
     </ComboboxPrimitive.Clear>
   );
 }
@@ -143,7 +143,7 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
       data-slot="combobox-item"
       className={cn(
         textVariants({ size: "xs" }),
-        "group/combobox-item relative flex w-full cursor-default items-center gap-2 py-2 pr-8 pl-6 outline-hidden select-none data-highlighted:bg-accent data-highlighted:fg-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-4",
+        "group/combobox-item relative flex w-full cursor-default items-center gap-2 py-2 pr-8 pl-6 outline-hidden select-none data-highlighted:bg-accent data-highlighted:fg-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-icon",
         className,
       )}
       {...props}
@@ -160,10 +160,10 @@ function ComboboxItem({ className, children, ...props }: ComboboxPrimitive.Item.
       {children}
       <ComboboxPrimitive.ItemIndicator
         render={
-          <span className="pointer-events-none absolute right-2.5 flex size-4 items-center justify-center" />
+          <span className="pointer-events-none absolute right-2.5 flex items-center justify-center" />
         }
       >
-        <RiCheckLine className="pointer-events-none" />
+        <span aria-hidden>✓</span>
       </ComboboxPrimitive.ItemIndicator>
     </ComboboxPrimitive.Item>
   );

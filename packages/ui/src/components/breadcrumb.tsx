@@ -3,7 +3,6 @@ import * as React from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
-import { RiArrowRightSLine, RiMoreLine } from "@remixicon/react";
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
   return (
@@ -71,10 +70,10 @@ function BreadcrumbSeparator({ children, className, ...props }: React.ComponentP
       data-slot="breadcrumb-separator"
       role="presentation"
       aria-hidden="true"
-      className={cn("[&>svg]:size-4", className)}
+      className={cn("[&>svg]:size-icon", className)}
       {...props}
     >
-      {children ?? <RiArrowRightSLine />}
+      {children ?? "›"}
     </li>
   );
 }
@@ -85,11 +84,10 @@ function BreadcrumbEllipsis({ className, ...props }: React.ComponentProps<"span"
       data-slot="breadcrumb-ellipsis"
       role="presentation"
       aria-hidden="true"
-      className={cn("flex size-5 items-center justify-center [&>svg]:size-4", className)}
+      className={cn("flex size-5 items-center justify-center", className)}
       {...props}
     >
-      <RiMoreLine />
-      <span className="sr-only">More</span>
+      …<span className="sr-only">More</span>
     </span>
   );
 }

@@ -1,16 +1,18 @@
 import { Button } from "@haku/ui/components/button";
-import { RiAddLine, RiDeleteBinLine } from "@remixicon/react";
+import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 
 export function ButtonVariants() {
   return (
     <>
       <Button>
-        <RiAddLine data-icon="inline-start" />
+        <span aria-hidden data-icon="inline-start">
+          +
+        </span>
         Add domain
       </Button>
       <Button variant="outline">Check now</Button>
       <Button variant="destructive">
-        <RiDeleteBinLine data-icon="inline-start" />
+        <TrashSharp aria-hidden data-icon="inline-start" />
         Remove
       </Button>
       <Button variant="link">Link</Button>

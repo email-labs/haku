@@ -8,7 +8,8 @@ import {
   CommandShortcut,
 } from "@haku/ui/components/command";
 import { Kbd } from "@haku/ui/components/kbd";
-import { RiAddLine, RiGlobalLine, RiMailLine } from "@remixicon/react";
+import { Globe } from "pixelarticons/react/Globe.js";
+import { MailSharp } from "pixelarticons/react/MailSharp.js";
 import { Text } from "@haku/ui/components/text";
 
 export function CommandInline() {
@@ -18,18 +19,18 @@ export function CommandInline() {
       <CommandList>
         <CommandGroup heading="Go to">
           <CommandItem>
-            <RiGlobalLine />
+            <Globe aria-hidden />
             Domains
             <CommandShortcut>⌘1</CommandShortcut>
           </CommandItem>
           <CommandItem>
-            <RiMailLine />
+            <MailSharp aria-hidden />
             Mail accounts
           </CommandItem>
         </CommandGroup>
         <CommandGroup heading="Actions">
           <CommandItem>
-            <RiAddLine />
+            <span aria-hidden>+</span>
             Add domain
           </CommandItem>
         </CommandGroup>

@@ -48,7 +48,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Styling | Tailwind CSS | Candidate |
 | Components | shadcn, Base UI style, generated into `packages/ui` (`@haku/ui`) with the shadcn CLI | Candidate |
 | Typeface | CommitMono for all text, self-hosted through `@fontsource/commit-mono`; JetBrains Mono 5.3.1 for headings, through `@fontsource/jetbrains-mono` (weights 300 and 400 only) | Candidate |
-| Icons | Pixelarticons (`pixelarticons`, MIT) | Replaces Remix Icon (`@remixicon/react`), whose licence does not fit Haku ([#210](https://github.com/hotkeyemail/haku/issues/210)); Remix stays until [#219](https://github.com/hotkeyemail/haku/issues/219) lands. Use the square-corner icons at 20px or larger |
+| Icons | Pixelarticons (`pixelarticons`, MIT) | Decided ([icon design](design.md#feel)) |
 | Syntax highlighting | Shiki 4.6.1 (JavaScript regex engine, a few grammars), behind `CodeBlock` in `@haku/ui` | Candidate |
 | Charts | Recharts 3.8.0 (exact), behind the shadcn `chart` primitive and `BarChart` in `@haku/ui` | Candidate; the shadcn chart component is built on it. It adds a sizeable bundle (D3 helpers, about 100 KB gzipped), so load chart screens lazily |
 | Third-party component registry | Kibo UI, through the shadcn CLI | Candidate |

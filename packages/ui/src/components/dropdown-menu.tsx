@@ -5,7 +5,6 @@ import { textVariants } from "@haku/ui/components/text";
 import * as React from "react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { cn } from "cn";
-import { RiArrowRightSLine, RiCheckLine } from "@remixicon/react";
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
@@ -92,7 +91,7 @@ function DropdownMenuItem({
       data-variant={variant}
       className={cn(
         textVariants({ size: "xs" }),
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-2 px-2 py-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground not-data-[variant=destructive]:focus:**:fg-accent-foreground data-inset:pl-6 data-[variant=destructive]:fg-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:fg-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-4 data-[variant=destructive]:*:[svg]:fg-destructive",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-2 px-2 py-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground not-data-[variant=destructive]:focus:**:fg-accent-foreground data-inset:pl-6 data-[variant=destructive]:fg-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:fg-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-icon data-[variant=destructive]:*:[svg]:fg-destructive",
         className,
       )}
       {...props}
@@ -118,13 +117,15 @@ function DropdownMenuSubTrigger({
       data-inset={inset}
       className={cn(
         textVariants({ size: "xs" }),
-        "flex cursor-default items-center gap-2 px-2 py-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground not-data-[variant=destructive]:focus:**:fg-accent-foreground data-inset:pl-6 data-popup-open:bg-accent data-popup-open:fg-accent-foreground data-open:bg-accent data-open:fg-accent-foreground svg-inert svg-4",
+        "flex cursor-default items-center gap-2 px-2 py-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground not-data-[variant=destructive]:focus:**:fg-accent-foreground data-inset:pl-6 data-popup-open:bg-accent data-popup-open:fg-accent-foreground data-open:bg-accent data-open:fg-accent-foreground svg-inert svg-icon",
         className,
       )}
       {...props}
     >
       {children}
-      <RiArrowRightSLine className="ml-auto" />
+      <span aria-hidden className="ml-auto">
+        ›
+      </span>
     </MenuPrimitive.SubmenuTrigger>
   );
 }
@@ -169,7 +170,7 @@ function DropdownMenuCheckboxItem({
       data-inset={inset}
       className={cn(
         textVariants({ size: "xs" }),
-        "relative flex cursor-default items-center gap-2 py-2 pr-8 pl-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground focus:**:fg-accent-foreground data-inset:pl-6 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-4",
+        "relative flex cursor-default items-center gap-2 py-2 pr-8 pl-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground focus:**:fg-accent-foreground data-inset:pl-6 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-icon",
         className,
       )}
       checked={checked}
@@ -180,7 +181,7 @@ function DropdownMenuCheckboxItem({
         data-slot="dropdown-menu-checkbox-item-indicator"
       >
         <MenuPrimitive.CheckboxItemIndicator>
-          <RiCheckLine />
+          <span aria-hidden>✓</span>
         </MenuPrimitive.CheckboxItemIndicator>
       </span>
       {children}
@@ -206,7 +207,7 @@ function DropdownMenuRadioItem({
       data-inset={inset}
       className={cn(
         textVariants({ size: "xs" }),
-        "relative flex cursor-default items-center gap-2 py-2 pr-8 pl-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground focus:**:fg-accent-foreground data-inset:pl-6 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-4",
+        "relative flex cursor-default items-center gap-2 py-2 pr-8 pl-2 outline-hidden select-none focus:bg-accent focus:fg-accent-foreground focus:**:fg-accent-foreground data-inset:pl-6 data-disabled:pointer-events-none data-disabled:opacity-50 svg-inert svg-icon",
         className,
       )}
       {...props}
@@ -216,7 +217,7 @@ function DropdownMenuRadioItem({
         data-slot="dropdown-menu-radio-item-indicator"
       >
         <MenuPrimitive.RadioItemIndicator>
-          <RiCheckLine />
+          <span aria-hidden>✓</span>
         </MenuPrimitive.RadioItemIndicator>
       </span>
       {children}

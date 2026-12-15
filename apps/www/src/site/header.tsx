@@ -1,4 +1,5 @@
-import { RiMoonLine, RiSunLine } from "@remixicon/react";
+import { Moon } from "pixelarticons/react/Moon.js";
+import { Sun } from "pixelarticons/react/Sun.js";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@haku/ui/components/button";
 import { Logo } from "@haku/ui/components/logo";
@@ -34,7 +35,7 @@ export function SiteHeader() {
 function ThemeToggle() {
   const { theme, toggle } = useTheme();
   const next = theme === "dark" ? "light" : "dark";
-  const Icon = theme === "dark" ? RiSunLine : RiMoonLine;
+  const Icon = theme === "dark" ? Sun : Moon;
   return (
     <Button
       variant="outline"
@@ -42,7 +43,7 @@ function ThemeToggle() {
       aria-label={`Switch to ${next} theme`}
       onClick={toggle}
     >
-      <Icon />
+      <Icon aria-hidden />
     </Button>
   );
 }

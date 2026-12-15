@@ -40,7 +40,7 @@
             "message": "Off-scale spacing step. Padding, margin, gap, space and inset use 0, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 12 or 16."
           },
           {
-            "pattern": "(?:^|:)!?-?(?:w|h|size|min-w|min-h|max-w|max-h|svg)-\\d+\\.\\d+!?$",
+            "pattern": "(?:^|:)!?-?(?:w|h|size|min-w|min-h|max-w|max-h)-\\d+\\.\\d+!?$",
             "message": "Sizing uses integer steps. Use the next whole step, or w-px / h-px for a 1px hairline."
           }
         ]

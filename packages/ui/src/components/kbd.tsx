@@ -7,7 +7,7 @@ function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
       data-slot="kbd"
       className={cn(
         textVariants({ size: "xs", tone: "muted" }),
-        "pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 border border-input px-1 normal-case tracking-normal select-none in-data-[slot=tooltip-content]:bg-background/20 in-data-[slot=tooltip-content]:fg-background dark:in-data-[slot=tooltip-content]:bg-background/10 svg-3",
+        "pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 border border-input px-1 normal-case tracking-normal select-none in-data-[slot=tooltip-content]:bg-background/20 in-data-[slot=tooltip-content]:fg-background dark:in-data-[slot=tooltip-content]:bg-background/10 svg-icon",
         className,
       )}
       {...props}

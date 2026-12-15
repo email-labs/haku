@@ -4,7 +4,6 @@ import { cn } from "cn";
 import { textVariants } from "@haku/ui/components/text";
 
 import { Button } from "@haku/ui/components/button";
-import { RiCloseLine } from "@remixicon/react";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -61,7 +60,7 @@ function DialogContent({
             data-slot="dialog-close"
             render={<Button variant="outline" className="absolute top-3 right-3" size="icon-sm" />}
           >
-            <RiCloseLine />
+            <span aria-hidden>×</span>
             <span className="sr-only">Close</span>
           </DialogPrimitive.Close>
         )}

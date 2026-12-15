@@ -10,13 +10,13 @@ import {
   AlertDialogTrigger,
 } from "@haku/ui/components/alert-dialog";
 import { Button } from "@haku/ui/components/button";
-import { RiDeleteBinLine } from "@remixicon/react";
+import { TrashSharp } from "pixelarticons/react/TrashSharp.js";
 
 export function AlertDialogConfirm() {
   return (
     <AlertDialog>
       <AlertDialogTrigger render={<Button variant="destructive" />}>
-        <RiDeleteBinLine data-icon="inline-start" />
+        <TrashSharp aria-hidden data-icon="inline-start" />
         Revoke key
       </AlertDialogTrigger>
       <AlertDialogContent>
