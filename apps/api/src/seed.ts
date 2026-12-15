@@ -1,4 +1,4 @@
-/** Provisions a local instance, its route and a mail account through Compute. */
+/** Provisions a local instance, its route, its Storage Quota limits and a mail account. */
 
 import { eq } from "drizzle-orm";
 import { Data, Effect, Redacted, Schema } from "effect";
@@ -8,6 +8,12 @@ import { runCommand } from "./command";
 import { registryUrl, seedConfig } from "./config";
 import { Registry, registryLayer } from "./database";
 import { domains, instances } from "./schema";
+import {
+  parseStorageFlags,
+  processTerminal,
+  resolveStorageSetup,
+  type StorageSettings,
+} from "./storage-quota-setup";
 
 class DomainOwnedByAnotherInstance extends Data.TaggedError("DomainOwnedByAnotherInstance")<{
   message: string;
@@ -29,12 +35,43 @@ const domainOwners = Schema.Array(
   }),
 );
 
-const registerDomain = Effect.fn("registerDomain")(function* (instanceId: string, domain: string) {
+const instanceExists = Effect.fn("instanceExists")(function* (instanceId: string) {
+  const registry = yield* Registry;
+  const rows = yield* registry
+    .select({ id: instances.id })
+    .from(instances)
+    .where(eq(instances.id, instanceId))
+    .pipe(
+      Effect.mapError(
+        (cause) => new RegistryWriteFailed({ message: "Could not read the seed instance", cause }),
+      ),
+    );
+  return rows.length > 0;
+});
+
+const registerDomain = Effect.fn("registerDomain")(function* (
+  instanceId: string,
+  domain: string,
+  storage: StorageSettings,
+) {
   const registry = yield* Registry;
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
         yield* transaction.insert(instances).values({ id: instanceId }).onConflictDoNothing();
+        if (Object.keys(storage).length > 0) {
+          yield* transaction
+            .update(instances)
+            .set({
+              ...(storage.limitBytes === undefined
+                ? {}
+                : { storageLimitBytes: storage.limitBytes }),
+              ...(storage.mailAccountDefaultBytes === undefined
+                ? {}
+                : { mailAccountStorageDefaultBytes: storage.mailAccountDefaultBytes }),
+            })
+            .where(eq(instances.id, instanceId));
+        }
         yield* transaction
           .insert(domains)
           .values({ name: domain, instanceId })
@@ -111,9 +148,17 @@ await runCommand(
     const separator = configuration.address.lastIndexOf("@");
     const domain = configuration.address.slice(separator + 1).toLowerCase();
 
-    yield* registerDomain(configuration.instanceId.toLowerCase(), domain).pipe(
-      Effect.provide(registryLayer(url)),
-    );
+    const instanceId = configuration.instanceId.toLowerCase();
+    const flags = yield* parseStorageFlags(process.argv.slice(2));
+
+    yield* Effect.gen(function* () {
+      const storage = yield* resolveStorageSetup({
+        flags,
+        firstStartup: !(yield* instanceExists(instanceId)),
+        terminal: processTerminal,
+      });
+      yield* registerDomain(instanceId, domain, storage);
+    }).pipe(Effect.provide(registryLayer(url)));
 
     const result = yield* createMailAccount(configuration);
     yield* Effect.logInfo(
