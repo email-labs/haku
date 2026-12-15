@@ -50,6 +50,7 @@ pub use storage_usage::MailAccountStorageSnapshot;
 pub use submissions::{
     AppliedSubmissionStatus, ExpiredSubmissions, NewSubmission, RecordSubmissionError,
     SendingLimits, StatusChange, SubmissionQuota, SubmissionRecipient, SubmissionStatus,
+    SubmissionStorageLimits,
     jmap::{
         JmapSubmissionCommit, JmapSubmissionRow, NewJmapSubmission, SubmissionGuard,
         SubmissionSource,
