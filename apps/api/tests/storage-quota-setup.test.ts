@@ -1,8 +1,9 @@
 /** First-startup Storage Quota setup: flags, prompt answers and unattended runs. */
 
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { ConfigProvider, Effect } from "effect";
 
+import { seedStorageSettings } from "../src/config";
 import { parseStorageFlags, resolveStorageSetup, type Terminal } from "../src/storage-quota-setup";
 
 const GiB = 1024n ** 3n;
@@ -73,9 +74,36 @@ test("a flag skips only its own question", async () => {
   expect(questions[0]).toContain("Mail Account");
 });
 
-test("an unattended first startup without flags leaves every limit unchanged", async () => {
+test("an unattended first startup without limits fails and says how to set them", async () => {
   const { terminal, questions } = scripted([], false);
-  expect(await resolve({ flags: {}, firstStartup: true, terminal })).toEqual({});
+  const failure = resolve({ flags: {}, firstStartup: true, terminal });
+  await expect(failure).rejects.toThrow("--limit (HAKU_SEED_STORAGE_LIMIT)");
+  await expect(failure).rejects.toThrow("--mail-account-default");
+  await expect(failure).rejects.toThrow("unlimited");
+  expect(questions).toEqual([]);
+});
+
+test("an unattended first startup names only the limit it was not given", async () => {
+  const { terminal } = scripted([], false);
+  const failure = resolve({ flags: { limit: "10GiB" }, firstStartup: true, terminal });
+  await expect(failure).rejects.toThrow("--mail-account-default");
+  await expect(failure).rejects.not.toThrow("--limit (");
+});
+
+test("an unattended first startup succeeds when both limits are given, even as unlimited", async () => {
+  const { terminal } = scripted([], false);
+  expect(
+    await resolve({
+      flags: { limit: "10GiB", mailAccountDefault: "unlimited" },
+      firstStartup: true,
+      terminal,
+    }),
+  ).toEqual({ limitBytes: 10n * GiB, mailAccountDefaultBytes: null });
+});
+
+test("an unattended rerun on an existing Instance needs no limits", async () => {
+  const { terminal, questions } = scripted([], false);
+  expect(await resolve({ flags: {}, firstStartup: false, terminal })).toEqual({});
   expect(questions).toEqual([]);
 });
 
@@ -113,4 +141,25 @@ test("seed flags are read with the Storage Quota CLI's option names", async () =
   await expect(Effect.runPromise(parseStorageFlags(["--limits", "1"]))).rejects.toThrow(
     "Unknown or malformed option",
   );
+});
+
+const withEnvironment = (env: Record<string, string>) =>
+  Effect.runPromise(
+    seedStorageSettings.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
+  );
+
+test("the seed reads its limits from the environment, where empty means unset", async () => {
+  expect(
+    await withEnvironment({
+      HAKU_SEED_STORAGE_LIMIT: "10GiB",
+      HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT: "unlimited",
+    }),
+  ).toEqual({ limit: "10GiB", mailAccountDefault: "unlimited" });
+  expect(
+    await withEnvironment({
+      HAKU_SEED_STORAGE_LIMIT: "",
+      HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT: "  ",
+    }),
+  ).toEqual({ limit: undefined, mailAccountDefault: undefined });
+  expect(await withEnvironment({})).toEqual({ limit: undefined, mailAccountDefault: undefined });
 });

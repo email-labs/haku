@@ -28,11 +28,14 @@ seed. Health checks verify Compute's HTTP listener and all four Edge listeners.
 The one-shot services are safe to rerun, so `docker compose up` after an
 upgrade applies new migrations. The seed keeps the first password on reruns.
 
-The seed asks for the Instance storage limit and the Mail Account default only
-the first time it creates the instance, and only with a terminal. `docker compose up`
-has none, so it leaves both limits unlimited. To be asked, create the instance first
-with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB. For unattended
-setup, pass the limits as flags, which skip the questions and apply on reruns too:
+The seed needs the Instance storage limit and the Mail Account default the first
+time it creates the instance. `docker compose up` has no terminal to ask, so it
+**fails on first startup** unless both are set, rather than creating an unlimited
+Instance. Set `HAKU_SEED_STORAGE_LIMIT` and `HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT`
+in `.env` to a size such as `10GiB` and `1GiB`, or to `unlimited` to set no limit.
+Reruns for an existing instance do not need them. To be asked instead, create the
+instance first with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB.
+Flags take precedence over the settings and apply on reruns too:
 
 ```sh
 docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-default 1GiB
