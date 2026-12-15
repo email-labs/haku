@@ -17,8 +17,9 @@ use haku_contract::{
     EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
     FlagUpdateMode as ContractFlagMode, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE,
     JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_AUTHORIZATION_HEADER,
-    MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess, MailboxMutationOutcome,
+    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+    MAIL_AUTHORIZATION_HEADER, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess,
+    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationOutcome,
     MailboxMutationResponse, MailboxSearch, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
     RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH,
     REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
@@ -31,9 +32,9 @@ use haku_core::{email_address::EmailAddress, message::Uid};
 use haku_protocol::{
     imap::{
         AppendRequest, AppendResult, Credentials, ExpungeRequest, ExpungeResult, FlagUpdateMode,
-        MailboxMutationResult, MailboxRead, MailboxSnapshot, MessageSummary, SearchCriteria,
-        SearchRequest, SearchResult, StoreRequest, StoreResult, StoredFlags, SubscribedMailbox,
-        TransferRequest, TransferResult,
+        MailAccountStorageQuota, MailboxMutationResult, MailboxRead, MailboxSnapshot,
+        MessageSummary, SearchCriteria, SearchRequest, SearchResult, StoreRequest, StoreResult,
+        StoredFlags, SubscribedMailbox, TransferRequest, TransferResult,
     },
     smtp::TransmissionProtocol,
 };
@@ -199,6 +200,24 @@ impl Compute {
         self.call::<_, AuthenticateMailAccountResponse>(AUTHENTICATE_MAIL_ACCOUNT_PATH, &request)
             .await
             .map(|response| response.mail_account)
+    }
+
+    /// Reads the authenticated Mail Account's storage quota.
+    pub(crate) async fn mail_account_storage_quota(
+        &self,
+        access: &MailAccountAccess,
+    ) -> Option<MailAccountStorageQuota> {
+        let request = MailAccountStorageQuotaRequest {
+            mail_account: access.clone(),
+        };
+        let response = self
+            .call::<_, MailAccountStorageQuotaResponse>(MAIL_ACCOUNT_STORAGE_QUOTA_PATH, &request)
+            .await
+            .ok()?;
+        Some(MailAccountStorageQuota {
+            usage_bytes: response.usage_bytes,
+            limit_bytes: response.limit_bytes,
+        })
     }
 
     /// Lists the mail account's mailbox names; `None` when Compute could not answer.

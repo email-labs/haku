@@ -152,7 +152,7 @@ Each Mail Account and each Instance has a Storage Quota, and either can be unlim
 - Limits live in the Platform Registry: the Instance limit, a default for its Mail Accounts and an optional limit on each Mail Account, with none meaning the default. Users set them through the console and CLI, and Compute reads them when it serves the Instance. There are no environment variables for them.
 - Self-hosted Haku asks for the Instance limit and Mail Account default on first startup, suggesting values and allowing unlimited. The CLI takes them as flags for unattended setup.
 - On Haku Cloud, the billing plan sets the Instance limit and Users cannot change it. Users still set the Mail Account default and per-account limits.
-- Clients see only their Mail Account's quota: one IMAP `QUOTA` root with the `STORAGE` resource ([RFC 9208](https://www.rfc-editor.org/rfc/rfc9208.html)) and one JMAP `Quota` object ([RFC 9425](https://www.rfc-editor.org/rfc/rfc9425.html)). `SETQUOTA` is refused, since limits are set by Users, not mail clients.
+- Clients see only their Mail Account's quota: one IMAP `QUOTA` root with the `STORAGE` resource ([RFC 9208](https://www.rfc-editor.org/rfc/rfc9208.html)). `GETQUOTA` and `GETQUOTAROOT` use the empty string as the root name. They report usage and limit rounded up to 1024-octet units, or an empty resource list for unlimited Mail Accounts. `STATUS DELETED-STORAGE` estimates reclaimable space from the sizes of Messages marked `\Deleted` in the Mailbox. JMAP exposes one `Quota` object ([RFC 9425](https://www.rfc-editor.org/rfc/rfc9425.html)). `SETQUOTA` is refused, since limits are set by Users, not mail clients.
 
 ## Protocols
 

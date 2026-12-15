@@ -15,7 +15,8 @@ use haku_contract::{
     COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH,
     DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
     FlagUpdateMode, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListSubscribedMailboxesResponse, MOVE_MESSAGES_PATH, MailboxMutationOutcome,
+    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
+    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationOutcome,
     MailboxMutationResponse, MailboxSearch, RENAME_MAILBOX_PATH, RenameMailboxRequest,
     SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
     SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags,
@@ -27,7 +28,7 @@ use crate::{
     Compute,
     access::{ACCESS_BODY_LIMIT, parse_access},
     changes,
-    delivery::{MessageMetadata, new_message_id, received_at},
+    delivery::{MessageMetadata, new_message_id, received_at, storage_limits},
     internal_error, internal_error_caused_by, write_conflict_caused_by,
 };
 
@@ -36,6 +37,10 @@ const IMAP_WRITE_BODY_LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn routes() -> Router<Arc<Compute>> {
     Router::new()
+        .route(
+            MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+            post(read_mail_account_storage_quota).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
+        )
         .route(
             LIST_SUBSCRIBED_MAILBOXES_PATH,
             post(list_subscribed_mailboxes).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
@@ -83,6 +88,25 @@ pub(crate) fn routes() -> Router<Arc<Compute>> {
 }
 
 type JsonRequest<T> = Result<Json<T>, axum::extract::rejection::JsonRejection>;
+
+async fn read_mail_account_storage_quota(
+    State(compute): State<Arc<Compute>>,
+    request: JsonRequest<MailAccountStorageQuotaRequest>,
+) -> Result<Json<MailAccountStorageQuotaResponse>, StatusCode> {
+    let Json(request) = request.map_err(|rejection| rejection.status())?;
+    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let (address, usage_bytes) = compute
+        .databases
+        .mail_account_storage_usage_by_id(instance_id, &mail_account_id)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot read mail account storage usage", cause))?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let (limit_bytes, _) = storage_limits(&compute, instance_id, &address).await?;
+    Ok(Json(MailAccountStorageQuotaResponse {
+        usage_bytes,
+        limit_bytes,
+    }))
+}
 
 pub(crate) async fn list_subscribed_mailboxes(
     State(compute): State<Arc<Compute>>,

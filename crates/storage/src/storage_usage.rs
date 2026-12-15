@@ -3,7 +3,9 @@
 use haku_core::email_address::EmailAddress;
 use sqlx::{Connection, SqliteConnection};
 
-use crate::{InstanceDatabases, InstanceId, MessageObjectKey, delivery::counter_u64};
+use crate::{
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, delivery::counter_u64,
+};
 
 impl InstanceDatabases {
     /// Returns the Mail Account's stored Message bytes, or `None` if it does not exist.
@@ -23,6 +25,32 @@ impl InstanceDatabases {
             .await?
             .map(counter_u64)
             .transpose()
+    }
+
+    /// Returns the address and stored Message bytes of the authenticated Mail Account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or read.
+    pub async fn mail_account_storage_usage_by_id(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+    ) -> Result<Option<(EmailAddress, u64)>, sqlx::Error> {
+        let mut connection = self.open(instance_id).await?;
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT address, storage_usage FROM mail_accounts WHERE id = ?",
+        )
+        .bind(mail_account_id.as_str())
+        .fetch_optional(&mut connection)
+        .await?
+        .map(|(address, bytes)| {
+            let address = address
+                .parse()
+                .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+            Ok((address, counter_u64(bytes)?))
+        })
+        .transpose()
     }
 
     /// Returns the stored bytes of the Instance's distinct referenced Message Objects.

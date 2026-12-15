@@ -13,7 +13,7 @@ use imap_types::{
     status::{StatusDataItem, StatusDataItemName},
 };
 
-use super::FetchTarget;
+use super::{FetchTarget, STORAGE_QUOTA_UNIT};
 
 /// The hierarchy delimiter in mailbox names.
 const DELIMITER: char = '/';
@@ -407,16 +407,22 @@ pub(super) fn status_response(
     .unwrap_or(u32::MAX);
     let items: Vec<StatusDataItem> = names
         .iter()
-        .filter_map(|name| match name {
-            StatusDataItemName::Messages => Some(StatusDataItem::Messages(messages)),
-            StatusDataItemName::Recent => Some(StatusDataItem::Recent(0)),
-            StatusDataItemName::UidNext => Some(StatusDataItem::UidNext(snapshot.uid_next)),
-            StatusDataItemName::UidValidity => {
-                Some(StatusDataItem::UidValidity(snapshot.uid_validity))
+        .map(|name| match name {
+            StatusDataItemName::Messages => StatusDataItem::Messages(messages),
+            StatusDataItemName::Recent => StatusDataItem::Recent(0),
+            StatusDataItemName::UidNext => StatusDataItem::UidNext(snapshot.uid_next),
+            StatusDataItemName::UidValidity => StatusDataItem::UidValidity(snapshot.uid_validity),
+            StatusDataItemName::Unseen => StatusDataItem::Unseen(unseen),
+            StatusDataItemName::Deleted => StatusDataItem::Deleted(deleted),
+            StatusDataItemName::DeletedStorage => {
+                // RFC 9208 allows estimating reclaimed space from flagged Messages.
+                let bytes = snapshot
+                    .messages
+                    .iter()
+                    .filter(|message| message.deleted)
+                    .fold(0_u64, |total, message| total.saturating_add(message.size));
+                StatusDataItem::DeletedStorage(bytes.div_ceil(STORAGE_QUOTA_UNIT))
             }
-            StatusDataItemName::Unseen => Some(StatusDataItem::Unseen(unseen)),
-            StatusDataItemName::Deleted => Some(StatusDataItem::Deleted(deleted)),
-            StatusDataItemName::DeletedStorage => None,
         })
         .collect();
     let Ok(mailbox) = Mailbox::try_from(name) else {

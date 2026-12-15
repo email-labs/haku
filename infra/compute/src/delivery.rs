@@ -93,7 +93,7 @@ fn exceeds_limit(used: u64, size: u64, limit: u64) -> bool {
     used > limit || size > limit - used
 }
 
-async fn storage_limits(
+pub(crate) async fn storage_limits(
     compute: &Compute,
     instance_id: InstanceId,
     address: &EmailAddress,
