@@ -28,6 +28,19 @@ seed. Health checks verify Compute's HTTP listener and all four Edge listeners.
 The one-shot services are safe to rerun, so `docker compose up` after an
 upgrade applies new migrations. The seed keeps the first password on reruns.
 
+The seed asks for the Instance storage limit and the Mail Account default only
+the first time it creates the instance, and only with a terminal. `docker compose up`
+has none, so it leaves both limits unlimited. To be asked, create the instance first
+with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB. For unattended
+setup, pass the limits as flags, which skip the questions and apply on reruns too:
+
+```sh
+docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-default 1GiB
+```
+
+Answer or pass `unlimited` to set no limit. Change the limits later with
+[`storage-quota set`](../../apps/api/README.md#manage-storage-quotas).
+
 Set `HAKU_TLS_DIRECTORY` to a directory containing `chain.pem` and `key.pem`
 for SMTP, IMAP, and JMAP TLS. Both files must be readable by the Edge
 container's non-root user (UID 65532). IMAP authentication requires TLS.
