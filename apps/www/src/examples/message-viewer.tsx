@@ -12,7 +12,7 @@ import {
 } from "@haku/ui/components/collapsible";
 import { ScrollArea } from "@haku/ui/components/scroll-area";
 import { StatusGlyph } from "@haku/ui/components/status-glyph";
-import type { StatusGlyphKind } from "@haku/ui/components/status-glyph";
+import type { StatusState } from "@haku/ui/components/status-glyph";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@haku/ui/components/tabs";
 
 /** The outcome of one authentication check, as the receiving server recorded it. */
@@ -59,7 +59,7 @@ const AUTH_CHECKS = [
   ["dmarc", "DMARC"],
 ] as const;
 
-const AUTH_KIND: Record<AuthResult, StatusGlyphKind> = {
+const AUTH_STATE: Record<AuthResult, StatusState> = {
   fail: "error",
   neutral: "neutral",
   none: "neutral",
@@ -95,7 +95,7 @@ const AuthResults = ({ auth }: { auth: NonNullable<MessageViewerMessage["auth"]>
       const result = auth[key] ?? "none";
       return (
         <Text key={key} render={<li className="flex items-center gap-2" />} size="xs">
-          <StatusGlyph kind={AUTH_KIND[result]} />
+          <StatusGlyph state={AUTH_STATE[result]} />
           <Text render={<span />} size="xs">
             {name}
           </Text>

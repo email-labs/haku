@@ -6,13 +6,14 @@ import {
   LedgerHeader,
   LedgerRow,
 } from "@haku/ui/components/ledger";
-import { StatusMark, type StatusMarkState } from "@haku/ui/components/status-mark";
+import type { StatusState } from "@haku/ui/components/status-glyph";
+import { StatusMark } from "@haku/ui/components/status-mark";
 import { MoreVerticalSharp } from "pixelarticons/react/MoreVerticalSharp.js";
 
-const domains: { name: string; state: StatusMarkState; word: string; records: number }[] = [
-  { name: "example.com", state: "ok", word: "Verified", records: 4 },
-  { name: "mail.example.org", state: "pending", word: "Pending", records: 2 },
-  { name: "haku.example", state: "failing", word: "Missing", records: 6 },
+const domains: { name: string; state: StatusState; word: string; records: number }[] = [
+  { name: "example.com", state: "success", word: "Verified", records: 4 },
+  { name: "mail.example.org", state: "loading", word: "Pending", records: 2 },
+  { name: "haku.example", state: "error", word: "Missing", records: 6 },
 ];
 
 export function LedgerRows() {

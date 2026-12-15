@@ -1,25 +1,27 @@
 // Fake data for the example demos. Not part of the library.
 import type { MessageViewerMessage } from "./message-viewer";
-import type { StatusMarkState } from "@haku/ui/components/status-mark";
+import type { StatusState } from "@haku/ui/components/status-glyph";
 
-export const stateWord: Record<StatusMarkState, string> = {
-  ok: "Verified",
-  pending: "Checking",
-  failing: "Missing",
+export const stateWord: Record<StatusState, string> = {
+  success: "Verified",
+  loading: "Checking",
+  error: "Missing",
   info: "Info",
+  neutral: "Unknown",
+  warning: "Warning",
 };
 
 export type DnsRecord = {
   type: string;
   name: string;
   value: string;
-  state: StatusMarkState;
+  state: StatusState;
   checked: string;
 };
 export type Domain = {
   name: string;
   instance: string;
-  state: StatusMarkState;
+  state: StatusState;
   records: DnsRecord[];
 };
 
@@ -27,34 +29,34 @@ export const domains: Domain[] = [
   {
     name: "example.com",
     instance: "main",
-    state: "failing",
+    state: "error",
     records: [
       {
         type: "MX",
         name: "example.com",
         value: "10 mx.haku.example",
-        state: "ok",
+        state: "success",
         checked: "2m ago",
       },
       {
         type: "TXT",
         name: "example.com",
         value: "v=spf1 include:haku.example ~all",
-        state: "ok",
+        state: "success",
         checked: "2m ago",
       },
       {
         type: "CNAME",
         name: "haku._domainkey",
         value: "dkim.haku.example",
-        state: "pending",
+        state: "loading",
         checked: "now",
       },
       {
         type: "TXT",
         name: "_dmarc",
         value: "v=DMARC1; p=none",
-        state: "failing",
+        state: "error",
         checked: "5m ago",
       },
     ],
@@ -62,14 +64,20 @@ export const domains: Domain[] = [
   {
     name: "acme.dev",
     instance: "main",
-    state: "ok",
+    state: "success",
     records: [
-      { type: "MX", name: "acme.dev", value: "10 mx.haku.example", state: "ok", checked: "1h ago" },
+      {
+        type: "MX",
+        name: "acme.dev",
+        value: "10 mx.haku.example",
+        state: "success",
+        checked: "1h ago",
+      },
       {
         type: "TXT",
         name: "acme.dev",
         value: "v=spf1 include:haku.example ~all",
-        state: "ok",
+        state: "success",
         checked: "1h ago",
       },
     ],
@@ -77,13 +85,13 @@ export const domains: Domain[] = [
   {
     name: "mail.studio",
     instance: "support",
-    state: "pending",
+    state: "loading",
     records: [
       {
         type: "MX",
         name: "mail.studio",
         value: "10 mx.haku.example",
-        state: "pending",
+        state: "loading",
         checked: "now",
       },
     ],
@@ -108,22 +116,22 @@ export const accounts = [
 /** Names offered when picking the domain of a new mail account. */
 export const domainNames = [...domains.map((d) => d.name), "northwind.io", "studio.example"];
 
-export const activity: { at: string; text: string; state: StatusMarkState }[] = [
-  { at: "12:04", text: "Checking DKIM for example.com", state: "pending" },
-  { at: "12:01", text: "DMARC record missing on example.com", state: "failing" },
-  { at: "11:58", text: "hello@example.com signed in", state: "ok" },
-  { at: "11:40", text: "acme.dev verified", state: "ok" },
-  { at: "09:12", text: "Instance support created", state: "ok" },
+export const activity: { at: string; text: string; state: StatusState }[] = [
+  { at: "12:04", text: "Checking DKIM for example.com", state: "loading" },
+  { at: "12:01", text: "DMARC record missing on example.com", state: "error" },
+  { at: "11:58", text: "hello@example.com signed in", state: "success" },
+  { at: "11:40", text: "acme.dev verified", state: "success" },
+  { at: "09:12", text: "Instance support created", state: "success" },
 ];
 
 const activityMore: typeof activity = [
-  { at: "08:55", text: "support@mail.studio created", state: "ok" },
-  { at: "08:30", text: "SPF record verified on acme.dev", state: "ok" },
+  { at: "08:55", text: "support@mail.studio created", state: "success" },
+  { at: "08:30", text: "SPF record verified on acme.dev", state: "success" },
   { at: "08:12", text: "Mail for unknown@example.com was rejected", state: "info" },
-  { at: "07:40", text: "DKIM selector rotated for acme.dev", state: "ok" },
+  { at: "07:40", text: "DKIM selector rotated for acme.dev", state: "success" },
   { at: "07:02", text: "billing@example.com changed its password", state: "info" },
-  { at: "Tue", text: "mail.studio added", state: "ok" },
-  { at: "Tue", text: "MX record not found on mail.studio", state: "failing" },
+  { at: "Tue", text: "mail.studio added", state: "success" },
+  { at: "Tue", text: "MX record not found on mail.studio", state: "error" },
 ];
 export const allActivity = [...activity, ...activityMore];
 

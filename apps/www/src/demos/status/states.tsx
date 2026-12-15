@@ -1,12 +1,18 @@
-import { Status, StatusIndicator, StatusLabel } from "@haku/ui/components/status";
+import { Status } from "@haku/ui/components/status";
+
+const examples = [
+  { state: "success", label: "Online" },
+  { state: "warning", label: "Degraded" },
+  { state: "error", label: "Offline" },
+  { state: "info", label: "Maintenance" },
+] as const;
 
 export function StatusStates() {
   return (
     <>
-      {(["online", "degraded", "offline", "maintenance"] as const).map((status) => (
-        <Status key={status} status={status}>
-          <StatusIndicator />
-          <StatusLabel />
+      {examples.map(({ state, label }) => (
+        <Status key={state} state={state}>
+          {label}
         </Status>
       ))}
     </>

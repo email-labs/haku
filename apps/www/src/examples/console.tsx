@@ -320,9 +320,9 @@ function SettingRow({ setting: s }: { setting: (typeof settings)[number] }) {
 }
 
 /** Where a domain is in its setup: 1 publish the records, 2 verify them, 3 ready. */
-function domainStep(records: { state: string }[]) {
-  if (records.every((r) => r.state === "ok")) return 3;
-  if (records.some((r) => r.state === "pending")) return 2;
+function domainStep(records: (typeof domains)[number]["records"]) {
+  if (records.every((r) => r.state === "success")) return 3;
+  if (records.some((r) => r.state === "loading")) return 2;
   return 1;
 }
 
@@ -679,7 +679,7 @@ export function ConsoleDemo() {
                             <Text
                               render={<span className="truncate" />}
                               size="sm"
-                              tone={a.state === "failing" ? "destructive" : "foreground"}
+                              tone={a.state === "error" ? "destructive" : "foreground"}
                             >
                               {a.text}
                             </Text>
@@ -741,7 +741,7 @@ export function ConsoleDemo() {
                       <StatusMark state={d.state}>{stateWord[d.state]}</StatusMark>
                     </LedgerCell>
                     <Text render={<LedgerCell />} size="sm" tone="muted">
-                      {d.records.filter((r) => r.state === "ok").length} of {d.records.length}
+                      {d.records.filter((r) => r.state === "success").length} of {d.records.length}
                     </Text>
                     <Text render={<LedgerCell />} size="sm" tone="muted">
                       {d.instance}
@@ -797,7 +797,7 @@ export function ConsoleDemo() {
                 {domain.records.map((r) => (
                   <Card
                     key={r.type + r.name}
-                    className={`gap-0 py-0 ${r.state === "failing" ? "border-destructive/50" : ""}`}
+                    className={`gap-0 py-0 ${r.state === "error" ? "border-destructive/50" : ""}`}
                   >
                     <div className="flex items-center gap-4 border-b border-border px-4 py-3">
                       <Text render={<span className="w-14" />}>{r.type}</Text>
@@ -810,7 +810,7 @@ export function ConsoleDemo() {
                       <CopyField label="Name" value={r.name} />
                       <CopyField label="Value" value={r.value} />
                     </div>
-                    {r.state === "failing" && (
+                    {r.state === "error" && (
                       <Text
                         variant="caption"
                         tone="destructive"
