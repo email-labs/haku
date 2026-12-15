@@ -16,7 +16,7 @@ import { controlPlaneConfig, emailAddress } from "./config";
 import { Registry } from "./database";
 import { instances, mailAccountStorageLimits } from "./schema";
 
-type QuotaRequest = typeof storageQuotaRequest.Type;
+type StorageQuotaRequest = typeof storageQuotaRequest.Type;
 type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 const readUsage = Effect.fn("readStorageUsage")(function* (
@@ -96,7 +96,7 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
 
 const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  request: Extract<QuotaRequest, { action: "readMailAccount" | "updateMailAccount" }>,
+  request: Extract<StorageQuotaRequest, { action: "readMailAccount" | "updateMailAccount" }>,
 ) {
   const registry = yield* Registry;
   const validated = yield* Schema.decodeUnknownEffect(emailAddress)(request.address).pipe(
@@ -165,7 +165,7 @@ const updateMailAccount = Effect.fn("updateMailAccountStorageQuota")(function* (
 
 const execute = Effect.fn("executeStorageQuotaRequest")(function* (
   config: ComputeConfig,
-  request: QuotaRequest,
+  request: StorageQuotaRequest,
 ) {
   switch (request.action) {
     case "readInstance": {

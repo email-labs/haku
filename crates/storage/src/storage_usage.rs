@@ -65,7 +65,7 @@ impl StorageLimits {
         let Some(limit) = self.mail_account else {
             return Ok(false);
         };
-        let used = account_storage_usage(connection, mail_account_id).await?;
+        let used = mail_account_storage_usage(connection, mail_account_id).await?;
         Ok(exceeds_storage_limit(used, added, limit))
     }
 
@@ -193,7 +193,7 @@ impl InstanceDatabases {
     }
 }
 
-pub(crate) async fn account_storage_usage(
+pub(crate) async fn mail_account_storage_usage(
     connection: &mut SqliteConnection,
     mail_account_id: &str,
 ) -> Result<u64, sqlx::Error> {

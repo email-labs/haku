@@ -245,8 +245,12 @@ impl Connection<'_> {
                             RecipientStatus::Accepted
                         }
                         Some(Route::UnknownMailAccount) => RecipientStatus::UnknownMailAccount,
-                        Some(Route::MailAccountOverQuota) => RecipientStatus::MailAccountOverQuota,
-                        Some(Route::InstanceOverQuota) => RecipientStatus::InstanceOverQuota,
+                        Some(Route::MailAccountOverStorageQuota) => {
+                            RecipientStatus::MailAccountOverStorageQuota
+                        }
+                        Some(Route::InstanceOverStorageQuota) => {
+                            RecipientStatus::InstanceOverStorageQuota
+                        }
                         Some(Route::NotRouted) => RecipientStatus::RelayDenied,
                         None => RecipientStatus::Unavailable,
                     };
@@ -270,10 +274,10 @@ impl Connection<'_> {
                     };
                     match stored {
                         DeliveryOutcome::Stored => session.message_stored(true),
-                        DeliveryOutcome::MailAccountOverQuota => {
+                        DeliveryOutcome::MailAccountOverStorageQuota => {
                             session.message_over_storage_quota();
                         }
-                        DeliveryOutcome::InstanceOverQuota => {
+                        DeliveryOutcome::InstanceOverStorageQuota => {
                             session.message_over_instance_storage_quota();
                         }
                         DeliveryOutcome::Unavailable => session.message_stored(false),
@@ -433,7 +437,7 @@ mod tests {
                         }
                         let recipient = match request.address.as_str() {
                             "full@example.test" if request.declared_size == Some(0) => {
-                                RecipientCheck::MailAccountOverQuota
+                                RecipientCheck::MailAccountOverStorageQuota
                             }
                             "mail@example.test" | "full@example.test" => RecipientCheck::Accepted,
                             address if address.ends_with("@example.test") => {

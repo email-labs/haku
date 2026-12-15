@@ -428,7 +428,7 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         .deliver_message_with_limits(instance, &first, &refused, Some(100), None)
         .await
         .expect_err("the account has no remaining quota");
-    assert!(error.is_mail_account_over_quota());
+    assert!(error.is_mail_account_over_storage_quota());
     databases
         .deliver_message_with_limits(instance, &second, &refused, Some(100), None)
         .await?;
@@ -466,7 +466,7 @@ async fn concurrent_deliveries_race_for_the_last_storage_bytes() -> TestResult {
     assert!(
         loser
             .expect_err("only one message fits")
-            .is_mail_account_over_quota()
+            .is_mail_account_over_storage_quota()
     );
     let retry = databases
         .deliver_message_with_limits(instance, &account, winning_message, Some(100), None)
@@ -509,7 +509,7 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
     assert!(
         loser
             .expect_err("only one object fits")
-            .is_instance_over_quota()
+            .is_instance_over_storage_quota()
     );
     assert_eq!(
         databases

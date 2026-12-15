@@ -169,9 +169,9 @@ impl Compute {
                         .get(STORAGE_QUOTA_SCOPE_HEADER)
                         .is_some_and(|scope| scope == INSTANCE_STORAGE_QUOTA_SCOPE)
                     {
-                        DeliveryOutcome::InstanceOverQuota
+                        DeliveryOutcome::InstanceOverStorageQuota
                     } else {
-                        DeliveryOutcome::MailAccountOverQuota
+                        DeliveryOutcome::MailAccountOverStorageQuota
                     }
                 }
                 Ok(response) if response.status().is_success() => DeliveryOutcome::Stored,
@@ -708,8 +708,8 @@ fn new_request_id() -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeliveryOutcome {
     Stored,
-    MailAccountOverQuota,
-    InstanceOverQuota,
+    MailAccountOverStorageQuota,
+    InstanceOverStorageQuota,
     Unavailable,
 }
 
@@ -729,8 +729,10 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
             None
         }
         (RecipientCheck::UnknownMailAccount, _) => Some(Route::UnknownMailAccount),
-        (RecipientCheck::MailAccountOverQuota, _) => Some(Route::MailAccountOverQuota),
-        (RecipientCheck::InstanceOverQuota, _) => Some(Route::InstanceOverQuota),
+        (RecipientCheck::MailAccountOverStorageQuota, _) => {
+            Some(Route::MailAccountOverStorageQuota)
+        }
+        (RecipientCheck::InstanceOverStorageQuota, _) => Some(Route::InstanceOverStorageQuota),
         (RecipientCheck::NotRouted, _) => Some(Route::NotRouted),
     }
 }
