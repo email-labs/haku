@@ -15,7 +15,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
-    storage_usage::{account_storage_usage, exceeds_storage_limit, instance_storage_growth},
+    storage_usage::{exceeds_storage_limit, instance_storage_growth, mail_account_storage_usage},
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -105,9 +105,9 @@ enum DeliverErrorKind {
     #[error("other writes to the mail account kept the message from being stored")]
     Conflict(#[from] WriteConflict),
     #[error("mail account storage quota exceeded")]
-    MailAccountOverQuota,
+    MailAccountOverStorageQuota,
     #[error("instance storage quota exceeded")]
-    InstanceOverQuota,
+    InstanceOverStorageQuota,
     #[error("could not store the message")]
     Storage(#[from] sqlx::Error),
 }
@@ -127,14 +127,14 @@ impl From<WriteConflict> for DeliverMessageError {
 impl DeliverMessageError {
     /// Returns whether this delivery exceeded the Mail Account storage limit.
     #[must_use]
-    pub fn is_mail_account_over_quota(&self) -> bool {
-        matches!(self.0, DeliverErrorKind::MailAccountOverQuota)
+    pub fn is_mail_account_over_storage_quota(&self) -> bool {
+        matches!(self.0, DeliverErrorKind::MailAccountOverStorageQuota)
     }
 
     /// Returns whether this delivery exceeded the Instance storage limit.
     #[must_use]
-    pub fn is_instance_over_quota(&self) -> bool {
-        matches!(self.0, DeliverErrorKind::InstanceOverQuota)
+    pub fn is_instance_over_storage_quota(&self) -> bool {
+        matches!(self.0, DeliverErrorKind::InstanceOverStorageQuota)
     }
 
     /// Returns whether other writes to the mail account kept winning on every attempt.
@@ -214,12 +214,14 @@ impl InstanceDatabases {
                                 return Ok(ControlFlow::Break(Ok(Some(stored))));
                             }
                             if let Some(limit) = mail_account_storage_limit {
-                                let used =
-                                    account_storage_usage(transaction, mail_account_id.as_str())
-                                        .await?;
+                                let used = mail_account_storage_usage(
+                                    transaction,
+                                    mail_account_id.as_str(),
+                                )
+                                .await?;
                                 if exceeds_storage_limit(used, message.size, limit) {
                                     return Ok(ControlFlow::Break(Err(DeliverMessageError(
-                                        DeliverErrorKind::MailAccountOverQuota,
+                                        DeliverErrorKind::MailAccountOverStorageQuota,
                                     ))));
                                 }
                             }
@@ -232,7 +234,7 @@ impl InstanceDatabases {
                                 .await?;
                                 if exceeds_storage_limit(used, added, limit) {
                                     return Ok(ControlFlow::Break(Err(DeliverMessageError(
-                                        DeliverErrorKind::InstanceOverQuota,
+                                        DeliverErrorKind::InstanceOverStorageQuota,
                                     ))));
                                 }
                             }

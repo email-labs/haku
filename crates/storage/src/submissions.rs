@@ -8,7 +8,7 @@ use sqlx::{Connection, SqliteConnection};
 use crate::{
     InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
     delivery::counter_u64,
-    storage_usage::{account_storage_usage, exceeds_storage_limit, instance_storage_growth},
+    storage_usage::{exceeds_storage_limit, instance_storage_growth, mail_account_storage_usage},
 };
 
 mod expiry;
@@ -403,7 +403,7 @@ async fn check_storage(
         growth = added;
     }
     if let Some(limit) = submission.storage_limits.mail_account {
-        let used = account_storage_usage(tx, submission.mail_account_id.as_str()).await?;
+        let used = mail_account_storage_usage(tx, submission.mail_account_id.as_str()).await?;
         if exceeds_storage_limit(used, submission.sent_copy_size, limit) {
             return Err(RecordSubmissionError::MailAccountStorageFull);
         }

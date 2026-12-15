@@ -349,7 +349,7 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         )
         .await
         .expect_err("the account is already over the lowered limit");
-    assert!(refused.is_mail_account_over_quota());
+    assert!(refused.is_mail_account_over_storage_quota());
 
     let moved = db
         .move_messages(
