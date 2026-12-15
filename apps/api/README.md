@@ -51,15 +51,17 @@ On the first run for an instance, run from a terminal, the seed asks for the
 Instance storage limit and the Mail Account default, suggesting 10 GiB and 1 GiB.
 Press Enter to accept a suggestion, answer with a size such as `500MiB` or a byte
 count, or answer `unlimited`. For unattended setup, pass the limits as flags,
-which skip their questions:
+or set `HAKU_SEED_STORAGE_LIMIT` and `HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT`,
+which skip their questions. A flag takes precedence over its setting:
 
 ```sh
 bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
 bun run --filter @haku/api seed --limit unlimited --mail-account-default unlimited
 ```
 
-A run with no terminal and no flag leaves that limit unlimited, and so does a
-rerun for an instance that already exists, which never asks. A flag always applies,
+A first run with no terminal fails unless both limits are given, so an instance is
+never created unlimited by accident; pass `unlimited` to choose no limit. A rerun for
+an instance that already exists never asks and needs no limits. A flag always applies,
 including on a rerun. Change the limits later with
 [`storage-quota set`](#manage-storage-quotas).
 
@@ -166,7 +168,11 @@ allows users to set its Mail Account default and overrides.
 
 The `@haku/sdk/storage-quotas` client exposes `readInstance`, `updateInstance`,
 `readMailAccount` and `updateMailAccount`. Limits and usage are decimal byte
-strings, and `null` clears a limit.
+strings, and `null` clears a limit. Its methods return Promises and reject with
+the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
+`UnauthorizedError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
+and `ServerError`), which callers check with `instanceof`. The Effect client is
+`@haku/sdk/storage-quotas-effect`.
 
 ### Billing-managed Instance limits
 
@@ -187,5 +193,5 @@ token. Its schema is at `/billing/openapi.json`.
 | `releasePlanLimit` with `instanceId` | Clears the marker and keeps the limit, so Users can change it |
 
 While the marker is set, `updateInstance` with a `limitBytes`, even beside a
-Mail Account default, fails with `BillingManaged` (HTTP 403). Registry triggers
+Mail Account default, fails with `BillingManaged` (HTTP 403), which the SDK rejects as `BillingManagedError`. Registry triggers
 on `instances` tell Edge about the new limit.

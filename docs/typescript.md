@@ -60,6 +60,7 @@ Enforced by: `@effect/tsgo` (`missingReturnYieldStar`, `tryCatchInEffectGen`, `s
 An Effect keeps its services, interruption and typed errors only while it stays inside one run. It is run only at these boundaries:
 
 - the management API's HttpApi handlers,
+- the management API server's `error` callback, which logs a failure that escaped the handlers,
 - the CLI's entry point,
 - the control plane's seed, registry migration and sending command runner,
 - the adapter that mounts Better Auth as a request handler,

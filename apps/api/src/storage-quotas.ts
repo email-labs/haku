@@ -41,6 +41,12 @@ const readUsage = Effect.fn("readStorageUsage")(function* (
     return yield* new HttpApiError.NotFound();
   }
   if (response.status !== 200) {
+    yield* Effect.logWarning("Compute refused to report Storage Quota usage").pipe(
+      Effect.annotateLogs({
+        event: "storage_usage_unavailable",
+        status: response.status,
+      }),
+    );
     return yield* new HttpApiError.ServiceUnavailable();
   }
   const usage = yield* HttpClientResponse.schemaBodyJson(
@@ -192,17 +198,29 @@ export const storageQuotaHandlers = (config: ComputeConfig) =>
     handlers.handle("manage", ({ payload }) =>
       execute(config, payload).pipe(
         Effect.catchTags({
-          EffectDrizzleQueryError: () => storageQuotaOperationFailed,
-          HttpClientError: () => storageQuotaOperationFailed,
-          HttpBodyError: () => storageQuotaOperationFailed,
-          SchemaError: () => storageQuotaOperationFailed,
-          TimeoutError: () => Effect.fail(new HttpApiError.ServiceUnavailable()),
+          EffectDrizzleQueryError: storageQuotaOperationFailed,
+          HttpClientError: storageQuotaOperationFailed,
+          HttpBodyError: storageQuotaOperationFailed,
+          SchemaError: storageQuotaOperationFailed,
+          TimeoutError: computeUnavailable,
         }),
       ),
     ),
   );
 
-/** Logs and reports an unexpected Storage Quota failure without exposing its cause. */
-export const storageQuotaOperationFailed = Effect.logError("Storage Quota operation failed").pipe(
-  Effect.andThen(Effect.fail(new HttpApiError.InternalServerError())),
-);
+/**
+ * Logs and reports an unexpected Storage Quota failure without exposing its cause.
+ * Only the failure's tag is logged: drizzle's messages carry query text and parameters.
+ */
+export const storageQuotaOperationFailed = (failure: { readonly _tag: string }) =>
+  Effect.logError("Storage Quota operation failed").pipe(
+    Effect.annotateLogs({ event: "storage_quota_operation_failed", failure: failure._tag }),
+    Effect.andThen(Effect.fail(new HttpApiError.InternalServerError())),
+  );
+
+/** Logs that Compute could not report usage in time, and reports the API as unavailable. */
+const computeUnavailable = (failure: { readonly _tag: string }) =>
+  Effect.logWarning("Compute did not report Storage Quota usage").pipe(
+    Effect.annotateLogs({ event: "storage_usage_unavailable", failure: failure._tag }),
+    Effect.andThen(Effect.fail(new HttpApiError.ServiceUnavailable())),
+  );
