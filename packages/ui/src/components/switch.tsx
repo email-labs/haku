@@ -2,6 +2,7 @@
 
 import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
 import { cn } from "cn";
+import { Glyph } from "./glyph";
 import { textVariants } from "./text";
 
 /**
@@ -19,12 +20,10 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
       )}
       {...props}
     >
-      <span
-        aria-hidden
+      <Glyph
+        name="bracket-left"
         className="fg-muted-foreground/60 group-hover/switch:fg-foreground group-data-checked/switch:fg-foreground"
-      >
-        [
-      </span>
+      />
       <span
         aria-hidden
         className={cn(
@@ -35,12 +34,10 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
         <span className="group-data-checked/switch:hidden">Off</span>
         <span className="hidden group-data-checked/switch:inline">On</span>
       </span>
-      <span
-        aria-hidden
+      <Glyph
+        name="bracket-right"
         className="fg-muted-foreground/60 group-hover/switch:fg-foreground group-data-checked/switch:fg-foreground"
-      >
-        ]
-      </span>
+      />
       <SwitchPrimitive.Thumb data-slot="switch-thumb" className="hidden" />
     </SwitchPrimitive.Root>
   );

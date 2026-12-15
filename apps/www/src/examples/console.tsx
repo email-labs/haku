@@ -1231,12 +1231,12 @@ export function ConsoleDemo() {
           </CommandGroup>
           <CommandGroup heading="Actions">
             <CommandItem
+              icon="plus"
               onSelect={() => {
                 setMenu(false);
                 setAdding(true);
               }}
             >
-              <Glyph name="plus" />
               Add domain
             </CommandItem>
             <CommandItem

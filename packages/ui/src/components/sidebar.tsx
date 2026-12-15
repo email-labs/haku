@@ -499,7 +499,7 @@ function SidebarMenuButton({
       },
       props,
     ),
-    render: !tooltip ? render : <TooltipTrigger render={render} />,
+    render,
     state: {
       slot: "sidebar-menu-button",
       sidebar: "menu-button",
@@ -535,7 +535,7 @@ function SidebarMenuButton({
 
   return (
     <Tooltip>
-      {button}
+      <TooltipTrigger render={button} />
       <TooltipContent
         side="right"
         align="center"

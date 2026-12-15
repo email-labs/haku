@@ -444,9 +444,9 @@
   max-width: calc(100% - 2rem);
 }
 
-@utility glyph-character {
+@utility command-item-character {
   &::before {
-    content: attr(data-glyph-character);
+    content: attr(data-command-item-character);
   }
 }
 

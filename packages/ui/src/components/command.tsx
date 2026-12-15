@@ -1,4 +1,4 @@
-import { Glyph } from "@haku/ui/components/glyph";
+import { Glyph, type GlyphName } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
@@ -137,11 +137,17 @@ function CommandSeparator({
   );
 }
 
+// cmdk uses textContent as the fallback item value. Generated content keeps these marks out of it.
+function renderItemCharacter(character: string) {
+  return <span data-command-item-character={character} className="command-item-character" />;
+}
+
 function CommandItem({
   className,
   children,
+  icon,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Item>) {
+}: React.ComponentProps<typeof CommandPrimitive.Item> & { icon?: GlyphName }) {
   return (
     <CommandPrimitive.Item
       data-slot="command-item"
@@ -154,11 +160,17 @@ function CommandItem({
     >
       <Glyph
         name="caret-right"
-        className="hidden fg-muted-foreground group-data-selected/command-item:inline-block"
+        renderCharacter={renderItemCharacter}
+        className={cn(
+          textVariants({ tone: "muted" }),
+          "invisible group-data-selected/command-item:visible",
+        )}
       />
+      {icon && <Glyph name={icon} renderCharacter={renderItemCharacter} />}
       {children}
       <Glyph
         name="check"
+        renderCharacter={renderItemCharacter}
         className="ml-auto opacity-0 command-item-with-shortcut:hidden group-data-checked/command-item:opacity-100"
       />
     </CommandPrimitive.Item>
