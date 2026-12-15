@@ -3,8 +3,8 @@ SELECT 'CREATE ROLE compute_reader LOGIN'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'compute_reader') \gexec
 ALTER ROLE compute_reader PASSWORD :'compute_password';
 GRANT SELECT ON domain_routes TO compute_reader;
-GRANT SELECT (id, storage_limit) ON instances TO compute_reader;
 GRANT SELECT ON mail_account_storage_limits TO compute_reader;
+GRANT SELECT (id, storage_limit, mail_account_storage_default_bytes) ON instances TO compute_reader;
 
 SELECT 'CREATE ROLE worker LOGIN'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'worker') \gexec

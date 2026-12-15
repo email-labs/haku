@@ -1,6 +1,5 @@
 //! JMAP Storage Quota reporting for the signed-in Mail Account.
 
-use haku_core::email_address::EmailAddress;
 use haku_protocol::jmap::{
     changes::ChangesArguments,
     query::GetArguments,
@@ -49,7 +48,9 @@ impl StorageQuota {
             .await?;
         let limit = match registry {
             Some(registry) => {
-                mail_account_storage_limit(registry, instance_id, &snapshot.address).await?
+                crate::storage_quotas::limits(registry, instance_id, &snapshot.address)
+                    .await?
+                    .mail_account
             }
             None => None,
         };
@@ -84,24 +85,6 @@ impl StorageQuota {
             "warnLimit": null, "softLimit": null, "description": null,
         })
     }
-}
-
-async fn mail_account_storage_limit(
-    registry: &sqlx::PgPool,
-    instance_id: InstanceId,
-    address: &EmailAddress,
-) -> Result<Option<u64>, sqlx::Error> {
-    let bytes = sqlx::query_scalar::<_, i64>(
-        "SELECT bytes FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2",
-    )
-    .bind(uuid::Uuid::from(instance_id))
-    .bind(address.as_str())
-    .fetch_optional(registry)
-    .await?;
-    bytes
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|cause| sqlx::Error::Decode(Box::new(cause)))
 }
 
 impl Reader<'_> {

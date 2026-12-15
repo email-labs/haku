@@ -90,3 +90,23 @@ export const seedConfig = Effect.all({
 }).pipe(
   Effect.flatMap((seed) => Effect.map(controlPlaneConfig, (compute) => ({ ...seed, ...compute }))),
 );
+
+/** Bind address of the authenticated management API. */
+export const storageApiBind = setting(
+  "HAKU_STORAGE_API_BIND",
+  Schema.URLFromString.check(
+    Schema.makeFilter(
+      (url) =>
+        url.protocol === "http:" &&
+        !url.username &&
+        !url.password &&
+        url.port !== "" &&
+        url.pathname === "/" &&
+        !url.search &&
+        !url.hash,
+    ),
+  ),
+);
+
+/** Origin of the management API, used by the Storage Quota CLI. */
+export const storageApiUrl = setting("HAKU_STORAGE_API_URL", computeUrl);

@@ -24,12 +24,22 @@ export const instances = pgTable(
   "instances",
   {
     id: uuid("id").primaryKey(),
-    storageLimit: bigint("storage_limit", { mode: "bigint" }),
+    storageLimitBytes: bigint("storage_limit", { mode: "bigint" }),
+    mailAccountStorageDefaultBytes: bigint("mail_account_storage_default_bytes", {
+      mode: "bigint",
+    }),
+    storageLimitBillingManaged: boolean("storage_limit_billing_managed").notNull().default(false),
   },
-  (table) => [check("instance_storage_limit_nonnegative", sql`${table.storageLimit} >= 0`)],
+  (table) => [
+    check("instance_storage_limit_nonnegative", sql`${table.storageLimitBytes} >= 0`),
+    check(
+      "mail_account_storage_default_nonnegative",
+      sql`${table.mailAccountStorageDefaultBytes} >= 0`,
+    ),
+  ],
 );
 
-/** Inbound storage limits for individual Mail Accounts. A missing row means unlimited. */
+/** Storage overrides for individual Mail Accounts. A missing row inherits the Instance default. */
 export const mailAccountStorageLimits = pgTable(
   "mail_account_storage_limits",
   {

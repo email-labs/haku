@@ -100,28 +100,9 @@ pub(crate) async fn storage_limits(
     instance_id: InstanceId,
     address: &EmailAddress,
 ) -> Result<StorageLimits, StatusCode> {
-    let (account, instance): (Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT account.bytes, instances.storage_limit
-         FROM instances
-         LEFT JOIN mail_account_storage_limits AS account
-           ON account.instance_id = instances.id AND account.address = $2
-         WHERE instances.id = $1",
-    )
-    .bind(uuid::Uuid::from(instance_id))
-    .bind(address.as_str())
-    .fetch_one(registry)
-    .await
-    .map_err(|cause| internal_error_caused_by("cannot read storage limits", cause))?;
-    let convert = |bytes: Option<i64>| {
-        bytes
-            .map(u64::try_from)
-            .transpose()
-            .map_err(|cause| internal_error_caused_by("invalid storage limit", cause))
-    };
-    Ok(StorageLimits {
-        mail_account: convert(account)?,
-        instance: convert(instance)?,
-    })
+    crate::storage_quotas::limits(registry, instance_id, address)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot read storage quota limits", cause))
 }
 
 /// A failed inbound delivery and its response to Edge.
