@@ -2,6 +2,8 @@ name: Website
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -21,3 +23,37 @@ jobs:
       - run: bun run --filter @haku/www typecheck
       - run: bun run --filter @haku/www test
       - run: bun run --filter @haku/www build
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: www-client
+          path: apps/www/dist/client
+          if-no-files-found: error
+
+  deploy:
+    name: www deploy
+    # Only a push to main on this repository deploys: a pull request, including
+    # one from a fork, never reaches the Cloudflare credentials.
+    if: github.event_name == 'push' && github.repository == 'hotkeyemail/haku'
+    # Deploys the build the checks passed on, for the same commit.
+    needs: www
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    # A deploy is never cancelled half-way; a newer one waits its turn.
+    concurrency:
+      group: www-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: www-client
+          path: apps/www/dist/client
+      - run: bunx wrangler deploy
+        working-directory: apps/www
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
