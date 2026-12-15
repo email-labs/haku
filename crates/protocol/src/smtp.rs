@@ -29,6 +29,7 @@ pub const MAX_COMMAND_LINE_LENGTH: usize = 4096;
 const MAX_DOMAIN_LEN: usize = 255;
 
 /// Temporary mailbox-full reply for inbound SMTP (RFC 3463 section 3.3).
+const INSTANCE_STORAGE_FULL: &str = "452 4.2.2 The organization's storage is full";
 const MAIL_ACCOUNT_STORAGE_FULL: &str = "452 4.2.2 Mail account storage quota exceeded";
 
 /// Recipients accepted per inbound transaction (RFC 5321 §4.5.3.1.8).
@@ -214,6 +215,8 @@ impl fmt::Debug for Event {
 pub enum RecipientStatus {
     /// The declared size exceeds the Mail Account storage available.
     MailAccountOverQuota,
+    /// The declared size exceeds the Instance storage available.
+    InstanceOverQuota,
     /// A mail account of a routed domain.
     Accepted,
     /// The domain is routed here but has no such mail account.
@@ -351,6 +354,7 @@ impl Session {
             RecipientStatus::UnknownMailAccount => "550 5.1.1 No such mail account",
             RecipientStatus::RelayDenied => "550 5.7.1 Relaying denied",
             RecipientStatus::MailAccountOverQuota => MAIL_ACCOUNT_STORAGE_FULL,
+            RecipientStatus::InstanceOverQuota => INSTANCE_STORAGE_FULL,
             RecipientStatus::Unavailable => "451 4.4.3 Recipient check failed, try again later",
         };
         self.reply(reply);
@@ -394,6 +398,11 @@ impl Session {
     /// Recipients already stored are recognized when the sender retries.
     pub fn message_over_storage_quota(&mut self) {
         self.finish_inbound_delivery(MAIL_ACCOUNT_STORAGE_FULL);
+    }
+
+    /// Defers the SMTP transaction because an Instance exceeded its storage quota.
+    pub fn message_over_instance_storage_quota(&mut self) {
+        self.finish_inbound_delivery(INSTANCE_STORAGE_FULL);
     }
 
     fn finish_inbound_delivery(&mut self, reply: &str) {

@@ -12,8 +12,6 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use uuid::Uuid;
-
 use crate::compute::DeliveryOutcome;
 use crate::{
     compute::{Compute, Envelope, Upload},
@@ -32,7 +30,7 @@ enum Mail<'a> {
     Inbound {
         routes: &'a Routes,
         upload: Option<Upload>,
-        instances: HashMap<String, (Uuid, Option<u64>)>,
+        instances: HashMap<String, DeliveryRecipient>,
     },
     Submission(submission::Connection<'a>),
 }
@@ -233,13 +231,22 @@ impl Connection<'_> {
                         Some(Route::Accepted {
                             instance_id,
                             storage_limit,
+                            instance_storage_limit,
                         }) => {
-                            instances
-                                .insert(address.as_str().to_owned(), (instance_id, storage_limit));
+                            instances.insert(
+                                address.as_str().to_owned(),
+                                DeliveryRecipient {
+                                    instance_id,
+                                    address,
+                                    storage_limit,
+                                    instance_storage_limit,
+                                },
+                            );
                             RecipientStatus::Accepted
                         }
                         Some(Route::UnknownMailAccount) => RecipientStatus::UnknownMailAccount,
                         Some(Route::MailAccountOverQuota) => RecipientStatus::MailAccountOverQuota,
+                        Some(Route::InstanceOverQuota) => RecipientStatus::InstanceOverQuota,
                         Some(Route::NotRouted) => RecipientStatus::RelayDenied,
                         None => RecipientStatus::Unavailable,
                     };
@@ -265,6 +272,9 @@ impl Connection<'_> {
                         DeliveryOutcome::Stored => session.message_stored(true),
                         DeliveryOutcome::MailAccountOverQuota => {
                             session.message_over_storage_quota();
+                        }
+                        DeliveryOutcome::InstanceOverQuota => {
+                            session.message_over_instance_storage_quota();
                         }
                         DeliveryOutcome::Unavailable => session.message_stored(false),
                     }
@@ -320,14 +330,7 @@ impl Connection<'_> {
             } => {
                 let recipients: Vec<DeliveryRecipient> = recipients
                     .into_iter()
-                    .filter_map(|address| {
-                        let &(instance_id, storage_limit) = instances.get(address.as_str())?;
-                        Some(DeliveryRecipient {
-                            instance_id,
-                            address,
-                            storage_limit,
-                        })
-                    })
+                    .filter_map(|address| instances.get(address.as_str()).cloned())
                     .collect();
                 *upload = Some(routes.compute().upload(&Envelope {
                     client_ip: self.client_ip,
@@ -364,6 +367,7 @@ mod tests {
         Json, Router,
         body::Bytes,
         http::{HeaderMap, StatusCode},
+        response::IntoResponse,
         routing::post,
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -443,6 +447,7 @@ mod tests {
                             recipient,
                             instance_id,
                             storage_limit: None,
+                            instance_storage_limit: None,
                         }))
                     },
                 ),
@@ -464,7 +469,14 @@ mod tests {
                         .lock()
                         .expect("test lock is not poisoned")
                         .push((details, body.to_vec()));
-                    store_status
+                    if headers
+                        .get(HELO_HEADER)
+                        .is_some_and(|helo| helo == "instance-full.example")
+                    {
+                        return (store_status, [("x-haku-storage-quota-scope", "instance")])
+                            .into_response();
+                    }
+                    store_status.into_response()
                 }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -486,6 +498,14 @@ mod tests {
 
     /// Runs a client script against Edge and returns the reply codes in order.
     async fn converse(routes: &Routes, script: &[&str]) -> anyhow::Result<Vec<String>> {
+        Ok(converse_replies(routes, script)
+            .await?
+            .into_iter()
+            .map(|line| line[..3].to_owned())
+            .collect())
+    }
+
+    async fn converse_replies(routes: &Routes, script: &[&str]) -> anyhow::Result<Vec<String>> {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let directory = tempfile::tempdir()?;
         let acceptor = Certificates::load(TestCertificate::generate()?.write(directory.path())?)?
@@ -508,7 +528,7 @@ mod tests {
             loop {
                 let line = lines.next_line().await?.ok_or(anyhow::anyhow!("closed"))?;
                 if line.as_bytes().get(3) != Some(&b'-') {
-                    return Ok(line[..3].to_owned());
+                    return Ok(line);
                 }
             }
         };
@@ -730,6 +750,25 @@ mod tests {
             codes,
             ["220", "250", "250", "250", "250", "354", "452", "221"]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn instance_storage_refusal_after_data_names_the_organization() -> anyhow::Result<()> {
+        let compute = fake_compute(StatusCode::INSUFFICIENT_STORAGE).await?;
+        let replies = converse_replies(
+            &compute.routes,
+            &[
+                "EHLO instance-full.example\r\n",
+                "MAIL FROM:<sender@outside.example>\r\n",
+                "RCPT TO:<mail@example.test>\r\n",
+                "DATA\r\n",
+                "Subject: quota test\r\n\r\nBody\r\n.\r\n",
+                "QUIT\r\n",
+            ],
+        )
+        .await?;
+        assert_eq!(replies[5], "452 4.2.2 The organization's storage is full");
         Ok(())
     }
 

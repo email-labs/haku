@@ -3,7 +3,7 @@
 use haku_core::email_address::EmailAddress;
 use sqlx::{Connection, SqliteConnection};
 
-use crate::{InstanceDatabases, InstanceId, delivery::counter_u64};
+use crate::{InstanceDatabases, InstanceId, MessageObjectKey, delivery::counter_u64};
 
 impl InstanceDatabases {
     /// Returns the Mail Account's stored Message bytes, or `None` if it does not exist.
@@ -36,14 +36,9 @@ impl InstanceDatabases {
     ) -> Result<u64, sqlx::Error> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM uploads WHERE expires_at <= unixepoch()")
-            .execute(&mut *transaction)
-            .await?;
-        let bytes = sqlx::query_scalar("SELECT bytes FROM instance_storage_usage")
-            .fetch_one(&mut *transaction)
-            .await?;
+        let used = live_instance_storage_usage(&mut transaction).await?;
         transaction.commit().await?;
-        counter_u64(bytes)
+        Ok(used)
     }
 }
 
@@ -60,4 +55,33 @@ pub(crate) async fn account_storage_usage(
 
 pub(crate) fn exceeds_storage_limit(used: u64, added: u64, limit: u64) -> bool {
     used > limit || added > limit - used
+}
+
+/// Reads the live usage and the extra bytes a reference would add within a guarded write.
+pub(crate) async fn instance_storage_growth(
+    connection: &mut SqliteConnection,
+    message_object: &MessageObjectKey,
+    size: u64,
+) -> Result<(u64, u64), sqlx::Error> {
+    let used = live_instance_storage_usage(connection).await?;
+    let referenced: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM message_object_references
+                        WHERE message_object = ? AND reference_count > 0)",
+    )
+    .bind(message_object.as_str())
+    .fetch_one(connection)
+    .await?;
+    Ok((used, if referenced { 0 } else { size }))
+}
+
+async fn live_instance_storage_usage(
+    connection: &mut SqliteConnection,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM uploads WHERE expires_at <= unixepoch()")
+        .execute(&mut *connection)
+        .await?;
+    let bytes = sqlx::query_scalar("SELECT bytes FROM instance_storage_usage")
+        .fetch_one(connection)
+        .await?;
+    counter_u64(bytes)
 }
