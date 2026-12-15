@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 // Relative, not `@haku/ui/...`: Vite leaves bare workspace imports to Node, which cannot load .ts.
 import { thirdPartyNotices } from "../../packages/ui/src/vite/third-party-notices";
 
-// The site is prerendered to static HTML in dist/client, so it can be hosted anywhere later.
+// The site is prerendered to static HTML in dist/client, so any static host can serve it.
 // The client build carries the third-party notices for the dithercn-derived code it ships.
 export default defineConfig({
   plugins: [
