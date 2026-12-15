@@ -405,7 +405,7 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         .await?;
     let message = message(1, "a", "<1@x>", &[]);
     databases
-        .deliver_message_with_limit(instance, &first, &message, Some(100))
+        .deliver_message_with_limits(instance, &first, &message, Some(100), None)
         .await?;
     assert_eq!(
         databases
@@ -425,12 +425,12 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         ..message.clone()
     };
     let error = databases
-        .deliver_message_with_limit(instance, &first, &refused, Some(100))
+        .deliver_message_with_limits(instance, &first, &refused, Some(100), None)
         .await
         .expect_err("the account has no remaining quota");
     assert!(error.is_mail_account_over_quota());
     databases
-        .deliver_message_with_limit(instance, &second, &refused, Some(100))
+        .deliver_message_with_limits(instance, &second, &refused, Some(100), None)
         .await?;
     assert_eq!(
         databases
@@ -454,8 +454,8 @@ async fn concurrent_deliveries_race_for_the_last_storage_bytes() -> TestResult {
     let first = message(1, "first", "<1@x>", &[]);
     let second = message(2, "second", "<2@x>", &[]);
     let (a, b) = tokio::join!(
-        databases.deliver_message_with_limit(instance, &account, &first, Some(100)),
-        databases.deliver_message_with_limit(instance, &account, &second, Some(100)),
+        databases.deliver_message_with_limits(instance, &account, &first, Some(100), None),
+        databases.deliver_message_with_limits(instance, &account, &second, Some(100), None),
     );
     let (winner, loser, winning_message) = if a.is_ok() {
         (a, b, &first)
@@ -469,12 +469,75 @@ async fn concurrent_deliveries_race_for_the_last_storage_bytes() -> TestResult {
             .is_mail_account_over_quota()
     );
     let retry = databases
-        .deliver_message_with_limit(instance, &account, winning_message, Some(100))
+        .deliver_message_with_limits(instance, &account, winning_message, Some(100), None)
         .await?;
     assert_eq!(retry, Some(stored));
     assert_eq!(
         databases
             .mail_account_storage_usage(instance, &account)
+            .await?,
+        Some(100)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResult {
+    let (_directory, databases) = seeded().await?;
+    let instance = instance(INSTANCE);
+    let alice = address();
+    let bob = "bob@example.test".parse()?;
+    databases
+        .create_mail_account(instance, &bob, "hash")
+        .await?;
+    let first = message(1, "first", "<1@x>", &[]);
+    let second = NewMessage {
+        message_object: "b".repeat(64).parse()?,
+        ..message(2, "second", "<2@x>", &[])
+    };
+
+    let (a, b) = tokio::join!(
+        databases.deliver_message_with_limits(instance, &alice, &first, Some(100), Some(100)),
+        databases.deliver_message_with_limits(instance, &bob, &second, Some(100), Some(100)),
+    );
+    let (winner, loser, winning_account, losing_account, winning_message) = if a.is_ok() {
+        (a, b, &alice, &bob, &first)
+    } else {
+        (b, a, &bob, &alice, &second)
+    };
+    let stored = winner?.ok_or("the mail account exists")?;
+    assert!(
+        loser
+            .expect_err("only one object fits")
+            .is_instance_over_quota()
+    );
+    assert_eq!(
+        databases
+            .deliver_message_with_limits(
+                instance,
+                winning_account,
+                winning_message,
+                Some(0),
+                Some(0)
+            )
+            .await?,
+        Some(stored)
+    );
+
+    let shared = NewMessage {
+        id: MessageId::from(uuid::Uuid::from_u128(3)),
+        ..winning_message.clone()
+    };
+    assert!(
+        databases
+            .deliver_message_with_limits(instance, losing_account, &shared, Some(100), Some(100))
+            .await?
+            .is_some()
+    );
+    assert_eq!(databases.instance_storage_usage(instance).await?, 100);
+    assert_eq!(
+        databases
+            .mail_account_storage_usage(instance, losing_account)
             .await?,
         Some(100)
     );

@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f2eea0bf-9523-4178-b593-88891c91ca9f",
+  "prevIds": [
+    "8cd68934-602e-49c2-ac8e-2bdca296cd4f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "instances",
+        "storage_limit"
+      ],
+      "writes": [
+        "s|col|public.instances.storage_limit",
+        "n|col|public.instances.storage_limit",
+        "e|col|public.instances.storage_limit"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "instances"
+      ],
+      "writes": [
+        "s|ck|public.instances.instance_storage_limit_nonnegative",
+        "n|ck|public.instances.instance_storage_limit_nonnegative",
+        "e|ck|public.instances.instance_storage_limit_nonnegative",
+        "n|con|public.instances.instance_storage_limit_nonnegative"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.instances.storage_limit"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instances",
+        "name": "storage_limit",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instances",
+        "name": "instance_storage_limit_nonnegative",
+        "value": "\"storage_limit\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

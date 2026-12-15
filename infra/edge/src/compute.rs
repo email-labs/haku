@@ -15,17 +15,17 @@ use haku_contract::{
     CREATE_MAILBOX_PATH, CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest,
     DELETE_MAILBOX_PATH, DELIVER_MESSAGE_PATH, DeleteMailboxRequest, DeliveryRecipient,
     EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
-    FlagUpdateMode as ContractFlagMode, HELO_HEADER, JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH,
-    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
-    ListSubscribedMailboxesResponse, MAIL_AUTHORIZATION_HEADER, MAIL_FROM_HEADER,
-    MOVE_MESSAGES_PATH, MailAccountAccess, MailboxMutationOutcome, MailboxMutationResponse,
-    MailboxSearch, READ_MAILBOX_PATH, READ_MESSAGE_PATH, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER,
-    RECIPIENTS_HEADER, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT,
-    ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest,
-    RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH,
-    SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest,
-    StoreFlagsResponse, SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
-    format_recipients,
+    FlagUpdateMode as ContractFlagMode, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE,
+    JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
+    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_AUTHORIZATION_HEADER,
+    MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess, MailboxMutationOutcome,
+    MailboxMutationResponse, MailboxSearch, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
+    RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH,
+    REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
+    ReadMailboxResponse, ReadMessageRequest, RecipientCheck, RenameMailboxRequest,
+    SEARCH_MAILBOX_PATH, STORAGE_QUOTA_SCOPE_HEADER, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
+    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
+    SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome, format_recipients,
 };
 use haku_core::{email_address::EmailAddress, message::Uid};
 use haku_protocol::{
@@ -163,7 +163,15 @@ impl Compute {
         let response = tokio::spawn(async move {
             match request.send().await {
                 Ok(response) if response.status() == StatusCode::INSUFFICIENT_STORAGE => {
-                    DeliveryOutcome::MailAccountOverQuota
+                    if response
+                        .headers()
+                        .get(STORAGE_QUOTA_SCOPE_HEADER)
+                        .is_some_and(|scope| scope == INSTANCE_STORAGE_QUOTA_SCOPE)
+                    {
+                        DeliveryOutcome::InstanceOverQuota
+                    } else {
+                        DeliveryOutcome::MailAccountOverQuota
+                    }
                 }
                 Ok(response) if response.status().is_success() => DeliveryOutcome::Stored,
                 Ok(response) => {
@@ -682,6 +690,7 @@ fn new_request_id() -> String {
 pub(crate) enum DeliveryOutcome {
     Stored,
     MailAccountOverQuota,
+    InstanceOverQuota,
     Unavailable,
 }
 
@@ -691,6 +700,7 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
         (RecipientCheck::Accepted, Some(instance_id)) => Some(Route::Accepted {
             instance_id,
             storage_limit: response.storage_limit,
+            instance_storage_limit: response.instance_storage_limit,
         }),
         (RecipientCheck::Accepted, None) => {
             tracing::warn!(
@@ -701,6 +711,7 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
         }
         (RecipientCheck::UnknownMailAccount, _) => Some(Route::UnknownMailAccount),
         (RecipientCheck::MailAccountOverQuota, _) => Some(Route::MailAccountOverQuota),
+        (RecipientCheck::InstanceOverQuota, _) => Some(Route::InstanceOverQuota),
         (RecipientCheck::NotRouted, _) => Some(Route::NotRouted),
     }
 }
