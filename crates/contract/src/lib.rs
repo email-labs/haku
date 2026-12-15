@@ -217,6 +217,8 @@ pub struct DeliveryRecipient {
     pub instance_id: Uuid,
     /// The mail account address.
     pub address: EmailAddress,
+    /// The Platform Registry storage limit observed when Edge accepted the recipient.
+    pub storage_limit: Option<u64>,
 }
 
 /// Writes recipients as the value of [`RECIPIENTS_HEADER`].
@@ -224,7 +226,15 @@ pub struct DeliveryRecipient {
 pub fn format_recipients(recipients: &[DeliveryRecipient]) -> String {
     recipients
         .iter()
-        .map(|recipient| format!("{}:{}", recipient.instance_id, recipient.address.as_str()))
+        .map(|recipient| match recipient.storage_limit {
+            Some(limit) => format!(
+                "{};{}:{}",
+                recipient.instance_id,
+                limit,
+                recipient.address.as_str()
+            ),
+            None => format!("{}:{}", recipient.instance_id, recipient.address.as_str()),
+        })
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -235,10 +245,15 @@ pub fn parse_recipients(value: &str) -> Option<Vec<DeliveryRecipient>> {
     let recipients = value
         .split(',')
         .map(|item| {
-            let (instance_id, address) = item.split_once(':')?;
+            let (route, address) = item.split_once(':')?;
+            let (instance_id, storage_limit) = match route.split_once(';') {
+                Some((id, limit)) => (id, Some(limit.parse().ok()?)),
+                None => (route, None),
+            };
             Some(DeliveryRecipient {
                 instance_id: instance_id.parse().ok()?,
                 address: address.parse().ok()?,
+                storage_limit,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -269,6 +284,9 @@ pub const MAX_RETRY_DELAY_SECONDS_LIMIT: u32 = MAX_RETRY_WINDOW_DAYS_LIMIT * 24 
 pub struct CheckRecipientRequest {
     /// The address from `RCPT TO`.
     pub address: EmailAddress,
+    /// The sender's declared message size in octets, if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_size: Option<u64>,
 }
 
 /// Whether Edge may accept mail for the address.
@@ -279,6 +297,8 @@ pub enum RecipientCheck {
     Accepted,
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
+    /// The declared size would exceed the Mail Account storage limit.
+    MailAccountOverQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }
@@ -290,6 +310,9 @@ pub struct CheckRecipientResponse {
     pub recipient: RecipientCheck,
     /// The instance the address's domain is routed to, unless the domain is not routed.
     pub instance_id: Option<Uuid>,
+    /// The Mail Account storage limit for an accepted recipient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_limit: Option<u64>,
 }
 
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.
@@ -497,6 +520,7 @@ mod tests {
         DeliveryRecipient {
             instance_id: Uuid::from_u128(7),
             address: address.parse().expect("test address is valid"),
+            storage_limit: None,
         }
     }
 

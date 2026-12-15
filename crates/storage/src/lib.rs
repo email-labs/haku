@@ -10,6 +10,7 @@ mod mailboxes;
 mod message_storage;
 pub mod outbox;
 mod read;
+mod storage_usage;
 mod submissions;
 
 use std::{fmt, path::PathBuf, time::Duration};
@@ -112,6 +113,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_submission_status.sql"),
     include_str!("../migrations/0012_submission_expiry.sql"),
     include_str!("../migrations/0013_submission_dkim.sql"),
+    include_str!("../migrations/0014_storage_usage.sql"),
 ];
 
 /// How long a write waits for another writer on the same instance file.

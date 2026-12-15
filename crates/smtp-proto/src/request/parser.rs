@@ -938,7 +938,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
         let mut params = MailFrom {
             address,
             flags: 0,
-            size: 0,
+            size: None,
             trans_id: None,
             by: 0,
             env_id: None,
@@ -969,7 +969,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 SIZE if self.stop_char == b'=' => {
                     let size = self.size()?;
                     if size != usize::MAX && self.stop_char.is_ascii_whitespace() {
-                        params.size = size;
+                        params.size = Some(size);
                     } else {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter { param: "SIZE" });
@@ -1921,7 +1921,7 @@ mod tests {
                 Ok(Request::Mail {
                     from: MailFrom {
                         address: "".into(),
-                        size: 500000,
+                        size: Some(500000),
                         ..Default::default()
                     },
                 }),

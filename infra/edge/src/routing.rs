@@ -55,9 +55,14 @@ async fn receive_routing_change(compute: &Compute, previous: Option<Uuid>) -> Re
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Route {
     /// A mail account in this instance.
-    Accepted(Uuid),
+    Accepted {
+        instance_id: Uuid,
+        storage_limit: Option<u64>,
+    },
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
+    /// The declared message size exceeds the available Mail Account storage.
+    MailAccountOverQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }
@@ -82,18 +87,24 @@ impl Routes {
     }
 
     /// Resolves an address; `None` means neither Compute nor the cache can answer.
-    pub(crate) async fn resolve(&self, address: &EmailAddress) -> Option<Route> {
+    pub(crate) async fn resolve(
+        &self,
+        address: &EmailAddress,
+        declared_size: Option<u64>,
+    ) -> Option<Route> {
         let generation = {
             let cache = self.cache();
-            if let Some(route) = cache.fresh(address.as_str(), Instant::now()) {
+            if declared_size.is_none()
+                && let Some(route) = cache.fresh(address.as_str(), Instant::now())
+            {
                 return Some(route);
             }
             cache.generation
         };
-        if let Some(route) = self.compute.check_recipient(address).await {
+        if let Some(route) = self.compute.check_recipient(address, declared_size).await {
             let mut cache = self.cache();
             // The answer may predate a SIGHUP received during the lookup.
-            if cache.generation == generation {
+            if cache.generation == generation && route != Route::MailAccountOverQuota {
                 cache.store(address.as_str(), route, Instant::now());
             }
             return Some(route);
@@ -183,7 +194,10 @@ mod tests {
 
     use super::{Cache, FRESH_FOR, MAX_ENTRIES, Route, STALE_LIMIT};
 
-    const ROUTE: Route = Route::Accepted(Uuid::from_u128(1));
+    const ROUTE: Route = Route::Accepted {
+        instance_id: Uuid::from_u128(1),
+        storage_limit: None,
+    };
 
     #[test]
     fn answers_are_fresh_for_a_short_time() {

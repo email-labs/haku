@@ -38,7 +38,7 @@ use haku_protocol::{
     smtp::TransmissionProtocol,
 };
 use reqwest::{
-    Body, Client, Method, Url,
+    Body, Client, Method, StatusCode, Url,
     header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use secrecy::{ExposeSecret, SecretString};
@@ -75,7 +75,7 @@ pub(crate) struct Envelope<'a> {
 /// A message being streamed to Compute.
 pub(crate) struct Upload {
     parts: mpsc::Sender<io::Result<Vec<u8>>>,
-    response: tokio::task::JoinHandle<bool>,
+    response: tokio::task::JoinHandle<DeliveryOutcome>,
 }
 
 impl Compute {
@@ -111,7 +111,11 @@ impl Compute {
     }
 
     /// Asks Compute where mail for the address goes; `None` when Compute cannot answer.
-    pub(crate) async fn check_recipient(&self, address: &EmailAddress) -> Option<Route> {
+    pub(crate) async fn check_recipient(
+        &self,
+        address: &EmailAddress,
+        declared_size: Option<u64>,
+    ) -> Option<Route> {
         let response = self
             .client
             .post(self.endpoint(CHECK_RECIPIENT_PATH))
@@ -120,6 +124,7 @@ impl Compute {
             .header(REQUEST_ID_HEADER, new_request_id())
             .json(&CheckRecipientRequest {
                 address: address.clone(),
+                declared_size,
             })
             .send()
             .await
@@ -156,15 +161,18 @@ impl Compute {
             .header(MAIL_FROM_HEADER, envelope.mail_from)
             .body(body);
         let response = tokio::spawn(async move {
-            match request
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-            {
-                Ok(_) => true,
+            match request.send().await {
+                Ok(response) if response.status() == StatusCode::INSUFFICIENT_STORAGE => {
+                    DeliveryOutcome::MailAccountOverQuota
+                }
+                Ok(response) if response.status().is_success() => DeliveryOutcome::Stored,
+                Ok(response) => {
+                    tracing::warn!(event = "message.delivery_failed", status = %response.status(), "message delivery failed");
+                    DeliveryOutcome::Unavailable
+                }
                 Err(error) => {
                     tracing::warn!(event = "message.delivery_failed", error = %error.without_url(), "message delivery failed");
-                    false
+                    DeliveryOutcome::Unavailable
                 }
             }
         });
@@ -637,12 +645,12 @@ impl Upload {
         }
     }
 
-    /// Ends the message and returns whether Compute stored it durably.
-    pub(crate) async fn finish(self) -> bool {
+    /// Ends the message and returns Compute’s delivery outcome.
+    pub(crate) async fn finish(self) -> DeliveryOutcome {
         drop(self.parts);
         self.response.await.unwrap_or_else(|error| {
             tracing::error!(event = "upload.task_failed", %error, "message upload task failed");
-            false
+            DeliveryOutcome::Unavailable
         })
     }
 
@@ -669,10 +677,21 @@ fn new_request_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Result of an inbound SMTP delivery to Compute.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeliveryOutcome {
+    Stored,
+    MailAccountOverQuota,
+    Unavailable,
+}
+
 /// Reads Compute's answer; an accepted address must name its instance.
 fn route(response: &CheckRecipientResponse) -> Option<Route> {
     match (response.recipient, response.instance_id) {
-        (RecipientCheck::Accepted, Some(instance_id)) => Some(Route::Accepted(instance_id)),
+        (RecipientCheck::Accepted, Some(instance_id)) => Some(Route::Accepted {
+            instance_id,
+            storage_limit: response.storage_limit,
+        }),
         (RecipientCheck::Accepted, None) => {
             tracing::warn!(
                 event = "recipient_check.missing_instance",
@@ -681,6 +700,7 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
             None
         }
         (RecipientCheck::UnknownMailAccount, _) => Some(Route::UnknownMailAccount),
+        (RecipientCheck::MailAccountOverQuota, _) => Some(Route::MailAccountOverQuota),
         (RecipientCheck::NotRouted, _) => Some(Route::NotRouted),
     }
 }
