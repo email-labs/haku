@@ -1,16 +1,30 @@
 {
   "name": "@haku/sdk",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     "./billing-storage-quotas": "./src/billing-storage-quotas.ts",
     "./billing-storage-quotas-contract": "./src/billing-storage-quotas-contract.ts",
+    "./errors": "./src/errors.ts",
     "./storage-quotas": "./src/storage-quotas.ts",
     "./storage-quotas-effect": "./src/storage-quotas-effect.ts",
     "./storage-quotas-contract": "./src/storage-quotas-contract.ts"
   },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "format:check": "oxfmt --check src test package.json tsconfig.json",
+    "lint": "oxlint --type-aware src",
+    "test": "bun test"
+  },
   "dependencies": {
     "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "^6.0.0"
   }
 }

@@ -1,0 +1,64 @@
+/** Errors the Promise clients reject with. Callers check them with `instanceof`. */
+
+import { Effect } from "effect";
+
+/** The request was malformed or named a value the API refuses. */
+export class BadRequestError extends Error {
+  override readonly name = "BadRequestError";
+}
+
+/** The bearer token was missing or not accepted. */
+export class UnauthorizedError extends Error {
+  override readonly name = "UnauthorizedError";
+}
+
+/** The Instance limit is managed by the billing plan, so an administrator cannot change it. */
+export class BillingManagedError extends Error {
+  override readonly name = "BillingManagedError";
+}
+
+/** The Instance or Mail Account does not exist. */
+export class NotFoundError extends Error {
+  override readonly name = "NotFoundError";
+}
+
+/** The API could not be reached in time, or could not reach what it depends on. Retry later. */
+export class UnavailableError extends Error {
+  override readonly name = "UnavailableError";
+}
+
+/** The API failed, or answered with something the client cannot read. */
+export class ServerError extends Error {
+  override readonly name = "ServerError";
+}
+
+/** Turns the failure of an Effect operation into the error a Promise client rejects with. */
+function rejection(failure: { readonly _tag: string; readonly message?: unknown }): Error {
+  switch (failure._tag) {
+    case "BadRequest":
+      return new BadRequestError("The request was refused as malformed");
+    case "Unauthorized":
+      return new UnauthorizedError("The bearer token was not accepted");
+    case "BillingManaged":
+      return new BillingManagedError(
+        typeof failure.message === "string" ? failure.message : "The limit is billing-managed",
+      );
+    case "NotFound":
+      return new NotFoundError("The Instance or Mail Account was not found");
+    case "ServiceUnavailable":
+      return new UnavailableError("The management API is unavailable");
+    case "TimeoutError":
+      return new UnavailableError("The management API did not answer in time");
+    case "HttpClientError":
+      return new UnavailableError("The management API could not be reached");
+    default:
+      return new ServerError("The management API failed or answered unreadably");
+  }
+}
+
+/** Runs an Effect operation as a Promise that rejects only with this module's errors. */
+export function runAsPromise<A, E extends { readonly _tag: string; readonly message?: unknown }>(
+  operation: Effect.Effect<A, E>,
+): Promise<A> {
+  return Effect.runPromise(Effect.mapError(operation, rejection));
+}
