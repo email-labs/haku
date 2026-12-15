@@ -152,6 +152,7 @@ where
         Event::StartTls => unreachable!("handled before dispatch"),
         Event::ListMailboxes
         | Event::ListSubscribedMailboxes
+        | Event::ReadMailAccountStorageQuota
         | Event::ReadMailbox(_)
         | Event::RefreshMailbox(_)
         | Event::CreateMailbox(_)
@@ -196,6 +197,9 @@ where
         Event::ListSubscribedMailboxes => {
             let mailboxes = compute.list_subscribed_mailboxes(access).await;
             session.subscribed_mailboxes_listed(mailboxes.as_deref());
+        }
+        Event::ReadMailAccountStorageQuota => {
+            session.mail_account_storage_quota(compute.mail_account_storage_quota(access).await);
         }
         Event::ReadMailbox(name) => {
             let read = compute.read_mailbox(access, name, None).await;
@@ -274,6 +278,7 @@ where
         | Event::Authenticate(_)
         | Event::ListMailboxes
         | Event::ListSubscribedMailboxes
+        | Event::ReadMailAccountStorageQuota
         | Event::ReadMailbox(_)
         | Event::RefreshMailbox(_)
         | Event::CreateMailbox(_)
@@ -290,6 +295,7 @@ fn reject_without_access(event: &Event, session: &mut Session) {
     match event {
         Event::ListMailboxes => session.mailboxes_listed(None),
         Event::ListSubscribedMailboxes => session.subscribed_mailboxes_listed(None),
+        Event::ReadMailAccountStorageQuota => session.mail_account_storage_quota(None),
         Event::ReadMailbox(_) => session.mailbox_read(MailboxRead::Unavailable),
         Event::RefreshMailbox(_) => session.mailbox_refreshed(MailboxRead::Unavailable),
         Event::Fetch(_) => session.fetch_finished(false, None),
@@ -403,13 +409,14 @@ mod tests {
         CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH,
         ExpungeMailboxRequest, ExpungeMailboxResponse, LIST_MAILBOXES_PATH,
         LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
-        ListSubscribedMailboxesResponse, MOVE_MESSAGES_PATH, MailAccountAccess, MailboxContents,
-        MailboxMessage, MailboxMutationOutcome, MailboxMutationResponse, READ_MAILBOX_PATH,
-        READ_MESSAGE_PATH, RENAME_MAILBOX_PATH, ReadMailboxRequest, ReadMailboxResponse,
-        ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH,
-        SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest,
-        StoreFlagsResponse, StoredMessageFlags, SubscribeMailboxRequest, SubscribedMailbox,
-        TransferMessagesRequest, TransferOutcome,
+        ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
+        MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
+        MailboxContents, MailboxMessage, MailboxMutationOutcome, MailboxMutationResponse,
+        READ_MAILBOX_PATH, READ_MESSAGE_PATH, RENAME_MAILBOX_PATH, ReadMailboxRequest,
+        ReadMailboxResponse, ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+        STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
+        StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags, SubscribeMailboxRequest,
+        SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
     };
     use secrecy::{ExposeSecret, SecretString};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -436,6 +443,18 @@ mod tests {
                             && request.password.expose_secret() == "secret";
                         Json(AuthenticateMailAccountResponse {
                             mail_account: valid.then(access),
+                        })
+                    },
+                ),
+            )
+            .route(
+                MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+                post(
+                    |Json(request): Json<MailAccountStorageQuotaRequest>| async move {
+                        assert_eq!(request.mail_account, access());
+                        Json(MailAccountStorageQuotaResponse {
+                            usage_bytes: 25,
+                            limit_bytes: Some(4096),
                         })
                     },
                 ),
@@ -617,6 +636,22 @@ mod tests {
             "{output}"
         );
         assert!(output.ends_with("* BYE Logging out\r\nf OK LOGOUT completed\r\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_reads_the_authenticated_mail_account_storage_quota() -> anyhow::Result<()> {
+        let output = converse(
+            fake_compute().await?,
+            "a LOGIN mail@example.test secret\r\n\
+             b GETQUOTAROOT INBOX\r\n\
+             c LOGOUT\r\n",
+        )
+        .await?;
+        assert!(
+            output.contains("* QUOTAROOT INBOX \"\"\r\n* QUOTA \"\" (STORAGE 1 4)\r\nb OK GETQUOTAROOT completed\r\n"),
+            "{output}"
+        );
         Ok(())
     }
 

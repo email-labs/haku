@@ -21,8 +21,9 @@ use std::{collections::VecDeque, fmt, mem, num::NonZeroU32};
 
 use haku_core::message::Uid;
 use imap_codec::{
-    AuthenticateDataCodec, CommandCodec, IdleDoneCodec,
+    AuthenticateDataCodec, CommandCodec, IdleDoneCodec, ResponseCodec,
     decode::Decoder,
+    encode::Encoder,
     fragmentizer::{FragmentInfo, Fragmentizer, LiteralAnnouncement},
 };
 use imap_types::{
@@ -34,6 +35,7 @@ use imap_types::{
     fetch::MacroOrMessageDataItemNames,
     flag::{Flag, StoreResponse, StoreType},
     mailbox::Mailbox,
+    response::{Data, Response},
     search::SearchKey,
     sequence::SequenceSet,
     status::StatusDataItemName,
@@ -52,7 +54,22 @@ pub const MAX_COMMAND_SIZE: u32 = 64 * 1024;
 pub const DEFAULT_MAX_APPEND_SIZE: u64 = 25 * 1024 * 1024;
 
 /// The capabilities advertised before and after authentication.
-const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE";
+const CAPABILITIES: &str = "IMAP4rev1 AUTH=PLAIN IDLE MOVE QUOTA QUOTA=RES-STORAGE";
+
+/// The single quota root in the authenticated Mail Account's namespace.
+const STORAGE_QUOTA_ROOT: &str = "";
+
+/// Octets per IMAP STORAGE unit (RFC 9208 section 5.1).
+const STORAGE_QUOTA_UNIT: u64 = 1024;
+
+/// Storage quota of the authenticated Mail Account.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MailAccountStorageQuota {
+    /// RFC 822 bytes charged to this Mail Account.
+    pub usage_bytes: u64,
+    /// The effective limit in bytes, or `None` if unlimited.
+    pub limit_bytes: Option<u64>,
+}
 
 /// Flags clients can permanently change in a read-write mailbox.
 const PERMANENT_FLAGS: &str = r"\Answered \Flagged \Deleted \Seen \Draft \*";
@@ -314,6 +331,8 @@ pub enum Event {
     ListMailboxes,
     /// The session waits for [`Session::subscribed_mailboxes_listed`] with subscribed names.
     ListSubscribedMailboxes,
+    /// The session waits for [`Session::mail_account_storage_quota`].
+    ReadMailAccountStorageQuota,
     /// The session waits for [`Session::mailbox_read`] about this mailbox name.
     ReadMailbox(String),
     /// Refreshes the selected mailbox before completing `NOOP`.
@@ -446,6 +465,10 @@ enum State {
     AwaitingAuthentication(String),
     AwaitingMailboxes(String, mailbox::ListPattern),
     AwaitingSubscribedMailboxes(String, mailbox::ListPattern),
+    AwaitingStorageQuota {
+        tag: String,
+        root_response: Option<Vec<u8>>,
+    },
     AwaitingMailbox(String, String, MailboxPurpose),
     AwaitingFetch {
         tag: String,
@@ -557,7 +580,7 @@ impl Session {
         if self.secured {
             CAPABILITIES
         } else {
-            "IMAP4rev1 STARTTLS LOGINDISABLED IDLE MOVE"
+            "IMAP4rev1 STARTTLS LOGINDISABLED IDLE MOVE QUOTA QUOTA=RES-STORAGE"
         }
     }
 
@@ -589,6 +612,7 @@ impl Session {
                 State::AwaitingAuthentication(_)
                 | State::AwaitingMailboxes(..)
                 | State::AwaitingSubscribedMailboxes(..)
+                | State::AwaitingStorageQuota { .. }
                 | State::AwaitingMailbox(..)
                 | State::AwaitingFetch { .. }
                 | State::AwaitingRefresh(_)
@@ -666,6 +690,33 @@ impl Session {
             self.events.push_back(Event::Reply(reply));
         }
         self.reply(format!("{tag} OK LSUB completed"));
+    }
+
+    /// Answers a pending storage quota read; `None` means the data is unavailable.
+    pub fn mail_account_storage_quota(&mut self, storage_quota: Option<MailAccountStorageQuota>) {
+        let State::AwaitingStorageQuota { tag, root_response } = &mut self.state else {
+            return;
+        };
+        let tag = mem::take(tag);
+        let root_response = root_response.take();
+        self.state = State::Command;
+        let Some(storage_quota) = storage_quota else {
+            self.unavailable(&tag);
+            return;
+        };
+        let resource = storage_quota.limit_bytes.map_or_else(String::new, |limit| {
+            let usage = storage_quota.usage_bytes.div_ceil(STORAGE_QUOTA_UNIT);
+            let limit = limit.div_ceil(STORAGE_QUOTA_UNIT);
+            format!("STORAGE {usage} {limit}")
+        });
+        let command = if let Some(root_response) = root_response {
+            self.events.push_back(Event::Reply(root_response));
+            "GETQUOTAROOT"
+        } else {
+            "GETQUOTA"
+        };
+        self.reply(format!("* QUOTA \"{STORAGE_QUOTA_ROOT}\" ({resource})"));
+        self.reply(format!("{tag} OK {command} completed"));
     }
 
     /// Answers the pending [`Event::ReadMailbox`]; ignored when none is pending.
@@ -1118,6 +1169,7 @@ impl Session {
             | State::AwaitingAuthentication(_)
             | State::AwaitingMailboxes(..)
             | State::AwaitingSubscribedMailboxes(..)
+            | State::AwaitingStorageQuota { .. }
             | State::AwaitingMailbox(..)
             | State::AwaitingRefresh(_)
             | State::AwaitingMailboxMutation(..)
@@ -1214,6 +1266,7 @@ impl Session {
                 | State::AwaitingAuthentication(_)
                 | State::AwaitingMailboxes(..)
                 | State::AwaitingSubscribedMailboxes(..)
+                | State::AwaitingStorageQuota { .. }
                 | State::AwaitingMailbox(..)
                 | State::AwaitingFetch { .. }
                 | State::AwaitingRefresh(_)
@@ -1420,14 +1473,16 @@ impl Session {
                 mailbox,
                 uid,
             } => self.execute_transfer(tag, &sequence_set, &mailbox, uid, true),
+            CommandBody::GetQuota { root } => self.execute_get_storage_quota(tag, &root),
+            CommandBody::GetQuotaRoot { mailbox } => {
+                self.execute_get_storage_quota_root(tag, mailbox);
+            }
+            CommandBody::SetQuota { .. } => self.execute_set_storage_quota(tag),
             CommandBody::Unselect
             | CommandBody::Sort { .. }
             | CommandBody::Thread { .. }
             | CommandBody::Enable { .. }
-            | CommandBody::Compress { .. }
-            | CommandBody::GetQuota { .. }
-            | CommandBody::GetQuotaRoot { .. }
-            | CommandBody::SetQuota { .. } => self.execute_unsupported(tag),
+            | CommandBody::Compress { .. } => self.execute_unsupported(tag),
         }
     }
 
@@ -1788,6 +1843,47 @@ impl Session {
     ) {
         if self.require(tag, Access::Selected) {
             self.fetch(tag, sequence_set, names, uid);
+        }
+    }
+
+    fn execute_get_storage_quota(&mut self, tag: &str, root: &AString<'_>) {
+        if !self.require(tag, Access::Authenticated) {
+            return;
+        }
+        if root.as_ref() != STORAGE_QUOTA_ROOT.as_bytes() {
+            self.reply(format!("{tag} NO [NONEXISTENT] No such quota root"));
+            return;
+        }
+        self.request_storage_quota(tag, None);
+    }
+
+    fn execute_get_storage_quota_root(&mut self, tag: &str, mailbox: Mailbox<'_>) {
+        if !self.require(tag, Access::Authenticated) {
+            return;
+        }
+        let root = AString::try_from(STORAGE_QUOTA_ROOT).expect("empty quoted quota root");
+        let response = ResponseCodec::default()
+            .encode(&Response::Data(Data::QuotaRoot {
+                mailbox,
+                roots: vec![root],
+            }))
+            .dump();
+        self.request_storage_quota(tag, Some(response));
+    }
+
+    fn request_storage_quota(&mut self, tag: &str, root_response: Option<Vec<u8>>) {
+        self.state = State::AwaitingStorageQuota {
+            tag: tag.to_owned(),
+            root_response,
+        };
+        self.events.push_back(Event::ReadMailAccountStorageQuota);
+    }
+
+    fn execute_set_storage_quota(&mut self, tag: &str) {
+        if self.require(tag, Access::Authenticated) {
+            self.reply(format!(
+                "{tag} NO [NOPERM] Storage quota changes are not permitted"
+            ));
         }
     }
 
