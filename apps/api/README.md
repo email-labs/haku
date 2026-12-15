@@ -118,3 +118,36 @@ Actions are `status`, `stage` (optionally with `--selector` for your own name),
 check) and `mode --mode haku|provider`. The commands that change one selector
 take `--selector`. Each prints the domain's state as JSON. A refused command
 exits non-zero with the reason, such as `dns_missing` or `pending_selector_exists`.
+
+
+## Manage Storage Quotas
+
+Apply the registry migrations and refresh the Compute grants in
+[registry-roles.sql](../../deploy/docker/registry-roles.sql). Run the management
+API on a private listener. It uses `HAKU_REGISTRY_URL` with a role that can
+read and update Instance settings and Mail Account overrides,
+`HAKU_COMPUTE_URL` for current usage, and the same
+`HAKU_CONTROL_PLANE_SECRET` as Compute.
+
+```sh
+HAKU_STORAGE_API_BIND=http://127.0.0.1:8082 bun run --filter @haku/api serve
+```
+
+Set `HAKU_STORAGE_API_URL` to the API origin and use the same
+`HAKU_CONTROL_PLANE_SECRET` for the CLI.
+
+```sh
+bun run --filter @haku/api storage-quota read --instance <uuid>
+bun run --filter @haku/api storage-quota set --instance <uuid> --limit 10737418240 --mail-account-default 1073741824
+bun run --filter @haku/api storage-quota read --instance <uuid> --address mail@example.com
+bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit 2147483648
+bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit unlimited
+```
+
+`unlimited` clears an Instance limit or default. Clearing a Mail Account
+override restores its Instance default. A billing-managed Instance still
+allows users to set its Mail Account default and overrides.
+
+The `@haku/sdk/storage-quotas` client exposes `readInstance`, `updateInstance`,
+`readMailAccount` and `updateMailAccount`. Limits and usage are decimal byte
+strings, and `null` clears a limit.

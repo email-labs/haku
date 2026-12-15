@@ -11,6 +11,7 @@ mod jmap;
 mod outbox;
 mod routing;
 mod status;
+mod storage_quotas;
 mod submission;
 mod test_send;
 
@@ -165,6 +166,11 @@ fn router(
         .route(
             haku_contract::PREPARE_TEST_SEND_PATH,
             post(test_send::prepare),
+        )
+        .route(
+            haku_contract::STORAGE_USAGE_PATH,
+            post(storage_quotas::usage)
+                .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
         )
         .route_layer(middleware::from_fn_with_state(
             control_plane_secret,
