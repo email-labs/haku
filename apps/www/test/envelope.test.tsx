@@ -11,7 +11,7 @@ const facingFront = { yaw: 0, pitch: 0 };
 
 describe("envelope drawing", () => {
   it("stays inside its area through a whole turn", () => {
-    // Collected and asserted once: an expect per cell across the whole turn outruns the test timeout.
+    // One expect per cell across the whole turn outruns the test timeout.
     const outside = turn.flatMap((pose) =>
       envelopeCells(size.width, size.height, pose).filter(
         ({ x, y }) =>
