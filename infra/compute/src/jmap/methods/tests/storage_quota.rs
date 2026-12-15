@@ -110,6 +110,13 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .max_connections(1)
         .connect(&url)
         .await?;
+    sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
+        .execute(&registry)
+        .await?;
+    sqlx::query("INSERT INTO instances (id, mail_account_storage_default_bytes) VALUES ($1, 500)")
+        .bind(uuid::Uuid::from(instance()))
+        .execute(&registry)
+        .await?;
     sqlx::query("CREATE TEMP TABLE mail_account_storage_limits (LIKE public.mail_account_storage_limits INCLUDING ALL)")
         .execute(&registry)
         .await?;
@@ -135,7 +142,7 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .context("quota")?;
     assert_eq!(quota["hardLimit"], 1000);
 
-    sqlx::query("UPDATE mail_account_storage_limits SET bytes = 500 WHERE instance_id = $1 AND address = $2")
+    sqlx::query("DELETE FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2")
         .bind(uuid::Uuid::from(instance()))
         .bind(address()?.as_str())
         .execute(&registry)

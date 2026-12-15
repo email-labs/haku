@@ -346,6 +346,25 @@ pub struct CheckRecipientResponse {
     pub instance_storage_limit: Option<u64>,
 }
 
+/// The control-plane operation for reading Storage Quota usage.
+pub const STORAGE_USAGE_PATH: &str = "/internal/storage-usage";
+
+/// The Instance or Mail Account whose usage the Control Plane requests.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct StorageUsageRequest {
+    /// The Instance that owns the storage.
+    pub instance_id: Uuid,
+    /// The Mail Account address, or none for the whole Instance.
+    pub address: Option<EmailAddress>,
+}
+
+/// The current Storage Quota usage.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct StorageUsageResponse {
+    /// The usage in bytes as a decimal string to preserve precision in JavaScript.
+    pub usage_bytes: String,
+}
+
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.
 pub const DKIM_PATH: &str = "/internal/dkim";
 

@@ -77,7 +77,11 @@ jobs:
           compute_pid=$!
           target/debug/haku-edge &
           edge_pid=$!
-          trap 'kill "$compute_pid" "$edge_pid"' EXIT
+          export HAKU_STORAGE_API_BIND=http://127.0.0.1:8082
+          export HAKU_STORAGE_API_URL="$HAKU_STORAGE_API_BIND"
+          bun apps/api/src/server.ts &
+          api_pid=$!
+          trap 'kill "$compute_pid" "$edge_pid" "$api_pid"' EXIT
           status=$(curl --silent --show-error --retry 10 --retry-connrefused \
             --retry-delay 1 --max-time 2 --output /dev/null --write-out '%{http_code}' \
             --request POST "$HAKU_COMPUTE_URL/internal/mail-accounts")
@@ -85,6 +89,10 @@ jobs:
 
           bun run --filter @haku/api seed
           bun run --filter @haku/api seed
+          status=$(curl --silent --show-error --retry 10 --retry-connrefused \
+            --retry-delay 1 --max-time 2 --output /dev/null --write-out '%{http_code}' \
+            --request POST "$HAKU_STORAGE_API_URL/v1/storage-quotas")
+          test "$status" = 401
           test "$(psql "$HAKU_REGISTRY_URL" -At -c \
             'SELECT (SELECT count(*) FROM instances), (SELECT count(*) FROM domain_routes)')" = '1|1'
           python3 - <<'PYTHON'
@@ -142,7 +150,16 @@ jobs:
           assert stored_bytes.startswith(b"Received:")
           assert b"\r\nAuthentication-Results:" in stored_bytes
           assert stored_bytes.endswith(message)
+          (Path(os.environ["RUNNER_TEMP"]) / "storage-usage").write_text(str(len(stored_bytes)))
           PYTHON
+          export HAKU_TEST_STORAGE_USAGE
+          HAKU_TEST_STORAGE_USAGE=$(cat "$RUNNER_TEMP/storage-usage")
+          bun test apps/api/tests/storage-quotas.test.ts
+          psql "$HAKU_REGISTRY_URL" -v ON_ERROR_STOP=1 -c \
+            'UPDATE instances SET storage_limit_billing_managed = true, storage_limit = 5000'
+          HAKU_TEST_BILLING_MANAGED=1 bun test apps/api/tests/storage-quotas.test.ts
+          psql "$HAKU_REGISTRY_URL" -v ON_ERROR_STOP=1 -c \
+            'UPDATE instances SET storage_limit_billing_managed = false, storage_limit = NULL, mail_account_storage_default_bytes = NULL'
           python3 - <<'PYTHON'
           import base64
           import imaplib
@@ -175,7 +192,8 @@ jobs:
           session = json.loads(call(origin + "/.well-known/jmap"))
           account = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
           assert sorted(session["capabilities"]) == [
-              "urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"]
+              "urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail",
+              "urn:ietf:params:jmap:quota", "urn:ietf:params:jmap:submission"]
           request = {
               "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
               "methodCalls": [
