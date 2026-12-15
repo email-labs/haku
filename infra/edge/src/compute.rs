@@ -718,8 +718,7 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
     match (response.recipient, response.instance_id) {
         (RecipientCheck::Accepted, Some(instance_id)) => Some(Route::Accepted {
             instance_id,
-            storage_limit: response.storage_limit,
-            instance_storage_limit: response.instance_storage_limit,
+            storage_limits: response.storage_limits,
         }),
         (RecipientCheck::Accepted, None) => {
             tracing::warn!(
@@ -774,6 +773,8 @@ fn map_transfer_outcome(outcome: TransferOutcome) -> TransferResult {
         }
         TransferOutcome::SourceNotFound => TransferResult::SourceNotFound,
         TransferOutcome::DestinationNotFound => TransferResult::DestinationNotFound,
+        TransferOutcome::MailAccountOverStorageQuota => TransferResult::MailAccountOverStorageQuota,
+        TransferOutcome::InstanceOverStorageQuota => TransferResult::InstanceOverStorageQuota,
     }
 }
 

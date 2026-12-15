@@ -5,6 +5,7 @@
 pub mod delivery;
 pub mod email_address;
 pub mod message;
+pub mod storage_quota;
 pub mod thread;
 
 /// Shared validation and outcomes for accepting outbound mail.

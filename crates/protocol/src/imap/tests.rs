@@ -1005,6 +1005,28 @@ fn status_estimates_deleted_storage_from_flagged_message_sizes() {
 }
 
 #[test]
+fn copy_reports_storage_quota_and_scope() {
+    let mut session = selected();
+    for (outcome, reply) in [
+        (
+            TransferResult::MailAccountOverStorageQuota,
+            "a NO [OVERQUOTA] The mail account's storage is full\r\n",
+        ),
+        (
+            TransferResult::InstanceOverStorageQuota,
+            "a NO [OVERQUOTA] The organization's storage is full\r\n",
+        ),
+    ] {
+        assert!(matches!(
+            next(&mut session, "a COPY 1 Archive\r\n"),
+            Event::CopyMessages(_)
+        ));
+        session.messages_copied(outcome);
+        assert_eq!(drain(&mut session), reply);
+    }
+}
+
+#[test]
 fn append_reports_storage_quota_and_scope() {
     let mut session = logged_in();
     for (outcome, reply) in [

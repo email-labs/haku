@@ -211,7 +211,7 @@ mod tests {
                         recipients: &recipients,
                         message_object: &key,
                         message_size: i64::try_from(SOURCE.len())?,
-                        storage_limits: haku_storage::SubmissionStorageLimits::default(),
+                        storage_limits: haku_core::storage_quota::StorageLimits::default(),
                         sent_copy_size: 0,
                         has_8bit_body: false,
                         haku_dkim_signed: false,

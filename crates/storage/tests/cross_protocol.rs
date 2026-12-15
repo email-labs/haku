@@ -1,5 +1,6 @@
 //! Exercise cross-protocol JMAP and IMAP state consistency against real SQLite files.
 
+use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, Uid},
@@ -10,6 +11,8 @@ use haku_storage::{
     MessageObjectKey, NewMessage, SubscribedMailbox, UpdateMailboxInput,
 };
 use sqlx::SqlitePool;
+
+const NOW: i64 = 1_800_000_000;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -56,8 +59,16 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
     let (_dir, db, account, inbox_id) = setup().await?;
     let blob = key(77);
     let now = 1_700_000_000;
-    db.record_upload(instance(1), &account, &blob, 512, "message/rfc822", now)
-        .await?;
+    db.record_upload(
+        instance(1),
+        &account,
+        &blob,
+        512,
+        "message/rfc822",
+        now,
+        StorageLimits::default(),
+    )
+    .await?;
 
     let imported = db
         .import_emails(
@@ -82,6 +93,8 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
                 ],
                 sent_date: Some("2026-12-05".into()),
             }],
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     assert_eq!(imported.created.len(), 1);
@@ -127,7 +140,7 @@ async fn jmap_email_destroy_cleans_up_search_headers_and_sent_dates() -> TestRes
         ],
         sent_date: Some("2026-12-05".into()),
     };
-    db.deliver_message(instance(1), &address(), &message)
+    db.deliver_message(instance(1), &address(), &message, StorageLimits::default())
         .await?
         .ok_or("delivered")?;
 
@@ -153,6 +166,8 @@ async fn jmap_email_destroy_cleans_up_search_headers_and_sent_dates() -> TestRes
                 updates: Vec::new(),
                 destroys: vec![message_id.to_string()],
             },
+            StorageLimits::default(),
+            NOW,
         )
         .await?;
     assert_eq!(destroyed.destroyed, [message_id.to_string()]);

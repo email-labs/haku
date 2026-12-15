@@ -1,5 +1,6 @@
 //! Read mailboxes and their messages the way IMAP serves them.
 
+use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, Uid},
@@ -44,6 +45,7 @@ async fn seeded() -> Result<(tempfile::TempDir, InstanceDatabases), Box<dyn std:
                 instance(1),
                 &address(),
                 &message(id, 10 * u64::try_from(id)?),
+                StorageLimits::default(),
             )
             .await?;
     }

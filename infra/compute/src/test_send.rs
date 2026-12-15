@@ -502,7 +502,12 @@ mod tests {
             .await?;
         assert!(matches!(result, Ok(None)));
         let databases = &fixture.compute.databases;
-        assert_eq!(databases.instance_storage_usage(fixture.instance).await?, 0);
+        assert_eq!(
+            databases
+                .instance_storage_usage(fixture.instance, 1_800_000_000)
+                .await?,
+            0
+        );
         assert_eq!(
             databases
                 .mail_account_storage_usage(fixture.instance, &sender)

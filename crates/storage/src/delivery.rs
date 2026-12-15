@@ -5,9 +5,10 @@ use std::ops::ControlFlow;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
+    storage_quota::StorageLimits,
     thread::base_subject,
 };
-use sqlx::SqliteConnection;
+use sqlx::{Connection, SqliteConnection};
 use uuid::Uuid;
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
-    storage_usage::{exceeds_storage_limit, instance_storage_growth, mail_account_storage_usage},
+    storage_usage::{ReadStorageUsageError, StorageQuotaScope, check_message},
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -159,41 +160,27 @@ impl InstanceDatabases {
     ///
     /// The UID, the message rows and the change log entry are written in one
     /// atomic batch guarded by the change counter, and the batch is retried
-    /// with fresh reads if another write committed first. A message with the
-    /// same fingerprint received within the retry window is a sender's retry:
-    /// the earlier copy is returned and nothing is written. Returns `None` when
-    /// the instance has no mail account with this address.
+    /// with fresh reads if another write committed first. The same write
+    /// checks `storage_limits` against the Mail Account's and the Instance's
+    /// usage, and charges the message. A message with the same fingerprint
+    /// received within the retry window is a sender's retry: the earlier copy
+    /// is returned and nothing is written or charged again. Returns `None`
+    /// when the instance has no mail account with this address.
     ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened or written, or one
-    /// for which [`DeliverMessageError::is_conflict`] holds if other writes to
-    /// the mail account kept winning.
+    /// Returns an error if the database cannot be opened or written, one for
+    /// which [`DeliverMessageError::is_conflict`] holds if other writes to the
+    /// mail account kept winning, or one for which
+    /// [`DeliverMessageError::is_mail_account_over_storage_quota`] or
+    /// [`DeliverMessageError::is_instance_over_storage_quota`] holds if a limit
+    /// was reached.
     pub async fn deliver_message(
         &self,
         instance_id: InstanceId,
         recipient: &EmailAddress,
         message: &NewMessage,
-    ) -> Result<Option<StoredMessage>, DeliverMessageError> {
-        self.deliver_message_with_limits(instance_id, recipient, message, None, None)
-            .await
-    }
-
-    /// Delivers to the INBOX, enforcing the supplied Mail Account and Instance limits.
-    ///
-    /// The same guarded write checks the limit and charges storage. An already committed
-    /// delivery returns its earlier result without charging again.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the delivery fails or either storage quota is exceeded.
-    pub async fn deliver_message_with_limits(
-        &self,
-        instance_id: InstanceId,
-        recipient: &EmailAddress,
-        message: &NewMessage,
-        mail_account_storage_limit: Option<u64>,
-        instance_storage_limit: Option<u64>,
+        storage_limits: StorageLimits,
     ) -> Result<Option<StoredMessage>, DeliverMessageError> {
         let mut connection = self.open(instance_id).await?;
         retry_conflicts(&mut connection, "delivery", || {
@@ -213,30 +200,26 @@ impl InstanceDatabases {
                             {
                                 return Ok(ControlFlow::Break(Ok(Some(stored))));
                             }
-                            if let Some(limit) = mail_account_storage_limit {
-                                let used = mail_account_storage_usage(
-                                    transaction,
-                                    mail_account_id.as_str(),
-                                )
-                                .await?;
-                                if exceeds_storage_limit(used, message.size, limit) {
-                                    return Ok(ControlFlow::Break(Err(DeliverMessageError(
-                                        DeliverErrorKind::MailAccountOverStorageQuota,
-                                    ))));
-                                }
-                            }
-                            if let Some(limit) = instance_storage_limit {
-                                let (used, added) = instance_storage_growth(
-                                    transaction,
-                                    &message.message_object,
-                                    message.size,
-                                )
-                                .await?;
-                                if exceeds_storage_limit(used, added, limit) {
-                                    return Ok(ControlFlow::Break(Err(DeliverMessageError(
-                                        DeliverErrorKind::InstanceOverStorageQuota,
-                                    ))));
-                                }
+                            if let Some(scope) = check_message(
+                                transaction,
+                                storage_limits,
+                                mail_account_id.as_str(),
+                                &message.message_object,
+                                message.size,
+                                message.received_at,
+                            )
+                            .await?
+                            {
+                                return Ok(ControlFlow::Break(Err(DeliverMessageError(
+                                    match scope {
+                                        StorageQuotaScope::MailAccount => {
+                                            DeliverErrorKind::MailAccountOverStorageQuota
+                                        }
+                                        StorageQuotaScope::Instance => {
+                                            DeliverErrorKind::InstanceOverStorageQuota
+                                        }
+                                    },
+                                ))));
                             }
                             Ok(ControlFlow::Continue(()))
                         },
@@ -257,6 +240,63 @@ impl InstanceDatabases {
             }
         })
         .await
+    }
+
+    /// Checks whether delivering `message` to `recipient` fits `storage_limits`, before its
+    /// Message Object is written.
+    ///
+    /// Returns the scope that refuses it. The check reads what [`Self::deliver_message`] reads
+    /// and charges nothing, and a sender's retry of a message already stored passes, as it does
+    /// in the guarded write. The write checks again, since other writes can land in between. A
+    /// missing Mail Account passes, for the write to report.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened or read.
+    pub async fn check_delivery_storage(
+        &self,
+        instance_id: InstanceId,
+        recipient: &EmailAddress,
+        message: &NewMessage,
+        storage_limits: StorageLimits,
+    ) -> Result<Option<StorageQuotaScope>, ReadStorageUsageError> {
+        if storage_limits.is_unlimited() {
+            return Ok(None);
+        }
+        let mut connection = self.open(instance_id).await?;
+        // The write lock lets the usage read expire uploads.
+        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let mail_account_id: Option<String> =
+            sqlx::query_scalar("SELECT id FROM mail_accounts WHERE address = ?")
+                .bind(recipient.as_str())
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let scope = match mail_account_id {
+            Some(mail_account_id) => {
+                let id = mail_account_id
+                    .parse()
+                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+                if find_earlier_attempt(&mut transaction, &id, message)
+                    .await?
+                    .is_some()
+                {
+                    None
+                } else {
+                    check_message(
+                        &mut transaction,
+                        storage_limits,
+                        &mail_account_id,
+                        &message.message_object,
+                        message.size,
+                        message.received_at,
+                    )
+                    .await?
+                }
+            }
+            None => None,
+        };
+        transaction.commit().await?;
+        Ok(scope)
     }
 }
 
