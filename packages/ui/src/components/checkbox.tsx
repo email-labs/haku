@@ -1,5 +1,6 @@
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
 import { cn } from "cn";
+import { Glyph } from "./glyph";
 import { textVariants } from "./text";
 
 /**
@@ -19,12 +20,10 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
       )}
       {...props}
     >
-      <span
-        aria-hidden
+      <Glyph
+        name="bracket-left"
         className="transition-colors group-focus-visible/checkbox:fg-foreground group-not-data-disabled/checkbox:group-hover/checkbox:fg-foreground motion-reduce:transition-none"
-      >
-        [
-      </span>
+      />
       <span aria-hidden className="relative inline-block w-ch text-center">
         {/* An invisible x holds the cell open, so [ ] and [x] have the same box and baseline. */}
         <span className="invisible">x</span>
@@ -36,12 +35,10 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
           )}
         />
       </span>
-      <span
-        aria-hidden
+      <Glyph
+        name="bracket-right"
         className="transition-colors group-focus-visible/checkbox:fg-foreground group-not-data-disabled/checkbox:group-hover/checkbox:fg-foreground motion-reduce:transition-none"
-      >
-        ]
-      </span>
+      />
     </CheckboxPrimitive.Root>
   );
 }

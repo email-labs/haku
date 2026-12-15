@@ -1,3 +1,4 @@
+import { Glyph } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 import { cn } from "cn";
 
@@ -28,15 +29,10 @@ function ChecklistItem({
       className={cn("flex items-center gap-3", className)}
       {...props}
     >
-      <span
-        aria-hidden
-        className={cn(
-          "inline-block w-ch text-center",
-          textVariants({ variant: "title", tone: done ? "success" : "muted" }),
-        )}
-      >
-        {done ? "+" : "-"}
-      </span>
+      <Glyph
+        name={done ? "plus" : "minus"}
+        className={textVariants({ variant: "title", tone: done ? "success" : "muted" })}
+      />
       <span
         className={cn(
           "flex flex-1 items-center gap-3",

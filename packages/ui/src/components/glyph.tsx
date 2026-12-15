@@ -1,4 +1,5 @@
 /** Decorative marks shared by the design system. */
+import type { ReactNode } from "react";
 import { cn } from "cn";
 import { BookOpenSharp } from "pixelarticons/react/BookOpenSharp.js";
 import { ChevronDown } from "pixelarticons/react/ChevronDown.js";
@@ -50,6 +51,7 @@ const marks = {
   close: "×",
   ellipsis: "…",
   plus: "+",
+  minus: "-",
   "bracket-left": "[",
   "bracket-right": "]",
 };
@@ -60,38 +62,34 @@ export type GlyphName = keyof typeof marks;
 interface GlyphProps {
   name: GlyphName;
   className?: string;
+  /** Overrides the presentation of a character while retaining the decorative wrapper. */
+  renderCharacter?: (character: string) => ReactNode;
   "data-icon"?: "inline-start" | "inline-end";
 }
 
+// Keep the minimum in CSS pixels so root font scaling cannot shrink the pixel grid.
 const pixelSize = 20;
 
 /** Draws an aria-hidden mark using the surrounding text colour. */
-export function Glyph({ name, className, ...props }: GlyphProps) {
+export function Glyph({ name, className, renderCharacter, ...props }: GlyphProps) {
   const Mark = marks[name];
   if (typeof Mark === "string") {
-    // cmdk derives item values from textContent, so the selection caret uses generated content.
-    const caret = name === "caret-right";
     return (
       <span
         aria-hidden
-        data-glyph-character={caret ? Mark : undefined}
-        className={cn(
-          "inline-block w-ch shrink-0 text-center font-mono",
-          caret && "glyph-character",
-          className,
-        )}
+        className={cn("inline-block w-ch shrink-0 text-center font-mono", className)}
         {...props}
       >
-        {caret ? null : Mark}
+        {renderCharacter ? renderCharacter(Mark) : Mark}
       </span>
     );
   }
   return (
     <Mark
       aria-hidden
-      width={pixelSize}
-      height={pixelSize}
-      className={cn("pointer-events-none shrink-0", className)}
+      fill="currentColor"
+      style={{ minWidth: pixelSize, minHeight: pixelSize }}
+      className={cn("size-icon pointer-events-none shrink-0", className)}
       {...props}
     />
   );
