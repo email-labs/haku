@@ -110,3 +110,12 @@ export const storageApiBind = setting(
 
 /** Origin of the management API, used by the Storage Quota CLI. */
 export const storageApiUrl = setting("HAKU_STORAGE_API_URL", computeUrl);
+
+/** Token of the billing integration, which alone may set a billing-managed Instance limit. */
+export const billingSecretSetting = Config.schema(
+  Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),
+  "HAKU_BILLING_SECRET",
+).pipe(
+  Config.option,
+  Effect.mapError((cause) => new InvalidSetting({ message: "Invalid HAKU_BILLING_SECRET", cause })),
+);

@@ -202,6 +202,7 @@ export const storageQuotaHandlers = (config: ComputeConfig) =>
     ),
   );
 
-const storageQuotaOperationFailed = Effect.logError("Storage Quota operation failed").pipe(
+/** Logs and reports an unexpected Storage Quota failure without exposing its cause. */
+export const storageQuotaOperationFailed = Effect.logError("Storage Quota operation failed").pipe(
   Effect.andThen(Effect.fail(new HttpApiError.InternalServerError())),
 );

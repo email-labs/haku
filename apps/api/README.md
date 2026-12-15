@@ -167,3 +167,25 @@ allows users to set its Mail Account default and overrides.
 The `@haku/sdk/storage-quotas` client exposes `readInstance`, `updateInstance`,
 `readMailAccount` and `updateMailAccount`. Limits and usage are decimal byte
 strings, and `null` clears a limit.
+
+### Billing-managed Instance limits
+
+On Haku Cloud the billing plan sets the Instance limit. Set
+`HAKU_BILLING_SECRET` on the management API to a token of its own, generated
+with `openssl rand -hex 32` and different from `HAKU_CONTROL_PLANE_SECRET`. It
+is the only credential the billing endpoint accepts and the management
+endpoint refuses it, so the console and CLI cannot set the marker. Without it,
+every billing request is refused.
+
+The billing integration uses `@haku/sdk/billing-storage-quotas`, or posts
+`{ "action": ... }` to `/v1/billing/storage-quotas` with the secret as a bearer
+token. Its schema is at `/billing/openapi.json`.
+
+| Action | Effect |
+| --- | --- |
+| `setPlanLimit` with `instanceId` and `limitBytes` | Sets the Instance limit (`null` is unlimited) and marks it billing-managed in one update |
+| `releasePlanLimit` with `instanceId` | Clears the marker and keeps the limit, so Users can change it |
+
+While the marker is set, `updateInstance` with a `limitBytes`, even beside a
+Mail Account default, fails with `BillingManaged` (HTTP 403). Registry triggers
+on `instances` tell Edge about the new limit.
