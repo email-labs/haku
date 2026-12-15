@@ -18,7 +18,7 @@ const cases = {
 
 describe("status presentations", () => {
   it.each(Object.values(cases))(
-    "keeps the mark, label and dot consistent for $state",
+    "keeps the mark, label and indicator consistent for $state",
     ({ state, mark, color }) => {
       const markup = renderToStaticMarkup(
         <>
@@ -38,11 +38,20 @@ describe("status presentations", () => {
       const inline = doc.querySelector('[data-slot="status-mark"]');
       expect(inline?.textContent).toContain("Check result");
       expect(inline?.classList.contains(color)).toBe(true);
-      const dot = doc.querySelector('[data-slot="status-indicator"]');
-      expect(dot?.classList.contains(color)).toBe(true);
-      expect(dot?.classList.contains("bg-current")).toBe(true);
-      expect(dot?.getAttribute("aria-hidden")).toBe("true");
-      expect(doc.querySelector('[data-slot="badge"]')?.textContent).toBe("Resource state");
+      const indicator = doc.querySelector('[data-slot="status-indicator"]');
+      expect(indicator?.classList.contains(color)).toBe(true);
+      expect(indicator?.getAttribute("aria-hidden")).toBe("true");
+      expect(indicator?.classList.contains("bg-current")).toBe(state !== "loading");
+      expect(indicator?.classList.contains("status-glow")).toBe(
+        state !== "neutral" && state !== "loading",
+      );
+      const spinner = indicator?.querySelector('[data-slot="spinner"]');
+      if (state === "loading") {
+        expect(spinner?.textContent).toMatch(/^\p{Script=Braille}$/u);
+      } else {
+        expect(spinner).toBeNull();
+      }
+      expect(doc.querySelector('[data-slot="badge"]')?.textContent).toContain("Resource state");
     },
   );
 });

@@ -9,15 +9,15 @@ const states = {
   warning: { tone: "warning", mark: "!" },
   info: { tone: "info", mark: "i" },
   neutral: { tone: "muted", mark: "·" },
-  loading: { tone: "warning", mark: "spinner" },
+  loading: { tone: "warning", mark: null },
 } as const;
 
 /** The visual state shared by status presentations. */
 export type StatusState = keyof typeof states;
 
-/** Returns the text tone for a status state, including the colour of its mark. */
-export function statusTone(state: StatusState) {
-  return states[state].tone;
+/** Returns the text colour classes for a status state. */
+export function statusColorClasses(state: StatusState) {
+  return textVariants({ tone: states[state].tone });
 }
 
 /** Draws a bracketed status mark, with a braille spinner for loading. */
@@ -26,21 +26,21 @@ export function StatusGlyph({
   className,
   ...props
 }: React.ComponentProps<"span"> & { state: StatusState }) {
-  const { tone, mark } = states[state];
+  const { mark } = states[state];
   return (
     <span
       aria-hidden
       data-slot="status-glyph"
       data-state={state}
       className={cn(
-        textVariants({ size: "xs", tone }),
+        textVariants({ size: "xs" }),
+        statusColorClasses(state),
         "inline-flex shrink-0 items-center font-mono leading-none whitespace-nowrap",
         className,
       )}
       {...props}
     >
-      [{mark === "spinner" ? <Spinner aria-hidden aria-label={undefined} role={undefined} /> : mark}
-      ]
+      [{mark === null ? <Spinner aria-hidden aria-label={undefined} role={undefined} /> : mark}]
     </span>
   );
 }

@@ -4,11 +4,11 @@ import statusStatesSource from "../../../demos/status/states.tsx?raw";
 
 # Status
 
-Shows the state of a resource with a small square dot that glows and a word that says what it is. The dot stays still; it never pulses.
+Shows the state of a resource with a label and a small square dot. The dot stays still, and the neutral dot has no glow. The loading state shows a braille spinner.
 
 ## States
 
-Pass a shared `state` to colour the dot and supply the resource’s status as the label.
+Pass a shared `state` to set the indicator and supply the resource’s status as the label.
 
 <Demo label="States" source={statusStatesSource}>
   <StatusStates />

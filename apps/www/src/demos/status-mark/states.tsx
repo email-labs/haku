@@ -1,18 +1,20 @@
 import { StatusMark } from "@haku/ui/components/status-mark";
 
-const words = {
-  success: "Verified",
-  loading: "Checking",
-  error: "Missing",
-  info: "Info",
-} as const;
+const examples = [
+  { state: "success", label: "Verified" },
+  { state: "loading", label: "Checking" },
+  { state: "error", label: "Missing" },
+  { state: "info", label: "Info" },
+  { state: "warning", label: "Attention needed" },
+  { state: "neutral", label: "Unchecked" },
+] as const;
 
 export function StatusMarkStates() {
   return (
     <>
-      {(["success", "loading", "error", "info"] as const).map((state) => (
+      {examples.map(({ state, label }) => (
         <StatusMark key={state} state={state}>
-          {words[state]}
+          {label}
         </StatusMark>
       ))}
     </>
