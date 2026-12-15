@@ -20,9 +20,14 @@ import {
 } from "drizzle-orm/pg-core";
 
 /** Stable identities for isolated email environments. */
-export const instances = pgTable("instances", {
-  id: uuid("id").primaryKey(),
-});
+export const instances = pgTable(
+  "instances",
+  {
+    id: uuid("id").primaryKey(),
+    storageLimit: bigint("storage_limit", { mode: "bigint" }),
+  },
+  (table) => [check("instance_storage_limit_nonnegative", sql`${table.storageLimit} >= 0`)],
+);
 
 /** Inbound storage limits for individual Mail Accounts. A missing row means unlimited. */
 export const mailAccountStorageLimits = pgTable(

@@ -15,7 +15,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
-    storage_usage::{account_storage_usage, exceeds_storage_limit},
+    storage_usage::{account_storage_usage, exceeds_storage_limit, instance_storage_growth},
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -106,6 +106,8 @@ enum DeliverErrorKind {
     Conflict(#[from] WriteConflict),
     #[error("mail account storage quota exceeded")]
     MailAccountOverQuota,
+    #[error("instance storage quota exceeded")]
+    InstanceOverQuota,
     #[error("could not store the message")]
     Storage(#[from] sqlx::Error),
 }
@@ -127,6 +129,12 @@ impl DeliverMessageError {
     #[must_use]
     pub fn is_mail_account_over_quota(&self) -> bool {
         matches!(self.0, DeliverErrorKind::MailAccountOverQuota)
+    }
+
+    /// Returns whether this delivery exceeded the Instance storage limit.
+    #[must_use]
+    pub fn is_instance_over_quota(&self) -> bool {
+        matches!(self.0, DeliverErrorKind::InstanceOverQuota)
     }
 
     /// Returns whether other writes to the mail account kept winning on every attempt.
@@ -167,24 +175,25 @@ impl InstanceDatabases {
         recipient: &EmailAddress,
         message: &NewMessage,
     ) -> Result<Option<StoredMessage>, DeliverMessageError> {
-        self.deliver_message_with_limit(instance_id, recipient, message, None)
+        self.deliver_message_with_limits(instance_id, recipient, message, None, None)
             .await
     }
 
-    /// Delivers to the INBOX, enforcing the Mail Account's byte limit when supplied.
+    /// Delivers to the INBOX, enforcing the supplied Mail Account and Instance limits.
     ///
     /// The same guarded write checks the limit and charges storage. An already committed
     /// delivery returns its earlier result without charging again.
     ///
     /// # Errors
     ///
-    /// Returns an error if the delivery fails or the Mail Account storage quota is exceeded.
-    pub async fn deliver_message_with_limit(
+    /// Returns an error if the delivery fails or either storage quota is exceeded.
+    pub async fn deliver_message_with_limits(
         &self,
         instance_id: InstanceId,
         recipient: &EmailAddress,
         message: &NewMessage,
-        storage_limit: Option<u64>,
+        mail_account_storage_limit: Option<u64>,
+        instance_storage_limit: Option<u64>,
     ) -> Result<Option<StoredMessage>, DeliverMessageError> {
         let mut connection = self.open(instance_id).await?;
         retry_conflicts(&mut connection, "delivery", || {
@@ -204,13 +213,26 @@ impl InstanceDatabases {
                             {
                                 return Ok(ControlFlow::Break(Ok(Some(stored))));
                             }
-                            if let Some(limit) = storage_limit {
+                            if let Some(limit) = mail_account_storage_limit {
                                 let used =
                                     account_storage_usage(transaction, mail_account_id.as_str())
                                         .await?;
                                 if exceeds_storage_limit(used, message.size, limit) {
                                     return Ok(ControlFlow::Break(Err(DeliverMessageError(
                                         DeliverErrorKind::MailAccountOverQuota,
+                                    ))));
+                                }
+                            }
+                            if let Some(limit) = instance_storage_limit {
+                                let (used, added) = instance_storage_growth(
+                                    transaction,
+                                    &message.message_object,
+                                    message.size,
+                                )
+                                .await?;
+                                if exceeds_storage_limit(used, added, limit) {
+                                    return Ok(ControlFlow::Break(Err(DeliverMessageError(
+                                        DeliverErrorKind::InstanceOverQuota,
                                     ))));
                                 }
                             }

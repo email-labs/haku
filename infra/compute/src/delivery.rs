@@ -12,12 +12,14 @@ use axum::{
     body::{Body, to_bytes},
     extract::State,
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use haku_auth::Envelope;
 use haku_contract::{
     CLIENT_IP_HEADER, CheckRecipientRequest, CheckRecipientResponse, DeliveryRecipient,
-    HELO_HEADER, MAIL_FROM_HEADER, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER,
-    RecipientCheck, parse_recipients,
+    HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE, MAIL_FROM_HEADER, RECEIVED_BY_HEADER,
+    RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RecipientCheck, STORAGE_QUOTA_SCOPE_HEADER,
+    parse_recipients,
 };
 use haku_core::{email_address::EmailAddress, message::MessageId};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
@@ -39,6 +41,7 @@ pub(crate) async fn check_recipient(
             recipient: RecipientCheck::NotRouted,
             instance_id: None,
             storage_limit: None,
+            instance_storage_limit: None,
         }));
     };
     let used = compute
@@ -51,51 +54,103 @@ pub(crate) async fn check_recipient(
             recipient: RecipientCheck::UnknownMailAccount,
             instance_id: Some(instance_id.into()),
             storage_limit: None,
+            instance_storage_limit: None,
         }));
     };
-    let storage_limit = mail_account_storage_limit(&compute, instance_id, &request.address).await?;
-    let over_limit = request
+    let (storage_limit, instance_storage_limit) =
+        storage_limits(&compute, instance_id, &request.address).await?;
+    let recipient = if request
         .declared_size
         .zip(storage_limit)
-        .is_some_and(|(size, limit)| used > limit || size > limit - used);
-    Ok(Json(CheckRecipientResponse {
-        recipient: if over_limit {
-            RecipientCheck::MailAccountOverQuota
+        .is_some_and(|(size, limit)| exceeds_limit(used, size, limit))
+    {
+        RecipientCheck::MailAccountOverQuota
+    } else if let Some((size, limit)) = request.declared_size.zip(instance_storage_limit) {
+        let used = compute
+            .databases
+            .instance_storage_usage(instance_id)
+            .await
+            .map_err(|cause| {
+                internal_error_caused_by("cannot read instance storage usage", cause)
+            })?;
+        if exceeds_limit(used, size, limit) {
+            RecipientCheck::InstanceOverQuota
         } else {
             RecipientCheck::Accepted
-        },
+        }
+    } else {
+        RecipientCheck::Accepted
+    };
+    Ok(Json(CheckRecipientResponse {
+        recipient,
         instance_id: Some(instance_id.into()),
         storage_limit,
+        instance_storage_limit,
     }))
 }
 
-async fn mail_account_storage_limit(
+fn exceeds_limit(used: u64, size: u64, limit: u64) -> bool {
+    used > limit || size > limit - used
+}
+
+async fn storage_limits(
     compute: &Compute,
     instance_id: InstanceId,
     address: &EmailAddress,
-) -> Result<Option<u64>, StatusCode> {
-    let bytes = sqlx::query_scalar::<_, i64>(
-        "SELECT bytes FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2",
+) -> Result<(Option<u64>, Option<u64>), StatusCode> {
+    let (account, instance): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT account.bytes, instances.storage_limit
+         FROM instances
+         LEFT JOIN mail_account_storage_limits AS account
+           ON account.instance_id = instances.id AND account.address = $2
+         WHERE instances.id = $1",
     )
     .bind(uuid::Uuid::from(instance_id))
     .bind(address.as_str())
-    .fetch_optional(&compute.registry)
+    .fetch_one(&compute.registry)
     .await
-    .map_err(|cause| {
-        internal_error_caused_by("cannot read the mail account storage limit", cause)
-    })?;
-    bytes
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|cause| internal_error_caused_by("invalid mail account storage limit", cause))
+    .map_err(|cause| internal_error_caused_by("cannot read storage limits", cause))?;
+    let convert = |bytes: Option<i64>| {
+        bytes
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|cause| internal_error_caused_by("invalid storage limit", cause))
+    };
+    Ok((convert(account)?, convert(instance)?))
 }
 
-/// Stores the message for each recipient using the Platform Registry limit read during recipient routing.
+/// A failed inbound delivery and its response to Edge.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeliveryError {
+    Status(StatusCode),
+    InstanceOverQuota,
+}
+
+impl From<StatusCode> for DeliveryError {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for DeliveryError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::InstanceOverQuota => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                [(STORAGE_QUOTA_SCOPE_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE)],
+            )
+                .into_response(),
+        }
+    }
+}
+
+/// Stores the message for each recipient using the Platform Registry limits read during recipient routing.
 pub(crate) async fn deliver_message(
     State(compute): State<Arc<Compute>>,
     headers: HeaderMap,
     body: Body,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, DeliveryError> {
     let received_at =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     deliver_at(&compute, &headers, body, received_at).await
@@ -106,7 +161,7 @@ async fn deliver_at(
     headers: &HeaderMap,
     body: Body,
     received_at: i64,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, DeliveryError> {
     let recipients = recipients(headers).ok_or(StatusCode::BAD_REQUEST)?;
     let smtp = SmtpDetails::from_headers(headers).ok_or(StatusCode::BAD_REQUEST)?;
     let message = read_message_body(compute, body).await?;
@@ -128,11 +183,12 @@ async fn deliver_at(
     );
     let message = build_message(received, &authentication_results, &message);
     let mut objects: HashMap<InstanceId, MessageObjectKey> = HashMap::new();
-    let mut over_storage_quota = false;
+    let mut refusal = None;
     for DeliveryRecipient {
         instance_id,
         address: recipient,
         storage_limit,
+        instance_storage_limit,
     } in &recipients
     {
         let instance_id = InstanceId::from(*instance_id);
@@ -145,26 +201,27 @@ async fn deliver_at(
             &message,
             received_at,
         );
-        if let Err(status) = store(
+        match store(
             compute,
             instance_id,
             recipient,
             &new_message,
             *storage_limit,
+            *instance_storage_limit,
         )
         .await
         {
-            if status != StatusCode::INSUFFICIENT_STORAGE {
-                return Err(status);
+            Ok(()) => {}
+            Err(DeliveryError::InstanceOverQuota) => {
+                refusal = Some(DeliveryError::InstanceOverQuota);
             }
-            over_storage_quota = true;
+            Err(error @ DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE)) => {
+                refusal.get_or_insert(error);
+            }
+            Err(error @ DeliveryError::Status(_)) => return Err(error),
         }
     }
-    if over_storage_quota {
-        Err(StatusCode::INSUFFICIENT_STORAGE)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
-    }
+    refusal.map_or(Ok(StatusCode::NO_CONTENT), Err)
 }
 
 /// The metadata of a Message Object about to be added to a Mail Account.
@@ -237,18 +294,27 @@ async fn store(
     recipient: &EmailAddress,
     message: &NewMessage,
     storage_limit: Option<u64>,
-) -> Result<(), StatusCode> {
+    instance_storage_limit: Option<u64>,
+) -> Result<(), DeliveryError> {
     let stored = compute
         .databases
-        .deliver_message_with_limit(instance_id, recipient, message, storage_limit)
+        .deliver_message_with_limits(
+            instance_id,
+            recipient,
+            message,
+            storage_limit,
+            instance_storage_limit,
+        )
         .await
         .map_err(|cause| {
             if cause.is_mail_account_over_quota() {
-                StatusCode::INSUFFICIENT_STORAGE
+                StatusCode::INSUFFICIENT_STORAGE.into()
+            } else if cause.is_instance_over_quota() {
+                DeliveryError::InstanceOverQuota
             } else if cause.is_conflict() {
-                write_conflict_caused_by("cannot store message metadata", cause)
+                write_conflict_caused_by("cannot store message metadata", cause).into()
             } else {
-                internal_error_caused_by("cannot store message metadata", cause)
+                internal_error_caused_by("cannot store message metadata", cause).into()
             }
         })?
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -395,7 +461,9 @@ pub(crate) mod tests {
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::broadcast;
 
-    use super::{MessageMetadata, SmtpDetails, deliver_at, deliver_message, recipients};
+    use super::{
+        DeliveryError, MessageMetadata, SmtpDetails, deliver_at, deliver_message, recipients,
+    };
     use crate::{Compute, access};
 
     const INSTANCE: u128 = 7;
@@ -467,6 +535,7 @@ pub(crate) mod tests {
                 Ok(DeliveryRecipient {
                     instance_id: instance().into(),
                     storage_limit: None,
+                    instance_storage_limit: None,
                     address: address.parse()?,
                 })
             })
@@ -607,7 +676,7 @@ pub(crate) mod tests {
         )?;
         let status = deliver_at(&compute, &headers, Body::from(existing_tail), 1_796_589_121)
             .await
-            .map_err(|code| anyhow::anyhow!("deliver failed with {code}"))?;
+            .map_err(|code| anyhow::anyhow!("deliver failed with {code:?}"))?;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
         let messages = read_inbox_messages(&compute, &access).await?;
@@ -638,7 +707,7 @@ pub(crate) mod tests {
             1_796_589_181,
         )
         .await
-        .map_err(|code| anyhow::anyhow!("deliver failed with {code}"))?;
+        .map_err(|code| anyhow::anyhow!("deliver failed with {code:?}"))?;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let messages = read_inbox_messages(&compute, &access).await?;
         assert_eq!(messages.len(), 2);
@@ -673,7 +742,10 @@ pub(crate) mod tests {
             1_796_589_121,
         )
         .await;
-        assert_eq!(status, Err(StatusCode::INSUFFICIENT_STORAGE));
+        assert_eq!(
+            status,
+            Err(DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE))
+        );
         assert_eq!(read_inbox_messages(&compute, &full).await?, []);
         assert_eq!(read_inbox_messages(&compute, &available).await?.len(), 1);
         Ok(())
@@ -704,7 +776,10 @@ pub(crate) mod tests {
             1_796_589_121,
         )
         .await;
-        assert_eq!(first_status, Err(StatusCode::UNPROCESSABLE_ENTITY));
+        assert_eq!(
+            first_status,
+            Err(DeliveryError::Status(StatusCode::UNPROCESSABLE_ENTITY))
+        );
 
         let bob = create_mail_account(&compute, "bob@example.test").await?;
         let carol = create_mail_account(&compute, "carol@example.test").await?;
@@ -731,7 +806,7 @@ pub(crate) mod tests {
             1_796_589_181,
         )
         .await
-        .map_err(|code| anyhow::anyhow!("retry failed with {code}"))?;
+        .map_err(|code| anyhow::anyhow!("retry failed with {code:?}"))?;
         assert_eq!(retry_status, StatusCode::NO_CONTENT);
 
         let alice_messages = read_inbox_messages(&compute, &alice).await?;
@@ -792,7 +867,7 @@ pub(crate) mod tests {
         )?;
         let status = deliver_message(State(Arc::clone(&compute)), headers, Body::from(&raw[..]))
             .await
-            .map_err(|code| anyhow::anyhow!("deliver_message failed with {code}"))?;
+            .map_err(|code| anyhow::anyhow!("deliver_message failed with {code:?}"))?;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let messages = read_inbox_messages(&compute, &access).await?;
         assert_eq!(messages.len(), 1);
@@ -830,7 +905,7 @@ pub(crate) mod tests {
             Body::from(inbound.as_slice()),
         )
         .await
-        .map_err(|code| anyhow::anyhow!("delivery failed: {code}"))?;
+        .map_err(|code| anyhow::anyhow!("delivery failed: {code:?}"))?;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
         let messages = read_inbox_messages(&compute, &access).await?;

@@ -219,22 +219,39 @@ pub struct DeliveryRecipient {
     pub address: EmailAddress,
     /// The Platform Registry storage limit observed when Edge accepted the recipient.
     pub storage_limit: Option<u64>,
+    /// The Instance storage limit observed when Edge accepted the recipient.
+    pub instance_storage_limit: Option<u64>,
 }
+
+/// Identifies an Instance storage refusal on an HTTP 507 delivery response.
+pub const STORAGE_QUOTA_SCOPE_HEADER: &str = "x-haku-storage-quota-scope";
+
+/// The Instance scope of a delivery storage refusal.
+pub const INSTANCE_STORAGE_QUOTA_SCOPE: &str = "instance";
 
 /// Writes recipients as the value of [`RECIPIENTS_HEADER`].
 #[must_use]
 pub fn format_recipients(recipients: &[DeliveryRecipient]) -> String {
     recipients
         .iter()
-        .map(|recipient| match recipient.storage_limit {
-            Some(limit) => format!(
-                "{};{}:{}",
-                recipient.instance_id,
-                limit,
-                recipient.address.as_str()
-            ),
-            None => format!("{}:{}", recipient.instance_id, recipient.address.as_str()),
-        })
+        .map(
+            |recipient| match (recipient.storage_limit, recipient.instance_storage_limit) {
+                (account, Some(instance)) => format!(
+                    "{};{};{}:{}",
+                    recipient.instance_id,
+                    account.map_or_default(|limit| limit.to_string()),
+                    instance,
+                    recipient.address.as_str()
+                ),
+                (Some(limit), None) => format!(
+                    "{};{}:{}",
+                    recipient.instance_id,
+                    limit,
+                    recipient.address.as_str()
+                ),
+                (None, None) => format!("{}:{}", recipient.instance_id, recipient.address.as_str()),
+            },
+        )
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -246,14 +263,23 @@ pub fn parse_recipients(value: &str) -> Option<Vec<DeliveryRecipient>> {
         .split(',')
         .map(|item| {
             let (route, address) = item.split_once(':')?;
-            let (instance_id, storage_limit) = match route.split_once(';') {
-                Some((id, limit)) => (id, Some(limit.parse().ok()?)),
-                None => (route, None),
+            let (instance_id, storage_limit, instance_storage_limit) = match route.split_once(';') {
+                Some((id, limits)) => match limits.split_once(';') {
+                    Some(("", instance)) => (id, None, Some(instance.parse().ok()?)),
+                    Some((account, instance)) => (
+                        id,
+                        Some(account.parse().ok()?),
+                        Some(instance.parse().ok()?),
+                    ),
+                    None => (id, Some(limits.parse().ok()?), None),
+                },
+                None => (route, None, None),
             };
             Some(DeliveryRecipient {
                 instance_id: instance_id.parse().ok()?,
                 address: address.parse().ok()?,
                 storage_limit,
+                instance_storage_limit,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -299,6 +325,8 @@ pub enum RecipientCheck {
     UnknownMailAccount,
     /// The declared size would exceed the Mail Account storage limit.
     MailAccountOverQuota,
+    /// The declared size would exceed the Instance storage limit.
+    InstanceOverQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }
@@ -313,6 +341,9 @@ pub struct CheckRecipientResponse {
     /// The Mail Account storage limit for an accepted recipient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_limit: Option<u64>,
+    /// The Instance storage limit for an accepted recipient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_storage_limit: Option<u64>,
 }
 
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.
@@ -521,6 +552,7 @@ mod tests {
             instance_id: Uuid::from_u128(7),
             address: address.parse().expect("test address is valid"),
             storage_limit: None,
+            instance_storage_limit: None,
         }
     }
 
@@ -534,6 +566,22 @@ mod tests {
              00000000-0000-0000-0000-000000000007:b@example.test"
         );
         assert_eq!(parse_recipients(&value).as_deref(), Some(&recipients[..]));
+    }
+
+    #[test]
+    fn recipient_routes_preserve_independent_storage_limits() {
+        let mut both = recipient("a@example.test");
+        both.storage_limit = Some(100);
+        both.instance_storage_limit = Some(200);
+        let mut instance_only = recipient("b@example.test");
+        instance_only.instance_storage_limit = Some(0);
+        let mut account_only = recipient("c@example.test");
+        account_only.storage_limit = Some(300);
+        let routes = [both, instance_only, account_only];
+        assert_eq!(
+            parse_recipients(&format_recipients(&routes)).as_deref(),
+            Some(&routes[..])
+        );
     }
 
     #[test]

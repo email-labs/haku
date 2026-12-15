@@ -58,11 +58,14 @@ pub(crate) enum Route {
     Accepted {
         instance_id: Uuid,
         storage_limit: Option<u64>,
+        instance_storage_limit: Option<u64>,
     },
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
     /// The declared message size exceeds the available Mail Account storage.
     MailAccountOverQuota,
+    /// The declared message size exceeds the available Instance storage.
+    InstanceOverQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
 }
@@ -104,7 +107,12 @@ impl Routes {
         if let Some(route) = self.compute.check_recipient(address, declared_size).await {
             let mut cache = self.cache();
             // The answer may predate a SIGHUP received during the lookup.
-            if cache.generation == generation && route != Route::MailAccountOverQuota {
+            if cache.generation == generation
+                && !matches!(
+                    route,
+                    Route::MailAccountOverQuota | Route::InstanceOverQuota
+                )
+            {
                 cache.store(address.as_str(), route, Instant::now());
             }
             return Some(route);
@@ -197,6 +205,7 @@ mod tests {
     const ROUTE: Route = Route::Accepted {
         instance_id: Uuid::from_u128(1),
         storage_limit: None,
+        instance_storage_limit: None,
     };
 
     #[test]

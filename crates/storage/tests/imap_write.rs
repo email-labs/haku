@@ -340,11 +340,12 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .ok_or("INBOX exists")?;
 
     let refused = db
-        .deliver_message_with_limit(
+        .deliver_message_with_limits(
             instance(1),
             &address(),
             &message(3, "Gamma", 300),
             Some(200),
+            None,
         )
         .await
         .expect_err("the account is already over the lowered limit");
