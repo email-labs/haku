@@ -80,3 +80,74 @@ pub(crate) async fn usage(
         usage_bytes: bytes.to_string(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use haku_core::email_address::EmailAddress;
+    use haku_storage::InstanceId;
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
+    use super::limits;
+
+    #[tokio::test]
+    async fn limits_resolve_overrides_over_the_instance_default() -> Result<()> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(());
+        };
+        let registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
+            .execute(&registry)
+            .await?;
+        sqlx::query(
+            "CREATE TEMP TABLE mail_account_storage_limits
+             (LIKE public.mail_account_storage_limits INCLUDING ALL)",
+        )
+        .execute(&registry)
+        .await?;
+        let instance = Uuid::from_u128(7);
+        sqlx::query(
+            "INSERT INTO instances (id, storage_limit, mail_account_storage_default_bytes)
+             VALUES ($1, 9000, 500)",
+        )
+        .bind(instance)
+        .execute(&registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes)
+             VALUES ($1, 'zero@example.test', 0), ($1, 'large@example.test', 4000)",
+        )
+        .bind(instance)
+        .execute(&registry)
+        .await?;
+        let instance_id = InstanceId::from(instance);
+        let resolve = |address: &str| {
+            let registry = registry.clone();
+            let address = address.parse::<EmailAddress>();
+            async move { Ok::<_, anyhow::Error>(limits(&registry, instance_id, &address?).await?) }
+        };
+
+        let inherited = resolve("plain@example.test").await?;
+        assert_eq!(
+            (inherited.mail_account, inherited.instance),
+            (Some(500), Some(9000))
+        );
+        let zero = resolve("zero@example.test").await?;
+        assert_eq!(zero.mail_account, Some(0));
+        let large = resolve("large@example.test").await?;
+        assert_eq!(large.mail_account, Some(4000));
+
+        sqlx::query(
+            "UPDATE instances SET storage_limit = NULL, mail_account_storage_default_bytes = NULL",
+        )
+        .execute(&registry)
+        .await?;
+        let unlimited = resolve("plain@example.test").await?;
+        assert_eq!((unlimited.mail_account, unlimited.instance), (None, None));
+        Ok(())
+    }
+}
