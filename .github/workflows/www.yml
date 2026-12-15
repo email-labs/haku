@@ -29,6 +29,7 @@ jobs:
           name: www-client
           path: apps/www/dist/client
           if-no-files-found: error
+          retention-days: 1
 
   deploy:
     name: www deploy
