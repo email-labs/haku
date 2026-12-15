@@ -26,6 +26,7 @@ fn drain(session: &mut Session) -> String {
             other @ (Event::Authenticate(_)
             | Event::ListMailboxes
             | Event::ListSubscribedMailboxes
+            | Event::ReadMailAccountStorageQuota
             | Event::ReadMailbox(_)
             | Event::RefreshMailbox(_)
             | Event::Fetch(_)
@@ -124,11 +125,11 @@ fn greeting_and_capability_offer_plain_authentication() {
     let mut session = Session::new();
     assert_eq!(
         session.greeting(),
-        b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE] Haku IMAP ready\r\n"
+        b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE QUOTA QUOTA=RES-STORAGE] Haku IMAP ready\r\n"
     );
     assert_eq!(
         replies(&mut session, "a CAPABILITY\r\n"),
-        "* CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE\r\na OK CAPABILITY completed\r\n"
+        "* CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE QUOTA QUOTA=RES-STORAGE\r\na OK CAPABILITY completed\r\n"
     );
 }
 
@@ -159,7 +160,7 @@ fn login_asks_the_host_and_reports_the_outcome() {
     session.authenticated(Authentication::Accepted);
     assert_eq!(
         drain(&mut session),
-        "c OK [CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE] Authenticated\r\n"
+        "c OK [CAPABILITY IMAP4rev1 AUTH=PLAIN IDLE MOVE QUOTA QUOTA=RES-STORAGE] Authenticated\r\n"
     );
     assert_eq!(
         replies(&mut session, "d LOGIN x y\r\n"),
@@ -928,4 +929,77 @@ fn non_peek_fetch_updates_selected_change_counter() {
     drain(&mut session);
     replies(&mut session, "b IDLE\r\n");
     assert_eq!(session.idle_mailbox(), Some(("INBOX", 9)));
+}
+
+#[test]
+fn getquota_reports_the_mail_account_storage_limit() {
+    let mut session = logged_in();
+    let event = next(&mut session, "q GETQUOTA \"\"\r\n");
+    assert!(matches!(event, Event::ReadMailAccountStorageQuota));
+    session.mail_account_storage_quota(Some(super::MailAccountStorageQuota {
+        usage_bytes: 1025,
+        limit_bytes: Some(4096),
+    }));
+    assert_eq!(
+        drain(&mut session),
+        "* QUOTA \"\" (STORAGE 2 4)\r\nq OK GETQUOTA completed\r\n"
+    );
+}
+
+#[test]
+fn getquotaroot_reports_the_same_root_for_an_unlimited_mail_account() {
+    let mut session = logged_in();
+    let event = next(&mut session, "q GETQUOTAROOT \"Sent Mail\"\r\n");
+    assert!(matches!(event, Event::ReadMailAccountStorageQuota));
+    session.mail_account_storage_quota(Some(super::MailAccountStorageQuota {
+        usage_bytes: 4096,
+        limit_bytes: None,
+    }));
+    assert_eq!(
+        drain(&mut session),
+        "* QUOTAROOT \"Sent Mail\" \"\"\r\n* QUOTA \"\" ()\r\nq OK GETQUOTAROOT completed\r\n"
+    );
+}
+
+#[test]
+fn setquota_refuses_mail_client_changes() {
+    let mut session = logged_in();
+    assert_eq!(
+        replies(&mut session, "a SETQUOTA \"\" (STORAGE 9)\r\n"),
+        "a NO [NOPERM] Storage quota changes are not permitted\r\n"
+    );
+}
+
+#[test]
+fn storage_quota_reads_require_authentication_and_only_expose_the_account_root() {
+    let mut session = Session::new();
+    assert_eq!(
+        replies(&mut session, "a GETQUOTA \"\"\r\nb GETQUOTAROOT INBOX\r\n"),
+        "a BAD Command not valid before authentication\r\nb BAD Command not valid before authentication\r\n"
+    );
+    let mut session = logged_in();
+    assert_eq!(
+        replies(&mut session, "c GETQUOTA instance\r\n"),
+        "c NO [NONEXISTENT] No such quota root\r\n"
+    );
+    assert!(matches!(
+        next(&mut session, "d GETQUOTAROOT INBOX\r\n"),
+        Event::ReadMailAccountStorageQuota
+    ));
+    session.mail_account_storage_quota(None);
+    assert!(drain(&mut session).starts_with("d NO [UNAVAILABLE]"));
+}
+
+#[test]
+fn status_estimates_deleted_storage_from_flagged_message_sizes() {
+    let mut session = logged_in();
+    let mut mailbox = snapshot();
+    mailbox.messages[0].deleted = true;
+    mailbox.messages[0].size = 1025;
+    next(&mut session, "a STATUS INBOX (DELETED-STORAGE)\r\n");
+    session.mailbox_read(MailboxRead::Found(mailbox));
+    assert_eq!(
+        drain(&mut session),
+        "* STATUS INBOX (DELETED-STORAGE 2)\r\na OK STATUS completed\r\n"
+    );
 }

@@ -638,6 +638,27 @@ pub struct MailAccountAccess {
     pub mail_account_id: String,
 }
 
+/// Internal route for reading the authenticated Mail Account's storage quota.
+pub const MAIL_ACCOUNT_STORAGE_QUOTA_PATH: &str = "/internal/mail-accounts/storage-quota";
+
+/// Reads the storage quota for the authenticated Mail Account.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccountStorageQuotaRequest {
+    /// The authenticated Mail Account.
+    pub mail_account: MailAccountAccess,
+}
+
+/// The Mail Account's storage usage and effective limit.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccountStorageQuotaResponse {
+    /// RFC 822 bytes charged to this Mail Account.
+    pub usage_bytes: u64,
+    /// The effective limit in bytes, or `None` if unlimited.
+    pub limit_bytes: Option<u64>,
+}
+
 /// Lists the mailboxes of a mail account.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
