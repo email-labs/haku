@@ -15,23 +15,25 @@ import {
 
 export function PopoverQuota() {
   const [open, setOpen] = useState(false);
-  const [quota, setQuota] = useState("5");
+  const [storageQuota, setStorageQuota] = useState("5");
   const [warn, setWarn] = useState("90");
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<Button variant="outline" />}>Mail account quota</PopoverTrigger>
+      <PopoverTrigger render={<Button variant="outline" />}>
+        Mail account storage quota
+      </PopoverTrigger>
       <PopoverContent align="start">
         <PopoverHeader>
-          <PopoverTitle>Mail account quota</PopoverTitle>
+          <PopoverTitle>Mail account storage quota</PopoverTitle>
           <PopoverDescription>Storage that hello@example.com may use.</PopoverDescription>
         </PopoverHeader>
         <Field>
-          <FieldLabel htmlFor="popover-quota">Quota in GB</FieldLabel>
+          <FieldLabel htmlFor="popover-quota">Storage quota in GB</FieldLabel>
           <Input
             id="popover-quota"
             type="number"
-            value={quota}
-            onChange={(event) => setQuota(event.target.value)}
+            value={storageQuota}
+            onChange={(event) => setStorageQuota(event.target.value)}
             min={1}
           />
         </Field>
@@ -51,7 +53,7 @@ export function PopoverQuota() {
             variant="outline"
             size="sm"
             onClick={() => {
-              setQuota("5");
+              setStorageQuota("5");
               setWarn("90");
             }}
           >
