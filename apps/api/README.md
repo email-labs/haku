@@ -84,10 +84,10 @@ bun run --cwd apps/api domain check --instance "$instance_id" --domain example.n
 ```
 
 Publish the ownership TXT and MX records printed by `claim` before running
-`check`. Both commands print JSON and save the MX Record Check. The `check`
-command also saves the ownership TXT result and admits the Domain to mail
-routing when that record passes. Once the Domain is admitted, `check` also
-prints and saves the Record Check for each DKIM selector that should be
+`check`. Both commands print and save the expected value, the value found and
+the result for every Required Record. Only `check` admits the Domain to mail
+routing, and only when the ownership TXT passes. After admission, both
+commands include the Record Check for each DKIM selector that should be
 published.
 
 ## Receive a message

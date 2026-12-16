@@ -837,7 +837,7 @@ mod tests {
         fixture
             .service
             .resolver
-            .publish(&format!("{name}._domainkey.{DOMAIN}"), vec![split(value)]);
+            .publish_txt(&format!("{name}._domainkey.{DOMAIN}"), vec![split(value)]);
     }
 
     /// Stages a selector, publishes its record and activates it.
@@ -1102,7 +1102,7 @@ mod tests {
             (
                 "conflicting",
                 Box::new(|fixture: &Fixture, name: &str, value: &str| {
-                    fixture.service.resolver.publish(
+                    fixture.service.resolver.publish_txt(
                         &format!("{name}._domainkey.{DOMAIN}"),
                         vec![split(value), split(value)],
                     );
@@ -1132,7 +1132,7 @@ mod tests {
                     fixture
                         .service
                         .resolver
-                        .fail(&format!("{name}._domainkey.{DOMAIN}"));
+                        .fail_txt(&format!("{name}._domainkey.{DOMAIN}"));
                 }),
             ),
         ];
@@ -1389,7 +1389,7 @@ mod tests {
         fixture
             .service
             .resolver
-            .withdraw(&format!("{old}._domainkey.{DOMAIN}"));
+            .withdraw_txt(&format!("{old}._domainkey.{DOMAIN}"));
         let removed = fixture
             .service
             .perform(
@@ -1422,7 +1422,7 @@ mod tests {
         fixture
             .service
             .resolver
-            .fail(&format!("{old}._domainkey.{DOMAIN}"));
+            .fail_txt(&format!("{old}._domainkey.{DOMAIN}"));
         let refused = fixture
             .service
             .perform(

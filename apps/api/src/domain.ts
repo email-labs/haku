@@ -18,6 +18,10 @@ class DomainClaimUnavailable extends Data.TaggedError("DomainClaimUnavailable")<
   cause?: unknown;
 }> {}
 
+class DomainClaimChanged extends Data.TaggedError("DomainClaimChanged")<{
+  message: string;
+}> {}
+
 class ComputeRequestFailed extends Data.TaggedError("ComputeRequestFailed")<{
   message: string;
   cause?: unknown;
@@ -95,22 +99,6 @@ const refuseHeldDomain = Effect.fn("refuseHeldDomain")(function* (
   }
 });
 
-const registerClaim = Effect.fn("registerDomainClaim")(function* (claim: Claim) {
-  const registry = yield* Registry;
-  yield* refuseHeldDomain(registry, claim);
-  const token = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
-  yield* registry
-    .insert(domainClaims)
-    .values({ ...claim, token })
-    .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] })
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new DomainClaimUnavailable({ message: "Could not save the Domain claim", cause }),
-      ),
-    );
-});
-
 const claimToken = Effect.fn("domainClaimToken")(function* (claim: Claim) {
   const registry = yield* Registry;
   const [saved] = yield* registry
@@ -123,32 +111,34 @@ const claimToken = Effect.fn("domainClaimToken")(function* (claim: Claim) {
           new DomainClaimUnavailable({ message: "Could not read the Domain claim", cause }),
       ),
     );
-  if (saved === undefined) {
-    return yield* new DomainClaimUnavailable({ message: "No claim for this Domain and Instance" });
-  }
-  return saved.token;
+  return saved?.token;
 });
 
 const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
   claim: Claim,
   token: string,
   records: typeof RecordChecks.Type,
-  action: Effect.Success<ReturnType<typeof parseCommand>>["action"],
+  newClaim: boolean,
+  admit: boolean,
 ) {
   const registry = yield* Registry;
-  const [ownership, mx] = records;
-  const savedRecords = action === "claim" ? [mx] : records;
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
-        // A claim can have no saved checks yet, so lock the claim to serialize replacements.
+        if (newClaim) {
+          yield* transaction
+            .insert(domainClaims)
+            .values({ ...claim, token })
+            .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] });
+        }
+        // Lock the claim to serialize replacements, even when it has no saved checks.
         const [current] = yield* transaction
           .select({ token: domainClaims.token })
           .from(domainClaims)
           .where(claimFilter(claim))
           .for("update");
         if (current?.token !== token) {
-          return yield* new DomainClaimUnavailable({
+          return yield* new DomainClaimChanged({
             message: "The Domain claim changed during the check",
           });
         }
@@ -158,11 +148,10 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
             and(
               eq(recordChecks.domain, claim.domain),
               eq(recordChecks.instanceId, claim.instanceId),
-              action === "claim" ? eq(recordChecks.recordType, "MX") : undefined,
             ),
           );
         yield* transaction.insert(recordChecks).values(
-          savedRecords.map((record) => ({
+          records.map((record) => ({
             ...claim,
             recordType: record.type,
             recordName: record.name,
@@ -171,18 +160,18 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
             result: record.result,
           })),
         );
-        if (action === "check" && ownership.result === "passes") {
+        if (admit) {
           yield* transaction
             .insert(domains)
             .values({ name: claim.domain, instanceId: claim.instanceId })
             .onConflictDoNothing();
-          yield* refuseHeldDomain(transaction, claim);
         }
+        yield* refuseHeldDomain(transaction, claim);
       }),
     )
     .pipe(
       Effect.mapError((cause) =>
-        cause instanceof DomainClaimUnavailable
+        cause instanceof DomainClaimUnavailable || cause instanceof DomainClaimChanged
           ? cause
           : new DomainClaimUnavailable({ message: "Could not save the Record Checks", cause }),
       ),
@@ -243,17 +232,31 @@ await runCommand(
     const url = yield* registryUrl;
     const config = yield* controlPlaneConfig;
     const records = yield* Effect.gen(function* () {
-      if (action === "claim") yield* registerClaim(claim);
-      const token = yield* claimToken(claim);
+      const registry = yield* Registry;
+      yield* refuseHeldDomain(registry, claim);
+      const savedToken = yield* claimToken(claim);
+      if (savedToken === undefined && action === "check") {
+        return yield* new DomainClaimUnavailable({
+          message: "No claim for this Domain and Instance",
+        });
+      }
+      const token =
+        savedToken ?? (yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
       const records = yield* checkRecords(config, claim, token);
-      yield* saveRecordChecks(claim, token, records, action);
-      if (action === "check") return records;
-      return records.map((record) => {
-        if (record.type === "MX") return record;
-        const { type, name, expected_value } = record;
-        return { type, name, expected_value };
-      });
-    }).pipe(Effect.provide(registryLayer(url)));
+      const [ownership] = records;
+      yield* saveRecordChecks(
+        claim,
+        token,
+        records,
+        savedToken === undefined,
+        action === "check" && ownership.result === "passes",
+      );
+      return records;
+    }).pipe(
+      // A concurrent first claim may have saved its token while Compute was checking ours.
+      Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainClaimChanged" }),
+      Effect.provide(registryLayer(url)),
+    );
     process.stdout.write(`${JSON.stringify(records, null, 2)}\n`);
   }).pipe(Effect.provide([FetchHttpClient.layer, SecureRandom.layerWebCrypto])),
 );

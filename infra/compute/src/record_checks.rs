@@ -16,7 +16,7 @@ use haku_auth::{
 use haku_contract::{
     CHECK_RECORDS_PATH, CheckRecordsRequest, RecordCheck, RecordCheckResult, RequiredRecordType,
 };
-use haku_core::email_address::EmailAddress;
+use haku_core::email_address::is_domain_name;
 use haku_storage::{InstanceId, SelectorRecord};
 
 use crate::{Compute, dkim, internal_error_caused_by};
@@ -25,7 +25,10 @@ use crate::{Compute, dkim, internal_error_caused_by};
 const CHECK_RECORDS_BODY_LIMIT: usize = 4 * 1024;
 /// RFC 1035's 255-octet wire name, expressed without the root label and trailing dot.
 const MAX_DNS_NAME_LENGTH: usize = 253;
+/// DNS label reserved for the ownership TXT record in the Required Records spec (#259).
 const OWNERSHIP_LABEL_PREFIX: &str = "_haku.";
+/// TXT value prefix for the ownership token in the Required Records spec (#259).
+const OWNERSHIP_VALUE_PREFIX: &str = "haku-verification=";
 
 struct RecordChecks<R> {
     compute: Arc<Compute>,
@@ -55,43 +58,30 @@ async fn check_records<R: DnsResolver>(
     State(state): State<Arc<RecordChecks<R>>>,
     Json(request): Json<CheckRecordsRequest>,
 ) -> Result<Json<Vec<RecordCheck>>, StatusCode> {
-    // Apply the same domain syntax as Mail Account routing.
-    let address = format!("x@{}", request.domain)
-        .parse::<EmailAddress>()
-        .map_err(|_invalid_domain| StatusCode::BAD_REQUEST)?;
-    let domain = address.domain();
+    if !is_domain_name(&request.domain) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let domain = request.domain.to_ascii_lowercase();
     let name = format!("{OWNERSHIP_LABEL_PREFIX}{domain}");
     if name.len() > MAX_DNS_NAME_LENGTH {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let expected_value = format!("haku-verification={}", request.token);
+    let expected_value = format!("{OWNERSHIP_VALUE_PREFIX}{}", request.token);
+    let now = dkim::unix_seconds()?;
     let (ownership_lookup, mx_lookup, dkim_checks) = tokio::join!(
         state.dns.txt_records(&name),
-        state.dns.mx_hosts(domain),
+        state.dns.mx_hosts(&domain),
         check_dkim_records(
             &state.compute,
             &state.dns,
             InstanceId::from(request.instance_id),
-            domain,
+            &domain,
+            now,
         ),
     );
-    let (txt_result, txt_found) = check_txt(ownership_lookup, &expected_value);
-    let (mx_result, mx_found) = check_mx(mx_lookup, &state.edge_hostname);
     let mut records = vec![
-        RecordCheck {
-            record_type: RequiredRecordType::Txt,
-            name,
-            found_value: txt_found,
-            expected_value,
-            result: txt_result,
-        },
-        RecordCheck {
-            record_type: RequiredRecordType::Mx,
-            name: domain.to_owned(),
-            found_value: mx_found,
-            expected_value: state.edge_hostname.clone(),
-            result: mx_result,
-        },
+        check_txt(ownership_lookup, name, expected_value),
+        check_mx(mx_lookup, domain, state.edge_hostname.clone()),
     ];
     records.extend(dkim_checks?);
     Ok(Json(records))
@@ -102,11 +92,11 @@ async fn check_dkim_records<R: DnsResolver>(
     dns: &R,
     instance: InstanceId,
     domain: &str,
+    now: i64,
 ) -> Result<Vec<RecordCheck>, StatusCode> {
     if compute.route(domain).await? != Some(instance) {
         return Ok(Vec::new());
     }
-    let now = dkim::unix_seconds()?;
     let stored = compute
         .databases
         .dkim_domain(instance, domain)
@@ -128,46 +118,39 @@ async fn check_dkim_record<R: DnsResolver>(
     selector: &SelectorRecord,
 ) -> RecordCheck {
     let name = record_name(&selector.name, domain);
-    let (result, found_value) = match dns.txt_records(&name).await {
-        Err(_lookup_failure) => (RecordCheckResult::Unknown, None),
-        Ok(records) if records.is_empty() => (RecordCheckResult::Missing, None),
-        Ok(records) => {
-            let result = if verify_record(&records, &selector.public_key_spki_der).is_ok() {
-                RecordCheckResult::Passes
-            } else {
-                RecordCheckResult::Mismatched
-            };
-            (result, records.first().map(|chunks| found_txt(chunks)))
-        }
-    };
-    RecordCheck {
-        record_type: RequiredRecordType::Txt,
+    check_record(
+        dns.txt_records(&name).await,
+        RequiredRecordType::Txt,
         name,
-        expected_value: record_value(&selector.public_key_spki_der),
-        found_value,
-        result,
-    }
+        record_value(&selector.public_key_spki_der),
+        |records, _expected| {
+            if verify_record(records, &selector.public_key_spki_der).is_ok() {
+                records.first()
+            } else {
+                None
+            }
+        },
+        |chunks| found_txt(chunks),
+    )
 }
 
 fn check_txt(
     lookup: Result<Vec<Vec<Vec<u8>>>, DnsLookupError>,
-    expected: &str,
-) -> (RecordCheckResult, Option<String>) {
-    match lookup {
-        Err(_lookup_failure) => (RecordCheckResult::Unknown, None),
-        Ok(records) if records.is_empty() => (RecordCheckResult::Missing, None),
-        Ok(records)
-            if records
+    name: String,
+    expected_value: String,
+) -> RecordCheck {
+    check_record(
+        lookup,
+        RequiredRecordType::Txt,
+        name,
+        expected_value,
+        |records, expected| {
+            records
                 .iter()
-                .any(|chunks| chunks.iter().flatten().copied().eq(expected.bytes())) =>
-        {
-            (RecordCheckResult::Passes, Some(expected.to_owned()))
-        }
-        Ok(records) => (
-            RecordCheckResult::Mismatched,
-            records.first().map(|chunks| found_txt(chunks)),
-        ),
-    }
+                .find(|chunks| chunks.iter().flatten().copied().eq(expected.bytes()))
+        },
+        |chunks| found_txt(chunks),
+    )
 }
 
 fn found_txt(chunks: &[Vec<u8>]) -> String {
@@ -177,23 +160,56 @@ fn found_txt(chunks: &[Vec<u8>]) -> String {
 
 fn check_mx(
     lookup: Result<Vec<String>, DnsLookupError>,
-    expected: &str,
-) -> (RecordCheckResult, Option<String>) {
-    match lookup {
-        Err(_lookup_failure) => (RecordCheckResult::Unknown, None),
-        Ok(hosts) if hosts.is_empty() => (RecordCheckResult::Missing, None),
-        Ok(hosts) => {
+    name: String,
+    expected_value: String,
+) -> RecordCheck {
+    check_record(
+        lookup,
+        RequiredRecordType::Mx,
+        name,
+        expected_value,
+        |hosts, expected| {
             let expected = expected.strip_suffix('.').unwrap_or(expected);
-            let matching = hosts.iter().find(|host| {
+            hosts.iter().find(|host| {
                 host.strip_suffix('.')
                     .unwrap_or(host)
                     .eq_ignore_ascii_case(expected)
-            });
-            if let Some(host) = matching {
-                (RecordCheckResult::Passes, Some(host.clone()))
-            } else {
-                (RecordCheckResult::Mismatched, hosts.into_iter().next())
-            }
+            })
+        },
+        Clone::clone,
+    )
+}
+
+fn check_record<T>(
+    lookup: Result<Vec<T>, DnsLookupError>,
+    record_type: RequiredRecordType,
+    name: String,
+    expected_value: String,
+    find_match: impl for<'a> FnOnce(&'a [T], &str) -> Option<&'a T>,
+    found: impl FnOnce(&T) -> String,
+) -> RecordCheck {
+    let (result, found_value) = match lookup {
+        Err(cause) => {
+            tracing::warn!(
+                event = "record_check.lookup_failed",
+                %name,
+                ?record_type,
+                ?cause,
+                "DNS lookup failed and the Record Check result is unknown"
+            );
+            (RecordCheckResult::Unknown, None)
         }
+        Ok(records) if records.is_empty() => (RecordCheckResult::Missing, None),
+        Ok(records) => match find_match(&records, &expected_value) {
+            Some(matching) => (RecordCheckResult::Passes, Some(found(matching))),
+            None => (RecordCheckResult::Mismatched, records.first().map(found)),
+        },
+    };
+    RecordCheck {
+        record_type,
+        name,
+        expected_value,
+        found_value,
+        result,
     }
 }
