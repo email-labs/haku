@@ -105,6 +105,14 @@ _Avoid_: Test Submission, probe
 A named DKIM key of a **Domain**, published at `<selector>._domainkey.<domain>`, moving through pending, active, retiring, revoked and removed.
 _Avoid_: DKIM key, DKIM record, key pair
 
+**Required Records**:
+The DNS records a **Domain** must publish before its **Instance** can use it: the ownership TXT record, the MX record and the record of each published **DKIM selector**.
+_Avoid_: DNS setup, DNS configuration, expected records
+
+**Record Check**:
+The latest DNS lookup of one of a **Domain**'s **Required Records**, saying whether the published value matches and when it was looked up.
+_Avoid_: DNS check, DNS verification
+
 **Key-encryption key**:
 The deployment secret that seals each stored DKIM private key in its **Instance Database**.
 _Avoid_: Master key, signing key, DKIM secret
