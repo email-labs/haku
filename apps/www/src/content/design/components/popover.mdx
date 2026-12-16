@@ -4,19 +4,19 @@ import popoverQuotaSource from "../../../demos/popover/quota.tsx?raw";
 
 # Popover
 
-A small panel that opens beside its button, for a few related settings that belong to something on the page, like the quota of a mail account. It fades in gently and can be closed without saving.
+A small panel that opens beside its button, for a few related settings that belong to something on the page, like the storage quota of a mail account. It fades in gently and can be closed without saving.
 
 ## Settings
 
 A button opens two fields for one mail account beside it.
 
-<Demo label="Mail account quota" source={popoverQuotaSource}>
+<Demo label="Mail account storage quota" source={popoverQuotaSource}>
   <PopoverQuota />
 </Demo>
 
 ## Best practices
 
-- Use it for a few related settings of one thing on the page, like a mail account quota.
+- Use it for a few related settings of one thing on the page, like a mail account's storage quota.
 - Keep it small, and use a Dialog for anything bigger.
 - Allow closing without saving, with Escape or a click outside.
 - Do not put critical actions inside, as it is easy to dismiss.
