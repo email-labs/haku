@@ -727,15 +727,15 @@ mod tests {
         }
 
         let dns = FakeDns::default();
-        dns.publish(
+        dns.publish_txt(
             "active._domainkey.example.test",
             vec![vec![b"v=DKIM1; ".to_vec(), b"p=Aw==".to_vec()]],
         );
-        dns.publish(
+        dns.publish_txt(
             "pending._domainkey.example.test",
             vec![vec![b"v=DKIM1; p=AAAA".to_vec()]],
         );
-        dns.fail("retiring._domainkey.example.test");
+        dns.fail_txt("retiring._domainkey.example.test");
         let address = serve_record_checks(compute, dns).await?;
         let records = checked_records(address, CLAIM_INSTANCE).await?;
         let records = dkim_checks(&records);
@@ -759,7 +759,7 @@ mod tests {
     async fn record_check_passes_if_any_txt_record_matches_after_joining_its_strings()
     -> anyhow::Result<()> {
         let dns = FakeDns::default();
-        dns.publish(
+        dns.publish_txt(
             OWNERSHIP_NAME,
             vec![
                 vec![b"another-record".to_vec()],
@@ -785,7 +785,7 @@ mod tests {
     #[tokio::test]
     async fn record_check_reports_missing_when_no_txt_is_published() -> anyhow::Result<()> {
         let dns = FakeDns::default();
-        dns.withdraw(OWNERSHIP_NAME);
+        dns.withdraw_txt(OWNERSHIP_NAME);
         let Some(records) = check_records(dns).await? else {
             return Ok(());
         };
@@ -798,7 +798,7 @@ mod tests {
     async fn record_check_reports_the_published_txt_when_the_token_differs() -> anyhow::Result<()> {
         let dns = FakeDns::default();
         let published = "haku-verification=CLAIM-TOKEN";
-        dns.publish(OWNERSHIP_NAME, vec![vec![published.as_bytes().to_vec()]]);
+        dns.publish_txt(OWNERSHIP_NAME, vec![vec![published.as_bytes().to_vec()]]);
         let Some(records) = check_records(dns).await? else {
             return Ok(());
         };
@@ -810,7 +810,7 @@ mod tests {
     #[tokio::test]
     async fn record_check_reports_unknown_when_dns_cannot_answer() -> anyhow::Result<()> {
         let dns = FakeDns::default();
-        dns.fail(OWNERSHIP_NAME);
+        dns.fail_txt(OWNERSHIP_NAME);
         let Some(records) = check_records(dns).await? else {
             return Ok(());
         };

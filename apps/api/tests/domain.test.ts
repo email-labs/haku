@@ -1,13 +1,17 @@
 /** Runs the domain command against a migrated, disposable Platform Registry. */
 
-import { SQL } from "bun";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { Schema } from "effect";
+import { and, eq, inArray } from "drizzle-orm";
+import { Context, Effect, ManagedRuntime, Schema } from "effect";
 
-const url = process.env.HAKU_REGISTRY_URL;
-if (!url) throw new Error("HAKU_REGISTRY_URL is required");
+import { registryUrl } from "../src/config";
+import { Registry, registryLayer } from "../src/database";
+import { domainClaims, domainRoutes, domains, instances, recordChecks } from "../src/schema";
 
-const sql = new SQL(url);
+const database = ManagedRuntime.make(registryLayer(await Effect.runPromise(registryUrl)));
+const query = <A, E>(
+  use: (registry: Context.Service.Shape<typeof Registry>) => Effect.Effect<A, E>,
+) => database.runPromise(Registry.use(use));
 const instance = crypto.randomUUID();
 const otherInstance = crypto.randomUUID();
 const secret = "c".repeat(64);
@@ -21,6 +25,7 @@ const requests: (typeof CheckRequest.Type)[] = [];
 const outcomes = new Map<string, "passes" | "mismatched" | "unknown">();
 const mxOutcomes = new Map<string, "passes" | "mismatched">();
 const unavailable = new Set<string>();
+const beforeReply = new Map<string, () => Promise<void>>();
 const wrongRecord = new Set<string>();
 const otherValue = "haku-verification=old-token";
 const selectorChecks = new Map<
@@ -48,6 +53,7 @@ const compute = Bun.serve({
     }
     const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
     requests.push(body);
+    await beforeReply.get(body.domain)?.();
     if (unavailable.has(body.domain)) return new Response(null, { status: 503 });
     const result = outcomes.get(body.domain) ?? "missing";
     const expectedValue = `haku-verification=${body.token}`;
@@ -75,7 +81,7 @@ const compute = Bun.serve({
   },
 });
 
-async function run(action: string, domain: string, instanceId = instance) {
+async function run(action: string, domain: string, instanceId: string = instance) {
   const command = Bun.spawn(
     [process.execPath, "run", "domain", action, "--instance", instanceId, "--domain", domain],
     {
@@ -91,8 +97,8 @@ async function run(action: string, domain: string, instanceId = instance) {
   );
   const [code, stdout, stderr] = await Promise.all([
     command.exited,
-    command.stdout.text(),
-    command.stderr.text(),
+    new Response(command.stdout).text(),
+    new Response(command.stderr).text(),
   ]);
   return { code, stdout, stderr };
 }
@@ -103,24 +109,52 @@ function output(command: Awaited<ReturnType<typeof run>>): unknown {
 }
 
 const routes = (domain: string) =>
-  sql`SELECT instance_id FROM domain_routes WHERE domain = ${domain}`;
+  query((registry) =>
+    registry
+      .select({ instance_id: domainRoutes.instanceId })
+      .from(domainRoutes)
+      .where(eq(domainRoutes.domain, domain)),
+  );
+
+const savedClaims = (domain: string) =>
+  query((registry) => registry.select().from(domainClaims).where(eq(domainClaims.domain, domain)));
 
 const savedChecks = (domain: string, instanceId = instance) =>
-  sql`SELECT record_type AS type, record_name AS name, expected_value, found_value, result, checked_at
-      FROM record_checks WHERE domain = ${domain} AND instance_id = ${instanceId}`;
+  query((registry) =>
+    registry
+      .select({
+        type: recordChecks.recordType,
+        name: recordChecks.recordName,
+        expected_value: recordChecks.expectedValue,
+        found_value: recordChecks.foundValue,
+        result: recordChecks.result,
+        checked_at: recordChecks.checkedAt,
+      })
+      .from(recordChecks)
+      .where(and(eq(recordChecks.domain, domain), eq(recordChecks.instanceId, instanceId))),
+  );
 
 beforeAll(async () => {
-  await sql`INSERT INTO instances (id) VALUES (${instance}), (${otherInstance})`;
+  await query((registry) =>
+    registry.insert(instances).values([{ id: instance }, { id: otherInstance }]),
+  );
 });
 
 afterAll(async () => {
   await compute.stop(true);
-  await sql`DELETE FROM domains WHERE instance_id IN (${instance}, ${otherInstance})`;
-  await sql`DELETE FROM instances WHERE id IN (${instance}, ${otherInstance})`;
-  await sql.close();
+  try {
+    await query((registry) =>
+      registry.delete(domains).where(inArray(domains.instanceId, [instance, otherInstance])),
+    );
+    await query((registry) =>
+      registry.delete(instances).where(inArray(instances.id, [instance, otherInstance])),
+    );
+  } finally {
+    await database.dispose();
+  }
 });
 
-test("claim prints the ownership TXT and the MX check and keeps its token across commands", async () => {
+test("claim prints and saves every Record Check and keeps its token across commands", async () => {
   const domain = newDomain();
   mxOutcomes.set(domain, "passes");
   const mx = {
@@ -136,11 +170,25 @@ test("claim prints the ownership TXT and the MX check and keeps its token across
       type: "TXT",
       name: `_haku.${domain}`,
       expected_value: expect.stringMatching(/^haku-verification=.+$/),
+      found_value: null,
+      result: "missing",
     },
     mx,
   ]);
   expect(output(await run("claim", domain))).toEqual(first);
-  expect(await savedChecks(domain)).toEqual([{ ...mx, checked_at: expect.any(Date) }]);
+  expect(await savedChecks(domain)).toEqual(
+    expect.arrayContaining([
+      {
+        type: "TXT",
+        name: `_haku.${domain}`,
+        expected_value: expect.stringMatching(/^haku-verification=.+$/),
+        found_value: null,
+        result: "missing",
+        checked_at: expect.any(Date),
+      },
+      { ...mx, checked_at: expect.any(Date) },
+    ]),
+  );
   expect(await routes(domain)).toEqual([]);
 
   const claimRequests = requests.filter((request) => request.domain === domain);
@@ -149,9 +197,39 @@ test("claim prints the ownership TXT and the MX check and keeps its token across
   expect(claimRequests[1]).toEqual(claimRequests[0]);
 });
 
+test("overlapping first claims report checks for the same saved token", async () => {
+  const domain = newDomain();
+  const firstLookup = Promise.withResolvers<void>();
+  const resumeLookup = Promise.withResolvers<void>();
+  beforeReply.set(domain, () => {
+    beforeReply.delete(domain);
+    firstLookup.resolve();
+    return resumeLookup.promise;
+  });
+
+  const firstClaim = run("claim", domain);
+  const second = await (async () => {
+    try {
+      await Promise.race([firstLookup.promise, firstClaim]);
+      expect(await savedClaims(domain)).toEqual([]);
+      return output(await run("claim", domain));
+    } finally {
+      resumeLookup.resolve();
+    }
+  })();
+  expect(output(await firstClaim)).toEqual(second);
+  const claims = await savedClaims(domain);
+  expect(claims).toHaveLength(1);
+  expect(await savedChecks(domain)).toContainEqual(
+    expect.objectContaining({ expected_value: `haku-verification=${claims[0]?.token}` }),
+  );
+});
+
 test("claim refuses a Domain routed to another Instance without revealing the owner", async () => {
   const domain = newDomain();
-  await sql`INSERT INTO domains (name, instance_id) VALUES (${domain}, ${otherInstance})`;
+  await query((registry) =>
+    registry.insert(domains).values({ name: domain, instanceId: otherInstance }),
+  );
 
   const { code, stdout, stderr } = await run("claim", domain);
   expect(code).toBe(1);
@@ -205,14 +283,15 @@ test("a passing ownership check admits the Domain while saving a mismatched MX c
   ]);
   expect(await routes(domain)).toEqual([{ instance_id: instance }]);
 
-  const previous = await savedChecks(domain);
+  outcomes.set(domain, "mismatched");
   mxOutcomes.set(domain, "passes");
   output(await run("claim", domain));
   const afterClaim = await savedChecks(domain);
   expect(afterClaim.find((row) => row.type === "MX")).toMatchObject({ result: "passes" });
-  expect(afterClaim.find((row) => row.type === "TXT")).toEqual(
-    previous.find((row) => row.type === "TXT"),
-  );
+  expect(afterClaim.find((row) => row.type === "TXT")).toMatchObject({
+    found_value: otherValue,
+    result: "mismatched",
+  });
 });
 
 test("a passing MX alone never admits a Domain while checks replace saved results", async () => {
@@ -220,7 +299,12 @@ test("a passing MX alone never admits a Domain while checks replace saved result
   mxOutcomes.set(domain, "passes");
   const mx = { type: "MX", name: domain, result: "passes" };
   output(await run("claim", domain));
-  expect(await savedChecks(domain)).toEqual([expect.objectContaining(mx)]);
+  expect(await savedChecks(domain)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "TXT", result: "missing" }),
+      expect.objectContaining(mx),
+    ]),
+  );
 
   expect(output(await run("check", domain))).toEqual([
     expect.objectContaining({ type: "TXT", result: "missing", found_value: null }),
@@ -234,9 +318,16 @@ test("a passing MX alone never admits a Domain while checks replace saved result
     ]),
   );
 
-  await sql`INSERT INTO record_checks
-      (domain, instance_id, record_type, record_name, expected_value, result)
-      VALUES (${domain}, ${instance}, 'TXT', 'obsolete.example.test', 'obsolete', 'missing')`;
+  await query((registry) =>
+    registry.insert(recordChecks).values({
+      domain,
+      instanceId: instance,
+      recordType: "TXT",
+      recordName: "obsolete.example.test",
+      expectedValue: "obsolete",
+      result: "missing",
+    }),
+  );
 
   for (const [result, found_value] of [
     ["mismatched", otherValue],
@@ -268,12 +359,26 @@ test("a passing MX alone never admits a Domain while checks replace saved result
   }
 });
 
-test("Compute failures leave the saved Record Checks and routing unchanged", async () => {
+test("a Compute failure on first claim saves neither a claim nor Record Checks", async () => {
+  const domain = newDomain();
+  unavailable.add(domain);
+
+  const refused = await run("claim", domain);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout + refused.stderr).toContain("Compute refused the Record Check (HTTP 503)");
+  expect(requests.find((request) => request.domain === domain)).toHaveProperty("token");
+  expect(await savedClaims(domain)).toEqual([]);
+  expect(await savedChecks(domain)).toEqual([]);
+  expect(await routes(domain)).toEqual([]);
+});
+
+test("Compute failures leave the saved claim, Record Checks and routing unchanged", async () => {
   const domain = newDomain();
   outcomes.set(domain, "passes");
   output(await run("claim", domain));
   output(await run("check", domain));
   const previous = await savedChecks(domain);
+  const claims = await savedClaims(domain);
 
   unavailable.add(domain);
   const refused = await run("check", domain);
@@ -284,9 +389,10 @@ test("Compute failures leave the saved Record Checks and routing unchanged", asy
 
   unavailable.delete(domain);
   wrongRecord.add(domain);
-  const invalid = await run("check", domain);
+  const invalid = await run("claim", domain);
   expect(invalid.code).toBe(1);
   expect(invalid.stdout + invalid.stderr).toContain("Invalid Compute API response");
+  expect(await savedClaims(domain)).toEqual(claims);
   expect(await savedChecks(domain)).toEqual(previous);
   expect(await routes(domain)).toEqual([{ instance_id: instance }]);
 });
@@ -303,7 +409,7 @@ test("claim and check explain malformed Instance IDs and Domain names", async ()
   }
 });
 
-test("competing claims have distinct tokens and a losing admission keeps its earlier MX check", async () => {
+test("competing claims have distinct tokens and a losing admission keeps its earlier Record Checks", async () => {
   const domain = newDomain();
   const firstClaim = output(await run("claim", domain, instance));
   const otherClaim = output(await run("claim", domain, otherInstance));
@@ -316,7 +422,7 @@ test("competing claims have distinct tokens and a losing admission keeps its ear
     run("check", domain, instance),
     run("check", domain, otherInstance),
   ]);
-  expect(attempts.map(({ code }) => code).sort()).toEqual([0, 1]);
+  expect(attempts.map(({ code }) => code)).toEqual(expect.arrayContaining([0, 1]));
   const [winner, loser] =
     attempts[0]?.code === 0 ? [instance, otherInstance] : [otherInstance, instance];
   expect(await routes(domain)).toEqual([{ instance_id: winner }]);
@@ -324,7 +430,7 @@ test("competing claims have distinct tokens and a losing admission keeps its ear
   expect(await savedChecks(domain, loser)).toEqual(loser === instance ? firstChecks : otherChecks);
 });
 
-test("check prints and replaces each DKIM Record Check after admission", async () => {
+test("check and claim print and replace each DKIM Record Check after admission", async () => {
   const domain = newDomain();
   outcomes.set(domain, "passes");
   output(await run("claim", domain));
@@ -359,7 +465,7 @@ test("check prints and replaces each DKIM Record Check after admission", async (
 
   const updated = { ...active, found_value: null, result: "missing" as const };
   selectorChecks.set(domain, [updated]);
-  expect(output(await run("check", domain))).toEqual(expect.arrayContaining([updated]));
+  expect(output(await run("claim", domain))).toEqual(expect.arrayContaining([updated]));
   const saved = await savedChecks(domain);
   expect(saved).toContainEqual({ ...updated, checked_at: expect.any(Date) });
   expect(saved.find(({ name }) => name === pending.name)).toBeUndefined();

@@ -11,28 +11,28 @@ use super::{DnsLookupError, DnsResolver};
 /// The character strings of each TXT record at a name.
 type Records = Vec<Vec<Vec<u8>>>;
 
-type Answers<T> = Mutex<HashMap<String, Option<Vec<T>>>>;
+type Answers<T> = Mutex<HashMap<String, Option<T>>>;
 
 /// Answers DNS lookups from tables the test edits. An entry of `None` makes the lookup fail.
 #[derive(Debug, Default)]
 pub struct FakeDns {
-    txt: Answers<Vec<Vec<u8>>>,
-    mx: Answers<String>,
+    txt: Answers<Records>,
+    mx: Answers<Vec<String>>,
 }
 
 impl FakeDns {
     /// Publishes the character strings of each TXT record at a name.
-    pub fn publish(&self, name: &str, records: Vec<Vec<Vec<u8>>>) {
+    pub fn publish_txt(&self, name: &str, records: Records) {
         set(&self.txt, name, Some(records));
     }
 
     /// Answers that a name has no TXT records.
-    pub fn withdraw(&self, name: &str) {
+    pub fn withdraw_txt(&self, name: &str) {
         set(&self.txt, name, Some(Vec::new()));
     }
 
     /// Makes TXT lookups at a name fail.
-    pub fn fail(&self, name: &str) {
+    pub fn fail_txt(&self, name: &str) {
         set(&self.txt, name, None);
     }
 
@@ -43,21 +43,21 @@ impl FakeDns {
     }
 }
 
-fn set<T>(answers: &Answers<T>, name: &str, answer: Option<Vec<T>>) {
+fn set<T>(answers: &Answers<T>, name: &str, answer: Option<T>) {
     answers
         .lock()
         .expect("the DNS fixture cannot be edited after a thread panics")
         .insert(name_key(name), answer);
 }
 
-fn lookup<T: Clone>(answers: &Answers<T>, name: &str) -> Result<Vec<T>, DnsLookupError> {
+fn lookup<T: Clone + Default>(answers: &Answers<T>, name: &str) -> Result<T, DnsLookupError> {
     let answers = answers
         .lock()
         .map_err(|_poisoned| DnsLookupError::new("the record table is poisoned"))?;
     match answers.get(&name_key(name)) {
         Some(Some(entry)) => Ok(entry.clone()),
         Some(None) => Err(DnsLookupError::new("the test failed this lookup")),
-        None => Ok(Vec::new()),
+        None => Ok(T::default()),
     }
 }
 
