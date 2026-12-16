@@ -166,7 +166,7 @@ fn router(
             DKIM_PATH,
             post(dkim::dkim).layer(DefaultBodyLimit::max(dkim::DKIM_BODY_LIMIT)),
         )
-        .merge(record_checks::routes(dns_resolver))
+        .merge(record_checks::routes(Arc::clone(&compute), dns_resolver))
         .route(
             haku_contract::PREPARE_TEST_SEND_PATH,
             post(test_send::prepare),
@@ -412,6 +412,8 @@ fn write_conflict_caused_by(message: &'static str, cause: impl Display) -> Statu
 
 #[cfg(test)]
 mod tests {
+    use std::{net::SocketAddr, sync::Arc};
+
     use argon2::{ARGON2ID_IDENT, Argon2, PasswordHash, PasswordVerifier};
     use secrecy::{ExposeSecret, SecretString};
 
@@ -421,10 +423,13 @@ mod tests {
         CHECK_RECORDS_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH, RELEASE_TEST_SEND_PATH,
         REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
+    use haku_storage::{InstanceId, NewSelector};
     use serde_json::{Value, json};
+    use sqlx::postgres::PgPoolOptions;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use uuid::Uuid;
 
-    use super::{MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
+    use super::{Compute, MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
 
     async fn post(
         address: std::net::SocketAddr,
@@ -532,9 +537,33 @@ mod tests {
 
     const OWNERSHIP_NAME: &str = "_haku.example.test";
     const OWNERSHIP_VALUE: &str = "haku-verification=claim-token";
+    const DOMAIN: &str = "example.test";
+    const CLAIM_INSTANCE: Uuid = Uuid::from_u128(1);
+    const DKIM_KEK_ID: &str = "test-kek";
 
-    async fn check_records(dns: FakeDns) -> anyhow::Result<Value> {
-        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+    async fn record_check_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(None);
+        };
+        let (directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
+        compute.registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
+             CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
+        )
+        .execute(&compute.registry)
+        .await?;
+        Ok(Some((directory, compute)))
+    }
+
+    async fn serve_record_checks(
+        compute: Arc<Compute>,
+        dns: FakeDns,
+    ) -> anyhow::Result<SocketAddr> {
         let control_plane = "c".repeat(64);
         let application = router(
             compute,
@@ -546,16 +575,18 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         tokio::spawn(async move { axum::serve(listener, application).await });
+        Ok(address)
+    }
 
-        let request = json!({
-            "instance_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
-            "domain": "example.test",
-            "token": "claim-token",
-        });
+    async fn control_plane_json(
+        address: SocketAddr,
+        path: &str,
+        request: Value,
+    ) -> anyhow::Result<Value> {
         let response = post(
             address,
-            CHECK_RECORDS_PATH,
-            Some(&control_plane),
+            path,
+            Some(&"c".repeat(64)),
             Some(&request.to_string()),
         )
         .await?;
@@ -564,6 +595,158 @@ mod tests {
             .split_once("\r\n\r\n")
             .ok_or_else(|| anyhow::anyhow!("Compute returned no body"))?;
         Ok(serde_json::from_str(body)?)
+    }
+
+    async fn checked_records(address: SocketAddr, instance_id: Uuid) -> anyhow::Result<Value> {
+        control_plane_json(
+            address,
+            CHECK_RECORDS_PATH,
+            json!({ "instance_id": instance_id, "domain": DOMAIN, "token": "claim-token" }),
+        )
+        .await
+    }
+
+    async fn check_records(dns: FakeDns) -> anyhow::Result<Option<Value>> {
+        let Some((_directory, compute)) = record_check_compute().await? else {
+            return Ok(None);
+        };
+        let address = serve_record_checks(Arc::new(compute), dns).await?;
+        Ok(Some(checked_records(address, CLAIM_INSTANCE).await?))
+    }
+
+    async fn stage_selector(compute: &Compute, name: &str, key: u8) -> anyhow::Result<()> {
+        let selector = NewSelector {
+            name: name.to_owned(),
+            public_key_spki_der: vec![key],
+            private_key_nonce: vec![0; 12],
+            private_key_ciphertext: vec![0; 64],
+            kek_id: DKIM_KEK_ID.to_owned(),
+        };
+        compute
+            .databases
+            .dkim_stage(CLAIM_INSTANCE.into(), DOMAIN, &selector, 1)
+            .await?;
+        Ok(())
+    }
+
+    async fn seed_selector_history(compute: &Compute) -> anyhow::Result<()> {
+        let instance = InstanceId::from(CLAIM_INSTANCE);
+        let databases = &compute.databases;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let now = i64::try_from(now.as_secs())?;
+        for (name, key, activated_at, retention) in [
+            ("expired", 1, now - 3, 0),
+            ("retiring", 2, now - 2, 0),
+            ("active", 3, now - 1, crate::config::SECONDS_PER_DAY),
+        ] {
+            stage_selector(compute, name, key).await?;
+            databases
+                .dkim_activate(instance, DOMAIN, name, DKIM_KEK_ID, activated_at, retention)
+                .await?;
+        }
+        for (name, key) in [("revoked", 4), ("removed", 5)] {
+            stage_selector(compute, name, key).await?;
+            databases
+                .dkim_discard(instance, DOMAIN, name, DKIM_KEK_ID, now)
+                .await?;
+        }
+        databases
+            .dkim_mark_removed(instance, DOMAIN, "removed", DKIM_KEK_ID, now)
+            .await?;
+        stage_selector(compute, "pending", 6).await
+    }
+
+    fn dkim_checks(records: &Value) -> Vec<&Value> {
+        let suffix = format!("._domainkey.{DOMAIN}");
+        records
+            .as_array()
+            .expect("Compute returns a list of Record Checks")
+            .iter()
+            .filter(|record| {
+                record["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with(&suffix))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn record_checks_report_dkim_selectors_that_should_be_published_by_the_owner()
+    -> anyhow::Result<()> {
+        let Some((_directory, compute)) = record_check_compute().await? else {
+            return Ok(());
+        };
+        seed_selector_history(&compute).await?;
+
+        let compute = Arc::new(compute);
+        let address = serve_record_checks(Arc::clone(&compute), FakeDns::default()).await?;
+        let before_admission = checked_records(address, CLAIM_INSTANCE).await?;
+        assert_eq!(dkim_checks(&before_admission), Vec::<&Value>::new());
+        sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
+            .bind(DOMAIN)
+            .bind(CLAIM_INSTANCE)
+            .execute(&compute.registry)
+            .await?;
+        assert_eq!(
+            checked_records(address, Uuid::from_u128(2)).await?,
+            before_admission
+        );
+
+        let status = control_plane_json(
+            address,
+            DKIM_PATH,
+            json!({ "action": "status", "instance_id": CLAIM_INSTANCE, "domain": DOMAIN }),
+        )
+        .await?;
+        let selectors = status["selectors"]
+            .as_array()
+            .expect("DKIM status lists selectors");
+        let records = checked_records(address, CLAIM_INSTANCE).await?;
+        let records = dkim_checks(&records);
+        assert_eq!(records.len(), 3);
+        for name in ["active", "pending", "retiring"] {
+            let dns_name = format!("{name}._domainkey.{DOMAIN}");
+            let selector = selectors
+                .iter()
+                .find(|selector| selector["name"] == name)
+                .expect("DKIM status includes the staged selector");
+            let check = records
+                .iter()
+                .find(|record| record["name"] == dns_name)
+                .expect("the Record Checks include the selector's DNS name");
+            assert_eq!(check["type"], "TXT");
+            assert_eq!(check["expected_value"], selector["txt_value"]);
+            assert_eq!(check["result"], "missing");
+            assert_eq!(check["found_value"], Value::Null);
+        }
+
+        let dns = FakeDns::default();
+        dns.publish(
+            "active._domainkey.example.test",
+            vec![vec![b"v=DKIM1; ".to_vec(), b"p=Aw==".to_vec()]],
+        );
+        dns.publish(
+            "pending._domainkey.example.test",
+            vec![vec![b"v=DKIM1; p=AAAA".to_vec()]],
+        );
+        dns.fail("retiring._domainkey.example.test");
+        let address = serve_record_checks(compute, dns).await?;
+        let records = checked_records(address, CLAIM_INSTANCE).await?;
+        let records = dkim_checks(&records);
+        for (name, result, found) in [
+            ("active", "passes", json!("v=DKIM1; p=Aw==")),
+            ("pending", "mismatched", json!("v=DKIM1; p=AAAA")),
+            ("retiring", "unknown", Value::Null),
+        ] {
+            let dns_name = format!("{name}._domainkey.{DOMAIN}");
+            let check = records
+                .iter()
+                .find(|record| record["name"] == dns_name)
+                .expect("the Record Checks include the selector's DNS name");
+            assert_eq!(check["result"], result);
+            assert_eq!(check["found_value"], found);
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -577,8 +760,11 @@ mod tests {
                 vec![b"haku-verification=".to_vec(), b"claim-token".to_vec()],
             ],
         );
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
         assert_eq!(
-            check_records(dns).await?,
+            records,
             json!([{
                 "type": "TXT",
                 "name": OWNERSHIP_NAME,
@@ -594,7 +780,9 @@ mod tests {
     async fn record_check_reports_missing_when_no_txt_is_published() -> anyhow::Result<()> {
         let dns = FakeDns::default();
         dns.withdraw(OWNERSHIP_NAME);
-        let records = check_records(dns).await?;
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
         assert_eq!(records[0]["result"], "missing");
         assert_eq!(records[0]["found_value"], Value::Null);
         Ok(())
@@ -605,7 +793,9 @@ mod tests {
         let dns = FakeDns::default();
         let published = "haku-verification=CLAIM-TOKEN";
         dns.publish(OWNERSHIP_NAME, vec![vec![published.as_bytes().to_vec()]]);
-        let records = check_records(dns).await?;
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
         assert_eq!(records[0]["result"], "mismatched");
         assert_eq!(records[0]["found_value"], published);
         Ok(())
@@ -615,7 +805,9 @@ mod tests {
     async fn record_check_reports_unknown_when_dns_cannot_answer() -> anyhow::Result<()> {
         let dns = FakeDns::default();
         dns.fail(OWNERSHIP_NAME);
-        let records = check_records(dns).await?;
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
         assert_eq!(records[0]["result"], "unknown");
         assert_eq!(records[0]["found_value"], Value::Null);
         Ok(())

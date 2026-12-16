@@ -8,11 +8,18 @@ use axum::{
     http::StatusCode,
     routing::post,
 };
-use haku_auth::dns::{DnsLookupError, DnsResolver};
+use futures_util::future::join_all;
+use haku_auth::{
+    dkim::{record_name, record_value, verify_record},
+    dns::{DnsLookupError, DnsResolver},
+};
 use haku_contract::{
     CHECK_RECORDS_PATH, CheckRecordsRequest, RecordCheck, RecordCheckResult, RequiredRecordType,
 };
 use haku_core::email_address::EmailAddress;
+use haku_storage::{InstanceId, SelectorRecord};
+
+use crate::{Compute, dkim, internal_error_caused_by};
 
 /// Bounds the encoded Instance, Domain and ownership token together.
 const CHECK_RECORDS_BODY_LIMIT: usize = 4 * 1024;
@@ -22,6 +29,7 @@ const OWNERSHIP_LABEL_PREFIX: &str = "_haku.";
 
 /// Builds the Record Check route with the configured DNS resolver.
 pub(crate) fn routes<S: Clone + Send + Sync + 'static, R: DnsResolver + 'static>(
+    compute: Arc<Compute>,
     dns: R,
 ) -> Router<S> {
     Router::new()
@@ -29,13 +37,13 @@ pub(crate) fn routes<S: Clone + Send + Sync + 'static, R: DnsResolver + 'static>
             CHECK_RECORDS_PATH,
             post(check_records::<R>).layer(DefaultBodyLimit::max(CHECK_RECORDS_BODY_LIMIT)),
         )
-        .with_state(Arc::new(dns))
+        .with_state((compute, Arc::new(dns)))
 }
 
 async fn check_records<R: DnsResolver>(
-    State(dns): State<Arc<R>>,
+    State((compute, dns)): State<(Arc<Compute>, Arc<R>)>,
     Json(request): Json<CheckRecordsRequest>,
-) -> Result<Json<[RecordCheck; 1]>, StatusCode> {
+) -> Result<Json<Vec<RecordCheck>>, StatusCode> {
     // Apply the same domain syntax as Mail Account routing.
     let address = format!("x@{}", request.domain)
         .parse::<EmailAddress>()
@@ -45,14 +53,77 @@ async fn check_records<R: DnsResolver>(
         return Err(StatusCode::BAD_REQUEST);
     }
     let expected_value = format!("haku-verification={}", request.token);
-    let (result, found_value) = check_txt(dns.txt_records(&name).await, &expected_value);
-    Ok(Json([RecordCheck {
+    let (ownership_lookup, dkim_checks) = tokio::join!(
+        dns.txt_records(&name),
+        check_dkim_records(
+            &compute,
+            dns.as_ref(),
+            InstanceId::from(request.instance_id),
+            address.domain()
+        ),
+    );
+    let (result, found_value) = check_txt(ownership_lookup, &expected_value);
+    let mut records = vec![RecordCheck {
         record_type: RequiredRecordType::Txt,
         name,
         found_value,
         expected_value,
         result,
-    }]))
+    }];
+    records.extend(dkim_checks?);
+    Ok(Json(records))
+}
+
+async fn check_dkim_records<R: DnsResolver>(
+    compute: &Compute,
+    dns: &R,
+    instance: InstanceId,
+    domain: &str,
+) -> Result<Vec<RecordCheck>, StatusCode> {
+    if compute.route(domain).await? != Some(instance) {
+        return Ok(Vec::new());
+    }
+    let now = dkim::unix_seconds()?;
+    let stored = compute
+        .databases
+        .dkim_domain(instance, domain)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot read DKIM selectors", cause))?;
+    Ok(join_all(
+        stored
+            .selectors
+            .iter()
+            .filter(|selector| dkim::requires_record(selector, now))
+            .map(|selector| check_dkim_record(dns, domain, selector)),
+    )
+    .await)
+}
+
+async fn check_dkim_record<R: DnsResolver>(
+    dns: &R,
+    domain: &str,
+    selector: &SelectorRecord,
+) -> RecordCheck {
+    let name = record_name(&selector.name, domain);
+    let (result, found_value) = match dns.txt_records(&name).await {
+        Err(_lookup_failure) => (RecordCheckResult::Unknown, None),
+        Ok(records) if records.is_empty() => (RecordCheckResult::Missing, None),
+        Ok(records) => {
+            let result = if verify_record(&records, &selector.public_key_spki_der).is_ok() {
+                RecordCheckResult::Passes
+            } else {
+                RecordCheckResult::Mismatched
+            };
+            (result, records.first().map(|chunks| found_txt(chunks)))
+        }
+    };
+    RecordCheck {
+        record_type: RequiredRecordType::Txt,
+        name,
+        expected_value: record_value(&selector.public_key_spki_der),
+        found_value,
+        result,
+    }
 }
 
 fn check_txt(
@@ -71,10 +142,12 @@ fn check_txt(
         }
         Ok(records) => (
             RecordCheckResult::Mismatched,
-            records.first().map(|chunks| {
-                // DNS TXT strings can contain binary bytes. PostgreSQL text cannot hold NUL.
-                String::from_utf8_lossy(&chunks.concat()).replace('\0', "\\0")
-            }),
+            records.first().map(|chunks| found_txt(chunks)),
         ),
     }
+}
+
+fn found_txt(chunks: &[Vec<u8>]) -> String {
+    // DNS TXT strings can contain binary bytes. PostgreSQL text cannot hold NUL.
+    String::from_utf8_lossy(&chunks.concat()).replace('\0', "\\0")
 }

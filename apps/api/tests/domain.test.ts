@@ -22,6 +22,16 @@ const outcomes = new Map<string, "passes" | "mismatched" | "unknown">();
 const unavailable = new Set<string>();
 const wrongRecord = new Set<string>();
 const otherValue = "haku-verification=old-token";
+const selectorChecks = new Map<
+  string,
+  {
+    type: "TXT";
+    name: string;
+    expected_value: string;
+    found_value: string | null;
+    result: "passes" | "missing";
+  }[]
+>();
 
 const compute = Bun.serve({
   hostname: "127.0.0.1",
@@ -48,6 +58,7 @@ const compute = Bun.serve({
         found_value: foundValue,
         result,
       },
+      ...(selectorChecks.get(body.domain) ?? []),
     ]);
   },
 });
@@ -252,4 +263,46 @@ test("competing claims have distinct tokens and a losing admission saves no Reco
   expect(await routes(domain)).toEqual([{ instance_id: winner }]);
   expect(await savedChecks(domain, winner)).toHaveLength(1);
   expect(await savedChecks(domain, loser)).toEqual([]);
+});
+
+test("check prints and replaces each DKIM Record Check after admission", async () => {
+  const domain = newDomain();
+  outcomes.set(domain, "passes");
+  output(await run("claim", domain));
+  output(await run("check", domain));
+  expect(await routes(domain)).toEqual([{ instance_id: instance }]);
+
+  const active = {
+    type: "TXT" as const,
+    name: `active._domainkey.${domain}`,
+    expected_value: "v=DKIM1; k=rsa; p=AQ==",
+    found_value: "v=DKIM1; p=AQ==",
+    result: "passes" as const,
+  };
+  const pending = {
+    type: "TXT" as const,
+    name: `pending._domainkey.${domain}`,
+    expected_value: "v=DKIM1; k=rsa; p=Ag==",
+    found_value: null,
+    result: "missing" as const,
+  };
+  selectorChecks.set(domain, [active, pending]);
+  outcomes.set(domain, "unknown");
+
+  expect(output(await run("check", domain))).toEqual(
+    expect.arrayContaining([expect.objectContaining({ result: "unknown" }), active, pending]),
+  );
+  expect(await savedChecks(domain)).toEqual(
+    expect.arrayContaining(
+      [active, pending].map((check) => ({ ...check, checked_at: expect.any(Date) })),
+    ),
+  );
+
+  const updated = { ...active, found_value: null, result: "missing" as const };
+  selectorChecks.set(domain, [updated]);
+  expect(output(await run("check", domain))).toEqual(expect.arrayContaining([updated]));
+  const saved = await savedChecks(domain);
+  expect(saved).toContainEqual({ ...updated, checked_at: expect.any(Date) });
+  expect(saved.find(({ name }) => name === pending.name)).toBeUndefined();
+  expect(await routes(domain)).toEqual([{ instance_id: instance }]);
 });
