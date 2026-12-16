@@ -80,6 +80,17 @@ The console, CLI and public API expose the same resource model. The API is decla
 
 Platform sign-in and mail account credentials are separate security domains: platform authentication manages users and organizations, never IMAP, SMTP or JMAP sign-in. The PostgreSQL schema and migrations, including the job queue, are owned by the control plane's Drizzle schema; Rust services only query it. The [seed command](../apps/api/README.md) registers an instance and its domain before calling Compute to create the mail account.
 
+### Sign-in Links
+
+Users sign in to the console with a **Sign-in Link**. It is either emailed as **Transactional Email** or issued by an Administrator from the console or by `haku sign-in-link <email>`, which is authorized like the seed command. Adding Users to an Organization is a separate flow ([#267](https://github.com/hotkeyemail/haku/issues/267)).
+
+- **Issuing:** a link is only for an existing User. Issuing for an unknown address is refused, and issuing never creates a User. The console shows an issued link once, with a copy button, its expiry and its User; the CLI prints the URL to stdout and the expiry to stderr. Issued URLs are returned through the request, never stored or logged; an audit entry records who issued a link for whom.
+- **Emailing:** the sign-in page always answers "check your email". An unknown address gets no email, and requests are rate-limited per address and per IP.
+- **Lifetime:** emailed links last 10 minutes and issued links 24 hours. A new link does not revoke earlier ones.
+- **Redemption:** opening a link shows a confirm page naming the User; only confirming spends the token, so mail scanners that prefetch it cannot. A link works once. A used or expired link, or one whose User was removed, leads to the sign-in page with the address filled in; removing a User deletes their outstanding links.
+- **After sign-in:** an emailed link returns to the same-origin relative path it was requested from, and an issued link to the console home. Confirming replaces the browser's current session and leaves the User's other sessions alone.
+- **Tests:** end-to-end tests sign in with `haku sign-in-link`, so they need no SMTP server.
+
 ## Domains
 
 Every domain admitted to mail routing has one row in the registry's `domains` table. It references its owning instance, and the routing view projects that relationship.
