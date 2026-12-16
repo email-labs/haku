@@ -1,0 +1,100 @@
+app = "haku-mail"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 10
+
+[build]
+  dockerfile = "deploy/docker/services.Dockerfile"
+  build-target = "fly"
+
+[deploy]
+  release_command = "migrate"
+
+[env]
+  HAKU_EDGE_HOSTNAME = "mail.example.net"
+  HAKU_EDGE_JMAP_ORIGIN = "https://mail.example.net"
+  HAKU_EDGE_PROXY_PROTOCOL = "true"
+  # Fly Proxy's source range for connections to Machines.
+  HAKU_EDGE_PROXY_TRUSTED_NETWORKS = "172.16.0.0/16"
+  HAKU_EDGE_SMTP_BIND = "0.0.0.0:2525"
+  HAKU_EDGE_SUBMISSIONS_BIND = "0.0.0.0:2465"
+  HAKU_EDGE_SUBMISSION_BIND = "0.0.0.0:2587"
+  HAKU_EDGE_IMAP_TLS_BIND = "0.0.0.0:1993"
+  HAKU_EDGE_IMAP_BIND = "127.0.0.1:1143"
+  HAKU_EDGE_JMAP_BIND = "0.0.0.0:8080"
+  HAKU_COMPUTE_BIND = "127.0.0.1:8081"
+  HAKU_COMPUTE_URL = "http://127.0.0.1:8081"
+  HAKU_INSTANCE_DIRECTORY = "/data/haku"
+  HAKU_MESSAGE_DIRECTORY = "/data/haku/messages"
+  HAKU_TLS_CERTIFICATE = "/run/haku-edge/chain.pem"
+  HAKU_TLS_KEY = "/run/haku-edge/key.pem"
+  HAKU_SENDING_CONFIG = "/run/haku-worker/connections.json"
+
+[mounts]
+  source = "haku_data"
+  destination = "/data"
+
+# Fly Proxy must add the client address and leave TLS to Edge, including STARTTLS.
+[[services]]
+  protocol = "tcp"
+  internal_port = 2525
+  auto_stop_machines = "off"
+  [[services.ports]]
+    port = 25
+    handlers = ["proxy_proto"]
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 2465
+  auto_stop_machines = "off"
+  [[services.ports]]
+    port = 465
+    handlers = ["proxy_proto"]
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 2587
+  auto_stop_machines = "off"
+  [[services.ports]]
+    port = 587
+    handlers = ["proxy_proto"]
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 1993
+  auto_stop_machines = "off"
+  [[services.ports]]
+    port = 993
+    handlers = ["proxy_proto"]
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 8080
+  auto_stop_machines = "off"
+  [[services.ports]]
+    port = 443
+    handlers = ["proxy_proto"]
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

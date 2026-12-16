@@ -11,6 +11,10 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Validate the Fly.io Deployment Template
+        run: |
+          python3 deploy/fly/check-config.py
+          bash -n deploy/fly/start.sh
       - name: Install Himalaya
         run: |
           curl --silent --show-error --fail --location --output "$RUNNER_TEMP/himalaya.tgz" \
@@ -24,6 +28,8 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Check inbound mail, IMAP and Test Send through Docker Compose
         run: deploy/docker/test.sh
+      - name: Build the Fly.io image
+        run: docker build --file deploy/docker/services.Dockerfile --target fly .
 
   jmap-test-suite:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm

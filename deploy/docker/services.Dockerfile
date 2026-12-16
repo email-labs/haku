@@ -39,3 +39,26 @@ FROM gcr.io/distroless/cc-debian13:nonroot AS relay
 COPY --from=build /out/healthcheck /usr/local/bin/healthcheck
 COPY --from=build /out/haku-relay /usr/local/bin/haku-relay
 ENTRYPOINT ["/usr/local/bin/haku-relay"]
+
+# Fly Volumes attach to one Machine, so these binaries share one image there.
+FROM oven/bun:1.4.5-slim AS bun
+
+FROM debian:trixie-slim AS fly
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates postgresql-client util-linux \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system haku-messages \
+    && useradd --system --user-group haku-compute \
+    && useradd --system --user-group haku-edge \
+    && useradd --system --user-group haku-worker
+WORKDIR /app
+COPY package.json bun.lock ./
+COPY apps/api apps/api
+RUN bun install --frozen-lockfile --ignore-scripts
+COPY --from=build /out/healthcheck /out/haku-edge /out/haku-compute /out/haku-worker /usr/local/bin/
+COPY deploy/docker/registry-roles.sql /app/registry-roles.sql
+COPY deploy/fly/start.sh /usr/local/bin/haku-fly
+WORKDIR /app/apps/api
+ENTRYPOINT ["/usr/local/bin/haku-fly"]
+CMD ["serve"]

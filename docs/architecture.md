@@ -56,6 +56,7 @@ haku/
 │   └── telemetry/      # Logging and redaction
 ├── deploy/
 │   ├── docker/         # Docker Compose, the default self-hosted setup
+│   ├── fly/            # Fly.io Deployment Template
 │   ├── cloudflare/     # Cloudflare target, used by Haku Cloud
 │   └── aws/            # AWS target for self-hosters
 ├── Cargo.toml          # Cargo workspace

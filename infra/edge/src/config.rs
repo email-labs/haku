@@ -9,7 +9,7 @@ use haku_telemetry::logging::Logging;
 use reqwest::Url;
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::tls::CertificateFiles;
+use crate::{proxy_protocol::ProxyProtocol, tls::CertificateFiles};
 
 /// Edge's token for Compute is 32 random bytes encoded in hex.
 const EDGE_SECRET_LENGTH: usize = 64;
@@ -32,6 +32,8 @@ pub(crate) struct Config {
     pub(crate) jmap_origin: String,
     pub(crate) compute_url: Url,
     pub(crate) edge_secret: SecretString,
+    /// Require a PROXY v1 header on listeners behind a trusted TCP proxy.
+    pub(crate) proxy_protocol: ProxyProtocol,
     pub(crate) max_message_size: u64,
     pub(crate) certificate_files: CertificateFiles,
     pub(crate) logging: Logging,
@@ -104,11 +106,30 @@ impl Config {
             jmap_origin,
             compute_url,
             edge_secret,
+            proxy_protocol: proxy_protocol()?,
             max_message_size,
             certificate_files,
             logging,
         })
     }
+}
+
+fn proxy_protocol() -> Result<ProxyProtocol> {
+    let enabled = optional_setting("HAKU_EDGE_PROXY_PROTOCOL")?
+        .as_deref()
+        .unwrap_or("false")
+        .parse::<bool>()
+        .context("HAKU_EDGE_PROXY_PROTOCOL must be true or false")?;
+    if !enabled {
+        return Ok(ProxyProtocol::Disabled);
+    }
+    let networks = setting("HAKU_EDGE_PROXY_TRUSTED_NETWORKS")?;
+    let networks = networks
+        .split(',')
+        .map(|network| network.trim().parse())
+        .collect::<Result<Vec<_>, _>>()
+        .context("HAKU_EDGE_PROXY_TRUSTED_NETWORKS must be a comma-separated list of IP CIDRs")?;
+    Ok(ProxyProtocol::Trusted(networks.into()))
 }
 
 /// Checks the public JMAP origin: a scheme, host and optional port, nothing more.

@@ -56,6 +56,21 @@ needs read access to both files.
 Set `HAKU_EDGE_JMAP_ORIGIN` to the shared hostname's HTTPS origin. Forward
 JMAP traffic to the loopback JMAP port using TLS.
 
+## Edge behind a TCP proxy
+
+Edge uses the TCP peer address by default. To enable PROXY v1 on the SMTP,
+Submission, IMAPS and JMAP listeners, set `HAKU_EDGE_PROXY_PROTOCOL=true` on
+the Edge service and set `HAKU_EDGE_PROXY_TRUSTED_NETWORKS` to a
+comma-separated list of IPv4 or IPv6 CIDRs for the proxy's socket source
+addresses. For example, `192.0.2.10/32,2001:db8::10/128`. Include only networks
+that can be used exclusively by trusted proxies.
+
+Edge requires a valid header from a peer in a configured network. A
+`PROXY UNKNOWN` header keeps the socket peer address. Connections from other
+peers go directly to the mail or TLS protocol and retain their socket peer
+address, regardless of any bytes they send. The plaintext IMAP listener always
+uses the socket peer address.
+
 ## Prebuilt Edge and Compute
 
 CI publishes Linux amd64 images to GitHub Container Registry after pushes to

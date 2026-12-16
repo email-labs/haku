@@ -77,6 +77,7 @@ Start Edge in another terminal with the same `HAKU_EDGE_SECRET` as Compute.
 
 | Edge setting | Value |
 | --- | --- |
+| `HAKU_EDGE_PROXY_PROTOCOL` | Optional. Set to `true` to require a PROXY v1 header before SMTP, IMAP or JMAP traffic. Every Edge listener must then be reachable only through a trusted proxy. Defaults to `false`. |
 | `HAKU_EDGE_SMTP_BIND` | Inbound SMTP listener address, for example `127.0.0.1:2525` |
 | `HAKU_EDGE_SUBMISSION_BIND` | SMTP Submission STARTTLS listener address, for example `127.0.0.1:2587` |
 | `HAKU_EDGE_SUBMISSIONS_BIND` | SMTP Submission implicit TLS listener address, for example `127.0.0.1:2465` |

@@ -12,6 +12,8 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
+use crate::proxy_protocol::ProxyProtocol;
+
 /// Maximum handshakes and completed connections waiting for the HTTP server.
 const MAX_PENDING: usize = 128;
 /// Time allowed for a client to complete its TLS handshake.
@@ -24,22 +26,28 @@ pub(crate) struct JmapTlsListener {
     listener: TcpListener,
     slots: Arc<Semaphore>,
     tls: TlsAcceptor,
+    proxy_protocol: ProxyProtocol,
     pending: mpsc::Receiver<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
     ready: mpsc::Sender<(TlsStream<tokio::net::TcpStream>, SocketAddr)>,
 }
 
 impl JmapTlsListener {
-    pub(crate) fn new(listener: TcpListener, tls: TlsAcceptor) -> Self {
+    pub(crate) fn new(
+        listener: TcpListener,
+        tls: TlsAcceptor,
+        proxy_protocol: ProxyProtocol,
+    ) -> Self {
         let (ready, pending) = mpsc::channel(MAX_PENDING);
         Self {
             listener,
             slots: Arc::new(Semaphore::new(MAX_PENDING)),
             tls,
+            proxy_protocol,
             pending,
             ready,
         }
     }
-    fn spawn_handshake(&self, stream: tokio::net::TcpStream, peer: SocketAddr) {
+    fn spawn_handshake(&self, mut stream: tokio::net::TcpStream, peer: SocketAddr) {
         let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() else {
             tracing::debug!(
                 event = "jmap_tls.handshakes_saturated",
@@ -49,8 +57,16 @@ impl JmapTlsListener {
         };
         let tls = self.tls.clone();
         let ready = self.ready.clone();
+        let header = self.proxy_protocol.header_from(peer);
         tokio::spawn(async move {
             let _slot = slot;
+            let peer = match header.peer(&mut stream).await {
+                Ok(peer) => peer,
+                Err(error) => {
+                    tracing::debug!(event = "jmap_tls.proxy_header_failed", %error, "cannot read PROXY header");
+                    return;
+                }
+            };
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await {
                 Ok(Ok(stream)) => {
                     if ready.send((stream, peer)).await.is_err() {

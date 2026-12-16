@@ -326,7 +326,11 @@ mod tests {
             HeaderValue::from_static("https://mail.example.test"),
             crate::sign_in::SignInLimits::default(),
         );
-        let listener = crate::jmap_tls::JmapTlsListener::new(listener, certificates.acceptor()?);
+        let listener = crate::jmap_tls::JmapTlsListener::new(
+            listener,
+            certificates.acceptor()?,
+            crate::proxy_protocol::ProxyProtocol::Disabled,
+        );
         tokio::spawn(async move {
             axum::serve(
                 listener,
