@@ -62,6 +62,7 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 - `rustfmt`, Clippy, Cargo tests and native builds of Edge and Compute.
 - The `wasm32-unknown-unknown` build of `crates/core` and `crates/protocol`.
 - oxfmt, oxlint and the TypeScript type check.
+- Axe accessibility checks of every `/design` page in light and dark. From `apps/www`, run `bun run playwright install chromium` once and `bun run test:a11y` to build and audit the site.
 - The Drizzle migrations, with the Rust services' PostgreSQL queries checked against the migrated schema.
 - Rust dependency licenses, advisories and bans with `cargo-deny`, including dependency bans specific to the portable crates.
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).

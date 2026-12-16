@@ -510,7 +510,7 @@ export function ConsoleDemo() {
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset className="min-w-0">
+      <SidebarInset render={<div />} className="min-w-0">
         <div className="flex h-12 items-center border-b border-border px-4 md:hidden">
           <SidebarTrigger />
         </div>

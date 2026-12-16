@@ -1,0 +1,27 @@
+name: www
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  accessibility:
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Verify the audit includes every design route
+        run: bun run test test/site.test.tsx -t "lists every design route"
+        working-directory: apps/www
+      - run: bun run playwright install --with-deps chromium
+        working-directory: apps/www
+      - run: bun run test:a11y
+        working-directory: apps/www
