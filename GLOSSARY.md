@@ -37,8 +37,12 @@ The **User** who administers a **Self-hosted Haku** deployment, across all its *
 _Avoid_: Operator, superuser, root
 
 **Transactional Email**:
-Email the **Control Plane** sends to **Users**, such as sign-in links, over an SMTP server the deployment configures. It never passes through the **Relay Pool**.
+Email the **Control Plane** sends to **Users**, such as **Sign-in Links**, over an SMTP server the deployment configures. It never passes through the **Relay Pool**.
 _Avoid_: Notification email, system mail
+
+**Sign-in Link**:
+A single-use, expiring URL that signs a **User** in once they confirm it, either emailed to them or issued by an **Administrator**.
+_Avoid_: Magic link, login link
 
 ## Mail
 
