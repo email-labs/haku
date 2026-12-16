@@ -9,6 +9,7 @@ mod expiry;
 mod imap;
 mod jmap;
 mod outbox;
+mod record_checks;
 mod routing;
 mod status;
 mod storage_quotas;
@@ -107,7 +108,7 @@ async fn main() -> Result<()> {
         credential_cache: jmap::CredentialCache::new(&credential_cache_key),
         dkim: dkim::DkimService::new(
             config.key_encryption_key,
-            dns_resolver,
+            dns_resolver.clone(),
             config.dkim_retention,
         ),
         routing_revision: routing::listen(
@@ -129,6 +130,7 @@ async fn main() -> Result<()> {
     tokio::spawn(expiry::run(Arc::clone(&compute)));
     let application = router(
         compute,
+        dns_resolver,
         config.control_plane_secret,
         config.edge_secret,
         config.worker_secret,
@@ -145,6 +147,7 @@ async fn main() -> Result<()> {
 /// Builds the HTTP routes: the control plane's, behind its secret, and Edge's, behind Edge's secret.
 fn router(
     compute: Arc<Compute>,
+    dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
     control_plane_secret: SecretString,
     edge_secret: SecretString,
     worker_secret: SecretString,
@@ -163,6 +166,7 @@ fn router(
             DKIM_PATH,
             post(dkim::dkim).layer(DefaultBodyLimit::max(dkim::DKIM_BODY_LIMIT)),
         )
+        .merge(record_checks::routes(dns_resolver))
         .route(
             haku_contract::PREPARE_TEST_SEND_PATH,
             post(test_send::prepare),
@@ -412,28 +416,45 @@ mod tests {
     use secrecy::{ExposeSecret, SecretString};
 
     use axum::http::{HeaderMap, HeaderValue};
+    use haku_auth::dns::testing::FakeDns;
     use haku_contract::{
-        DKIM_PATH, PREPARE_TEST_SEND_PATH, RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER,
-        SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
+        CHECK_RECORDS_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH, RELEASE_TEST_SEND_PATH,
+        REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
+    use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::{MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
 
-    /// The status line Compute answers a bodiless `POST` to `path` with, for a bearer token.
-    async fn post_status(
+    async fn post(
         address: std::net::SocketAddr,
         path: &str,
-        token: &str,
+        token: Option<&str>,
+        body: Option<&str>,
     ) -> anyhow::Result<String> {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
+        let authorization = token.map_or_else(String::new, |token| {
+            format!("Authorization: Bearer {token}\r\n")
+        });
+        let content_type = body.map_or("", |_| "Content-Type: application/json\r\n");
+        let body = body.unwrap_or_default();
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: compute\r\nAuthorization: Bearer {token}\r\n\
-             Content-Length: 0\r\nConnection: close\r\n\r\n"
+            "POST {path} HTTP/1.1\r\nHost: compute\r\n{authorization}{content_type}\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
         );
         stream.write_all(request.as_bytes()).await?;
         let mut response = String::new();
         stream.read_to_string(&mut response).await?;
+        Ok(response)
+    }
+
+    async fn post_status(
+        address: std::net::SocketAddr,
+        path: &str,
+        token: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let response = post(address, path, token, None).await?;
         Ok(response.lines().next().unwrap_or_default().to_owned())
     }
 
@@ -445,6 +466,7 @@ mod tests {
         let worker = "a".repeat(64);
         let application = router(
             compute,
+            FakeDns::default(),
             SecretString::from(control_plane.clone()),
             SecretString::from(edge.clone()),
             SecretString::from(worker.clone()),
@@ -453,9 +475,19 @@ mod tests {
         let address = listener.local_addr()?;
         tokio::spawn(async move { axum::serve(listener, application).await });
 
+        assert_eq!(
+            post_status(address, CHECK_RECORDS_PATH, None).await?,
+            "HTTP/1.1 401 Unauthorized",
+        );
         let missing_json = "HTTP/1.1 415 Unsupported Media Type";
         for (path, allowed, denied, handler_status) in [
             (DKIM_PATH, &control_plane, [&edge, &worker], missing_json),
+            (
+                CHECK_RECORDS_PATH,
+                &control_plane,
+                [&edge, &worker],
+                missing_json,
+            ),
             (
                 PREPARE_TEST_SEND_PATH,
                 &control_plane,
@@ -483,18 +515,109 @@ mod tests {
         ] {
             for token in denied {
                 assert_eq!(
-                    post_status(address, path, token).await?,
+                    post_status(address, path, Some(token)).await?,
                     "HTTP/1.1 401 Unauthorized",
                     "unexpected status from {path} for another caller"
                 );
             }
             // The authorized caller reaches the handler, which requires request data.
             assert_eq!(
-                post_status(address, path, allowed).await?,
+                post_status(address, path, Some(allowed)).await?,
                 handler_status,
                 "unexpected status from {path} for its authorized caller"
             );
         }
+        Ok(())
+    }
+
+    const OWNERSHIP_NAME: &str = "_haku.example.test";
+    const OWNERSHIP_VALUE: &str = "haku-verification=claim-token";
+
+    async fn check_records(dns: FakeDns) -> anyhow::Result<Value> {
+        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let control_plane = "c".repeat(64);
+        let application = router(
+            compute,
+            dns,
+            SecretString::from(control_plane.clone()),
+            SecretString::from("e".repeat(64)),
+            SecretString::from("a".repeat(64)),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, application).await });
+
+        let request = json!({
+            "instance_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "domain": "example.test",
+            "token": "claim-token",
+        });
+        let response = post(
+            address,
+            CHECK_RECORDS_PATH,
+            Some(&control_plane),
+            Some(&request.to_string()),
+        )
+        .await?;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let (_, body) = response
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| anyhow::anyhow!("Compute returned no body"))?;
+        Ok(serde_json::from_str(body)?)
+    }
+
+    #[tokio::test]
+    async fn record_check_passes_if_any_txt_record_matches_after_joining_its_strings()
+    -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.publish(
+            OWNERSHIP_NAME,
+            vec![
+                vec![b"another-record".to_vec()],
+                vec![b"haku-verification=".to_vec(), b"claim-token".to_vec()],
+            ],
+        );
+        assert_eq!(
+            check_records(dns).await?,
+            json!([{
+                "type": "TXT",
+                "name": OWNERSHIP_NAME,
+                "expected_value": OWNERSHIP_VALUE,
+                "found_value": OWNERSHIP_VALUE,
+                "result": "passes",
+            }]),
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn record_check_reports_missing_when_no_txt_is_published() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.withdraw(OWNERSHIP_NAME);
+        let records = check_records(dns).await?;
+        assert_eq!(records[0]["result"], "missing");
+        assert_eq!(records[0]["found_value"], Value::Null);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn record_check_reports_the_published_txt_when_the_token_differs() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        let published = "haku-verification=CLAIM-TOKEN";
+        dns.publish(OWNERSHIP_NAME, vec![vec![published.as_bytes().to_vec()]]);
+        let records = check_records(dns).await?;
+        assert_eq!(records[0]["result"], "mismatched");
+        assert_eq!(records[0]["found_value"], published);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn record_check_reports_unknown_when_dns_cannot_answer() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.fail(OWNERSHIP_NAME);
+        let records = check_records(dns).await?;
+        assert_eq!(records[0]["result"], "unknown");
+        assert_eq!(records[0]["found_value"], Value::Null);
         Ok(())
     }
 

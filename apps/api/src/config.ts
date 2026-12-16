@@ -45,7 +45,7 @@ const computeUrl = Schema.URLFromString.check(
 /** The private origin of Compute, which the control-plane commands call. */
 export const computeUrlSetting = setting("HAKU_COMPUTE_URL", computeUrl);
 
-/** The control-plane token that Compute accepts for mail account, DKIM and Test Send operations. */
+/** The token Compute accepts for control-plane operations. */
 export const controlPlaneSecretSetting = setting(
   "HAKU_CONTROL_PLANE_SECRET",
   Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),

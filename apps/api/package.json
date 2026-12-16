@@ -9,6 +9,7 @@
     "sending": "bun src/sending.ts",
     "seed": "bun src/seed.ts",
     "dkim": "bun src/dkim.ts",
+    "domain": "bun src/domain.ts",
     "typecheck": "tsc --noEmit",
     "format:check": "oxfmt --check src drizzle.config.ts package.json tsconfig.json",
     "lint": "oxlint --type-aware src drizzle.config.ts",

@@ -52,6 +52,7 @@ impl DnsLookupError {
 }
 
 /// Looks up TXT and MX records through Hickory, with caching turned off.
+#[derive(Clone)]
 pub struct HickoryDnsResolver {
     resolver: TokioResolver,
 }

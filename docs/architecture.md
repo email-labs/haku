@@ -93,9 +93,11 @@ Users sign in to the console with a **Sign-in Link**. It is either emailed as **
 
 ## Domains
 
-Every domain admitted to mail routing has one row in the registry's `domains` table. It references its owning instance, and the routing view projects that relationship.
+An Administrator uses [`domain claim`](../apps/api/README.md#claim-and-check-a-domain) to get the Required Records for a Domain and an Instance. The Platform Registry's `domain_claims` table stores a stable ownership token for the pair. The Administrator publishes that token as `haku-verification=<token>` in a TXT record at `_haku.<domain>`.
 
-A domain is verified by at most one instance across the whole platform. Verification is proven through DNS, and when another instance proves ownership of an already verified domain, the domain moves to that instance and the previous one loses it.
+Compute looks up Required Records when the Administrator runs `domain claim` or `domain check`. Each lookup reports the expected value, the value found and whether the record passes, is missing, mismatches or is unknown because the lookup failed. Compute returns those results to the API command. On `domain check`, the command replaces the pair's previous results and timestamps in `record_checks`.
+
+When the ownership TXT passes on `domain check`, the command admits the Domain to `domains` in the same transaction that saves the results. The `domain_routes` view projects that Domain's owning Instance. The claim remains available for later checks, and later results leave existing routing in place. The command refuses a claim for a Domain already held by another Instance without identifying its owner. Moves between Instances are deferred ([#259](https://github.com/hotkeyemail/haku/issues/259)).
 
 Compute uses fresh DNS lookups for Record Checks. Set `HAKU_DNS_SERVER` on Compute to use one name server for these lookups. By default, Compute uses the system's name servers.
 

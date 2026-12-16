@@ -71,6 +71,21 @@ write, rerun with the same instance and address once it is available. The seed
 keeps the original password on retries and rejects domains owned by another
 instance.
 
+## Claim and check a Domain
+
+Use the Platform Registry URL, Compute URL and control-plane secret from the
+seed settings above. The Instance must already exist. Use a registry role with
+write access to `domain_claims`, `record_checks` and `domains`.
+
+```sh
+bun run --cwd apps/api domain claim --instance "$instance_id" --domain example.net
+bun run --cwd apps/api domain check --instance "$instance_id" --domain example.net
+```
+
+Publish the TXT name and expected value printed by `claim` before running
+`check`. Both commands print JSON. A check saves the latest Record Checks and
+admits the Domain to mail routing once its ownership TXT passes.
+
 ## Receive a message
 
 Start Edge in another terminal with the same `HAKU_EDGE_SECRET` as Compute.
