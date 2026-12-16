@@ -42,7 +42,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | UI | React | Candidate |
 | Routing and application framework | TanStack Start | Candidate |
 | Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML |
-| Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the provisional address `infra.hotkey.email`, with `X-Robots-Tag: noindex` until a permanent domain exists | Candidate; the host and the provisional address are recorded in [#173](https://github.com/hotkeyemail/haku/issues/173) and change with one config edit |
+| Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the account's `workers.dev` address, with `X-Robots-Tag: noindex` until a permanent domain exists | Candidate; the host and the address are recorded in [#173](https://github.com/hotkeyemail/haku/issues/173) and change with one config edit |
 | Website pages | MDX through `@mdx-js/rollup`, as a Vite plugin; each `.mdx` page is a route component | Candidate |
 | Server state | TanStack Query | Candidate |
 | UI primitives | Base UI | Candidate |
