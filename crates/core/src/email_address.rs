@@ -64,7 +64,7 @@ impl FromStr for EmailAddress {
                         byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&byte)
                     })
             })
-            || !domain.split('.').all(valid_domain_label)
+            || !is_domain_name(domain)
         {
             return Err(InvalidEmailAddress);
         }
@@ -73,6 +73,14 @@ impl FromStr for EmailAddress {
             domain.to_ascii_lowercase()
         )))
     }
+}
+
+/// Checks the ASCII DNS name syntax used for mail domains, without a trailing dot.
+#[must_use]
+pub fn is_domain_name(name: &str) -> bool {
+    // RFC 1035 allows 255 wire octets, including the root and label lengths.
+    const MAX_DOMAIN_LENGTH: usize = 253;
+    name.len() <= MAX_DOMAIN_LENGTH && name.split('.').all(valid_domain_label)
 }
 
 /// RFC 1035 labels are limited to 63 octets.

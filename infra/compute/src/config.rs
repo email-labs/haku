@@ -7,6 +7,7 @@ use haku_auth::dkim::KeyEncryptionKey;
 use haku_contract::{
     DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_WINDOW_DAYS_LIMIT,
 };
+use haku_core::email_address::is_domain_name;
 use haku_storage::{RetentionSeconds, SendingLimits};
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
@@ -35,6 +36,7 @@ pub(crate) struct Config {
     pub(crate) instance_directory: PathBuf,
     pub(crate) control_plane_secret: SecretString,
     pub(crate) edge_secret: SecretString,
+    pub(crate) edge_hostname: String,
     pub(crate) worker_secret: SecretString,
     pub(crate) max_message_size: u64,
     pub(crate) sending_limits: SendingLimits,
@@ -63,6 +65,11 @@ impl Config {
         let instance_directory = PathBuf::from(setting("HAKU_INSTANCE_DIRECTORY")?);
         let control_plane_secret = service_secret("HAKU_CONTROL_PLANE_SECRET")?;
         let edge_secret = service_secret("HAKU_EDGE_SECRET")?;
+        let edge_hostname = setting("HAKU_EDGE_HOSTNAME")?;
+        ensure!(
+            is_domain_name(edge_hostname.strip_suffix('.').unwrap_or(&edge_hostname)),
+            "HAKU_EDGE_HOSTNAME must be a domain name"
+        );
         ensure!(
             edge_secret.expose_secret() != control_plane_secret.expose_secret(),
             "HAKU_EDGE_SECRET must differ from HAKU_CONTROL_PLANE_SECRET"
@@ -103,6 +110,7 @@ impl Config {
             instance_directory,
             control_plane_secret,
             edge_secret,
+            edge_hostname,
             worker_secret,
             max_message_size,
             sending_limits,

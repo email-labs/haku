@@ -27,49 +27,72 @@ const CHECK_RECORDS_BODY_LIMIT: usize = 4 * 1024;
 const MAX_DNS_NAME_LENGTH: usize = 253;
 const OWNERSHIP_LABEL_PREFIX: &str = "_haku.";
 
-/// Builds the Record Check route with the configured DNS resolver.
+struct RecordChecks<R> {
+    compute: Arc<Compute>,
+    dns: R,
+    edge_hostname: String,
+}
+
+/// Builds the Record Check route with the configured DNS resolver and Edge hostname.
 pub(crate) fn routes<S: Clone + Send + Sync + 'static, R: DnsResolver + 'static>(
     compute: Arc<Compute>,
     dns: R,
+    edge_hostname: String,
 ) -> Router<S> {
     Router::new()
         .route(
             CHECK_RECORDS_PATH,
             post(check_records::<R>).layer(DefaultBodyLimit::max(CHECK_RECORDS_BODY_LIMIT)),
         )
-        .with_state((compute, Arc::new(dns)))
+        .with_state(Arc::new(RecordChecks {
+            compute,
+            dns,
+            edge_hostname,
+        }))
 }
 
 async fn check_records<R: DnsResolver>(
-    State((compute, dns)): State<(Arc<Compute>, Arc<R>)>,
+    State(state): State<Arc<RecordChecks<R>>>,
     Json(request): Json<CheckRecordsRequest>,
 ) -> Result<Json<Vec<RecordCheck>>, StatusCode> {
     // Apply the same domain syntax as Mail Account routing.
     let address = format!("x@{}", request.domain)
         .parse::<EmailAddress>()
         .map_err(|_invalid_domain| StatusCode::BAD_REQUEST)?;
-    let name = format!("{OWNERSHIP_LABEL_PREFIX}{}", address.domain());
+    let domain = address.domain();
+    let name = format!("{OWNERSHIP_LABEL_PREFIX}{domain}");
     if name.len() > MAX_DNS_NAME_LENGTH {
         return Err(StatusCode::BAD_REQUEST);
     }
     let expected_value = format!("haku-verification={}", request.token);
-    let (ownership_lookup, dkim_checks) = tokio::join!(
-        dns.txt_records(&name),
+    let (ownership_lookup, mx_lookup, dkim_checks) = tokio::join!(
+        state.dns.txt_records(&name),
+        state.dns.mx_hosts(domain),
         check_dkim_records(
-            &compute,
-            dns.as_ref(),
+            &state.compute,
+            &state.dns,
             InstanceId::from(request.instance_id),
-            address.domain()
+            domain,
         ),
     );
-    let (result, found_value) = check_txt(ownership_lookup, &expected_value);
-    let mut records = vec![RecordCheck {
-        record_type: RequiredRecordType::Txt,
-        name,
-        found_value,
-        expected_value,
-        result,
-    }];
+    let (txt_result, txt_found) = check_txt(ownership_lookup, &expected_value);
+    let (mx_result, mx_found) = check_mx(mx_lookup, &state.edge_hostname);
+    let mut records = vec![
+        RecordCheck {
+            record_type: RequiredRecordType::Txt,
+            name,
+            found_value: txt_found,
+            expected_value,
+            result: txt_result,
+        },
+        RecordCheck {
+            record_type: RequiredRecordType::Mx,
+            name: domain.to_owned(),
+            found_value: mx_found,
+            expected_value: state.edge_hostname.clone(),
+            result: mx_result,
+        },
+    ];
     records.extend(dkim_checks?);
     Ok(Json(records))
 }
@@ -150,4 +173,27 @@ fn check_txt(
 fn found_txt(chunks: &[Vec<u8>]) -> String {
     // DNS TXT strings can contain binary bytes. PostgreSQL text cannot hold NUL.
     String::from_utf8_lossy(&chunks.concat()).replace('\0', "\\0")
+}
+
+fn check_mx(
+    lookup: Result<Vec<String>, DnsLookupError>,
+    expected: &str,
+) -> (RecordCheckResult, Option<String>) {
+    match lookup {
+        Err(_lookup_failure) => (RecordCheckResult::Unknown, None),
+        Ok(hosts) if hosts.is_empty() => (RecordCheckResult::Missing, None),
+        Ok(hosts) => {
+            let expected = expected.strip_suffix('.').unwrap_or(expected);
+            let matching = hosts.iter().find(|host| {
+                host.strip_suffix('.')
+                    .unwrap_or(host)
+                    .eq_ignore_ascii_case(expected)
+            });
+            if let Some(host) = matching {
+                (RecordCheckResult::Passes, Some(host.clone()))
+            } else {
+                (RecordCheckResult::Mismatched, hosts.into_iter().next())
+            }
+        }
+    }
 }

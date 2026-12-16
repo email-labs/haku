@@ -18,6 +18,7 @@ Start Compute in another terminal. Its PostgreSQL role needs `SELECT` on
 | `HAKU_INSTANCE_DIRECTORY` | Path to a private, persistent data directory writable by Compute |
 | `HAKU_CONTROL_PLANE_SECRET` | Shared random token, generated with `openssl rand -hex 32` |
 | `HAKU_EDGE_SECRET` | Edge's own random token, generated the same way |
+| `HAKU_EDGE_HOSTNAME` | Same hostname as Edge. Compute uses it as the expected MX host, for example `mx.example.test` |
 | `HAKU_WORKER_SECRET` | A separate random token shared with Worker, generated the same way |
 | `HAKU_MAX_MESSAGE_SIZE` | Optional; largest message in octets, 25 MB by default |
 | `HAKU_MAIL_ACCOUNT_DAILY_RECIPIENT_LIMIT` | Optional, rolling per-Mail Account recipient quota. Defaults to 500. |
@@ -82,9 +83,12 @@ bun run --cwd apps/api domain claim --instance "$instance_id" --domain example.n
 bun run --cwd apps/api domain check --instance "$instance_id" --domain example.net
 ```
 
-Publish the TXT name and expected value printed by `claim` before running
-`check`. Both commands print JSON. A check saves the latest Record Checks and
-admits the Domain to mail routing once its ownership TXT passes.
+Publish the ownership TXT and MX records printed by `claim` before running
+`check`. Both commands print JSON and save the MX Record Check. The `check`
+command also saves the ownership TXT result and admits the Domain to mail
+routing when that record passes. Once the Domain is admitted, `check` also
+prints and saves the Record Check for each DKIM selector that should be
+published.
 
 ## Receive a message
 

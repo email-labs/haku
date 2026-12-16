@@ -131,6 +131,7 @@ async fn main() -> Result<()> {
     let application = router(
         compute,
         dns_resolver,
+        config.edge_hostname,
         config.control_plane_secret,
         config.edge_secret,
         config.worker_secret,
@@ -148,10 +149,12 @@ async fn main() -> Result<()> {
 fn router(
     compute: Arc<Compute>,
     dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
+    edge_hostname: String,
     control_plane_secret: SecretString,
     edge_secret: SecretString,
     worker_secret: SecretString,
 ) -> Router {
+    let record_checks = record_checks::routes(Arc::clone(&compute), dns_resolver, edge_hostname);
     let control_plane = Router::new()
         .route(
             CREATE_MAIL_ACCOUNT_PATH,
@@ -166,7 +169,7 @@ fn router(
             DKIM_PATH,
             post(dkim::dkim).layer(DefaultBodyLimit::max(dkim::DKIM_BODY_LIMIT)),
         )
-        .merge(record_checks::routes(Arc::clone(&compute), dns_resolver))
+        .merge(record_checks)
         .route(
             haku_contract::PREPARE_TEST_SEND_PATH,
             post(test_send::prepare),
@@ -472,6 +475,7 @@ mod tests {
         let application = router(
             compute,
             FakeDns::default(),
+            EDGE_HOSTNAME.to_owned(),
             SecretString::from(control_plane.clone()),
             SecretString::from(edge.clone()),
             SecretString::from(worker.clone()),
@@ -540,6 +544,7 @@ mod tests {
     const DOMAIN: &str = "example.test";
     const CLAIM_INSTANCE: Uuid = Uuid::from_u128(1);
     const DKIM_KEK_ID: &str = "test-kek";
+    const EDGE_HOSTNAME: &str = "mx.example.test";
 
     async fn record_check_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
         let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
@@ -568,6 +573,7 @@ mod tests {
         let application = router(
             compute,
             dns,
+            EDGE_HOSTNAME.to_owned(),
             SecretString::from(control_plane.clone()),
             SecretString::from("e".repeat(64)),
             SecretString::from("a".repeat(64)),
@@ -764,14 +770,14 @@ mod tests {
             return Ok(());
         };
         assert_eq!(
-            records,
-            json!([{
+            records[0],
+            json!({
                 "type": "TXT",
                 "name": OWNERSHIP_NAME,
                 "expected_value": OWNERSHIP_VALUE,
                 "found_value": OWNERSHIP_VALUE,
                 "result": "passes",
-            }]),
+            }),
         );
         Ok(())
     }
@@ -810,6 +816,65 @@ mod tests {
         };
         assert_eq!(records[0]["result"], "unknown");
         assert_eq!(records[0]["found_value"], Value::Null);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mx_check_passes_if_any_host_matches_ignoring_case_and_trailing_dot()
+    -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.set_mx(
+            "example.test",
+            Some(vec![
+                "other.example.test.".into(),
+                "MX.Example.Test.".into(),
+            ]),
+        );
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
+        assert_eq!(
+            records[1],
+            json!({
+                "type": "MX",
+                "name": "example.test",
+                "expected_value": "mx.example.test",
+                "found_value": "MX.Example.Test.",
+                "result": "passes",
+            }),
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mx_check_reports_mismatched_when_no_host_matches() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.set_mx("example.test", Some(vec!["other.example.test.".into()]));
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
+        assert_eq!(records[1]["result"], "mismatched");
+        assert_eq!(records[1]["found_value"], "other.example.test.");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mx_check_distinguishes_missing_records_from_dns_failure() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.set_mx("example.test", Some(Vec::new()));
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
+        assert_eq!(records[1]["result"], "missing");
+        assert_eq!(records[1]["found_value"], Value::Null);
+
+        let dns = FakeDns::default();
+        dns.set_mx("example.test", None);
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
+        assert_eq!(records[1]["result"], "unknown");
+        assert_eq!(records[1]["found_value"], Value::Null);
         Ok(())
     }
 
