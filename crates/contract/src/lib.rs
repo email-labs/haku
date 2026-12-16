@@ -390,6 +390,8 @@ pub struct CheckRecordsRequest {
 pub enum RequiredRecordType {
     /// TXT record.
     Txt,
+    /// MX record.
+    Mx,
 }
 
 /// The result of looking up a Required Record.

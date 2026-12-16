@@ -28,14 +28,17 @@ const ownershipLabel = "_haku.";
 // RFC 1035's DNS name limit includes the labels added for the ownership record.
 const claimableDomain = domainName.check(Schema.isMaxLength(253 - ownershipLabel.length));
 
-const RecordCheck = Schema.Struct({
-  type: Schema.Literal("TXT"),
+const recordCheckFields = {
   name: Schema.String,
   expected_value: Schema.String,
   found_value: Schema.NullOr(Schema.String),
   result: Schema.Literals(recordCheckResult.enumValues),
-});
-const RecordChecks = Schema.TupleWithRest(Schema.Tuple([RecordCheck]), [RecordCheck]);
+};
+const TxtRecordCheck = Schema.Struct({ type: Schema.Literal("TXT"), ...recordCheckFields });
+const MxRecordCheck = Schema.Struct({ type: Schema.Literal("MX"), ...recordCheckFields });
+const RecordChecks = Schema.TupleWithRest(Schema.Tuple([TxtRecordCheck, MxRecordCheck]), [
+  TxtRecordCheck,
+]);
 
 const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly string[]) {
   const parsed = yield* Effect.try({
@@ -130,9 +133,11 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
   claim: Claim,
   token: string,
   records: typeof RecordChecks.Type,
+  action: Effect.Success<ReturnType<typeof parseCommand>>["action"],
 ) {
   const registry = yield* Registry;
-  const [ownership] = records;
+  const [ownership, mx] = records;
+  const savedRecords = action === "claim" ? [mx] : records;
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
@@ -153,10 +158,11 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
             and(
               eq(recordChecks.domain, claim.domain),
               eq(recordChecks.instanceId, claim.instanceId),
+              action === "claim" ? eq(recordChecks.recordType, "MX") : undefined,
             ),
           );
         yield* transaction.insert(recordChecks).values(
-          records.map((record) => ({
+          savedRecords.map((record) => ({
             ...claim,
             recordType: record.type,
             recordName: record.name,
@@ -165,7 +171,7 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
             result: record.result,
           })),
         );
-        if (ownership.result === "passes") {
+        if (action === "check" && ownership.result === "passes") {
           yield* transaction
             .insert(domains)
             .values({ name: claim.domain, instanceId: claim.instanceId })
@@ -217,11 +223,12 @@ const checkRecords = Effect.fn("checkRecords")(function* (
       (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
     ),
   );
-  const [ownership] = records;
+  const [ownership, mx] = records;
   if (
     ownership.name !== `${ownershipLabel}${claim.domain}` ||
     ownership.expected_value !== `haku-verification=${token}` ||
-    (ownership.result === "passes" && ownership.found_value !== ownership.expected_value)
+    (ownership.result === "passes" && ownership.found_value !== ownership.expected_value) ||
+    mx.name !== claim.domain
   ) {
     return yield* new ComputeRequestFailed({
       message: "Invalid Compute API response for this Domain claim",
@@ -239,11 +246,13 @@ await runCommand(
       if (action === "claim") yield* registerClaim(claim);
       const token = yield* claimToken(claim);
       const records = yield* checkRecords(config, claim, token);
-      if (action === "check") {
-        yield* saveRecordChecks(claim, token, records);
-        return records;
-      }
-      return records.map(({ type, name, expected_value }) => ({ type, name, expected_value }));
+      yield* saveRecordChecks(claim, token, records, action);
+      if (action === "check") return records;
+      return records.map((record) => {
+        if (record.type === "MX") return record;
+        const { type, name, expected_value } = record;
+        return { type, name, expected_value };
+      });
     }).pipe(Effect.provide(registryLayer(url)));
     process.stdout.write(`${JSON.stringify(records, null, 2)}\n`);
   }).pipe(Effect.provide([FetchHttpClient.layer, SecureRandom.layerWebCrypto])),
