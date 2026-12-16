@@ -8,10 +8,10 @@ export function AlertTitles() {
         <AlertTitle>Changes saved</AlertTitle>
       </Alert>
       <Alert variant="info">
-        <AlertTitle>The DNS check found 2 problems</AlertTitle>
+        <AlertTitle>2 Record Checks did not pass</AlertTitle>
         <AlertDescription>
           <ul className="list-inside list-disc">
-            <Text render={<li />}>SPF record is missing</Text>
+            <Text render={<li />}>MX record is missing</Text>
             <Text render={<li />}>DKIM selector haku1 does not resolve</Text>
           </ul>
         </AlertDescription>
