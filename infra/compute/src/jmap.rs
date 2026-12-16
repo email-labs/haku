@@ -46,6 +46,11 @@ use crate::{
 /// The limits Compute enforces and the session advertises.
 pub(crate) const LIMITS: Limits = Limits::DEFAULT;
 
+/// Returns the JMAP limits derived from Compute's configured message size cap.
+const fn limits_for(compute: &Compute) -> Limits {
+    LIMITS.with_max_size_upload(compute.max_message_size)
+}
+
 /// The mail account a request signed in as.
 #[derive(Clone, Debug)]
 struct SignedIn {
@@ -63,11 +68,12 @@ pub(crate) async fn session(
         .get(JMAP_ORIGIN_HEADER)
         .and_then(|origin| origin.to_str().ok())
         .ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?;
+    let limits = limits_for(&compute);
     let session = Session {
         origin,
         username: signed_in.address.as_str(),
         account_id: signed_in.mail_account_id.as_str(),
-        limits: &LIMITS,
+        limits: &limits,
     };
     Ok(no_store(Json(session.to_json()).into_response()))
 }
@@ -120,7 +126,8 @@ async fn api_for(
     let bytes = to_bytes(body, limit.saturating_add(1))
         .await
         .map_err(|body_error| body_read_error(&body_error))?;
-    let request = match parse_request(&bytes, &LIMITS) {
+    let limits = limits_for(compute);
+    let request = match parse_request(&bytes, &limits) {
         Ok(request) => request,
         Err(error) => return Ok(problem_response(StatusCode::BAD_REQUEST, error.problem())),
     };
@@ -131,13 +138,13 @@ async fn api_for(
         registry: Some(&compute.registry),
         instance_id: signed_in.instance_id,
         mail_account_id: &signed_in.mail_account_id,
-        limits: &LIMITS,
+        limits: &limits,
     };
     let session_state = Session {
         origin: "",
         username: signed_in.address.as_str(),
         account_id: signed_in.mail_account_id.as_str(),
-        limits: &LIMITS,
+        limits: &limits,
     }
     .state();
     let response = methods::execute(&mail, request, session_state).await;
@@ -268,15 +275,16 @@ async fn upload_for(
                 "the upload exceeds the server's maxConcurrentUpload limit",
             )
         })?;
-    if declared_content_length(headers).is_some_and(|len| len > LIMITS.max_size_upload) {
+    let max_size_upload = compute.max_message_size;
+    if declared_content_length(headers).is_some_and(|len| len > max_size_upload) {
         return Err(upload_too_large());
     }
-    let limit = usize::try_from(LIMITS.max_size_upload).unwrap_or(usize::MAX);
+    let limit = usize::try_from(max_size_upload).unwrap_or(usize::MAX);
     let bytes = to_bytes(body, limit.saturating_add(1))
         .await
         .map_err(|_body_error| StatusCode::BAD_REQUEST.into_response())?;
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if size > LIMITS.max_size_upload {
+    if size > max_size_upload {
         return Err(upload_too_large());
     }
     let storage_limits = load_storage_limits()
@@ -1027,7 +1035,7 @@ mod tests {
         let mut oversized_headers = HeaderMap::new();
         oversized_headers.insert(
             header::CONTENT_LENGTH,
-            HeaderValue::from_str(&(LIMITS.max_size_upload + 1).to_string())?,
+            HeaderValue::from_str(&(harness.compute.max_message_size + 1).to_string())?,
         );
         let oversized = upload_for(
             &harness.compute,

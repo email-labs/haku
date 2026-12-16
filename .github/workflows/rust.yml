@@ -49,6 +49,10 @@ jobs:
         run: cargo build --locked --bin haku-edge --bin haku-compute --bin haku-worker --bin haku-relay
       - name: Build the portable crates for WebAssembly
         run: cargo build --locked --target wasm32-unknown-unknown -p haku-core -p haku-protocol --all-features
+      - name: Run the WebAssembly smoke test
+        run: |
+          cargo rustc --locked -p haku-protocol --example wasm_smoke --target wasm32-unknown-unknown -- -C link-arg=--export=main
+          bun deploy/cloudflare/wasm-smoke/check.mjs
 
   dependencies:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm

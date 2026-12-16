@@ -15,7 +15,8 @@ use haku_contract::{
 };
 use haku_delivery::relay::RelayClient;
 use haku_jobs::{
-    activation::LoadedConnection, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
+    activation::LoadedConnection, reputation::ReputationPolicy, retry::RetryPolicy,
+    test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
@@ -37,6 +38,7 @@ pub(crate) struct Config {
     pub(crate) relay: Option<RelayClient>,
     pub(crate) instance_claim_limit: NonZeroU32,
     pub(crate) retry: RetryPolicy,
+    pub(crate) reputation_policy: ReputationPolicy,
     pub(crate) diagnostic_retention: Duration,
     pub(crate) compute_url: reqwest::Url,
     pub(crate) compute_secret: SecretString,
@@ -83,6 +85,8 @@ impl Config {
         let instance_claim_limit =
             instance_claim_limit(optional_setting("HAKU_WORKER_INSTANCE_CLAIM_LIMIT")?)?;
         let retry = retry_policy(optional_setting)?;
+        let reputation_policy =
+            reputation_policy(optional_setting("HAKU_REPUTATION_CONTROLS_ENABLED")?.as_deref())?;
         let diagnostic_retention = diagnostic_retention(
             optional_setting("HAKU_JOB_DIAGNOSTIC_RETENTION_DAYS")?.as_deref(),
         )?;
@@ -98,6 +102,7 @@ impl Config {
                 relay,
                 instance_claim_limit,
                 retry,
+                reputation_policy,
                 diagnostic_retention,
                 compute_url,
                 compute_secret,
@@ -118,6 +123,14 @@ fn instance_claim_limit(value: Option<String>) -> Result<NonZeroU32> {
             .parse()
             .context("HAKU_WORKER_INSTANCE_CLAIM_LIMIT must be a positive integer")
     })
+}
+
+fn reputation_policy(value: Option<&str>) -> Result<ReputationPolicy> {
+    match value {
+        None | Some("false" | "0") => Ok(ReputationPolicy::self_hosted_disabled()),
+        Some("true" | "1") => Ok(ReputationPolicy::haku_cloud()),
+        Some(_) => bail!("HAKU_REPUTATION_CONTROLS_ENABLED must be 'true' or 'false'"),
+    }
 }
 
 fn diagnostic_retention(value: Option<&str>) -> Result<Duration> {
@@ -442,9 +455,42 @@ fn optional_setting(name: &str) -> Result<Option<String>> {
 mod tests {
     use std::time::Duration;
 
-    use haku_jobs::retry::RetryPolicy;
+    use haku_jobs::{reputation::ReputationPolicy, retry::RetryPolicy};
 
-    use super::{diagnostic_retention, retry_policy};
+    use super::{diagnostic_retention, reputation_policy, retry_policy};
+
+    #[test]
+    fn reputation_policy_defaults_to_disabled_and_validates_flag() -> anyhow::Result<()> {
+        assert_eq!(
+            reputation_policy(None)?,
+            ReputationPolicy::self_hosted_disabled()
+        );
+        assert_eq!(
+            reputation_policy(Some("false"))?,
+            ReputationPolicy::self_hosted_disabled()
+        );
+        assert_eq!(
+            reputation_policy(Some("0"))?,
+            ReputationPolicy::self_hosted_disabled()
+        );
+        assert_eq!(
+            reputation_policy(Some("true"))?,
+            ReputationPolicy::haku_cloud()
+        );
+        assert_eq!(
+            reputation_policy(Some("1"))?,
+            ReputationPolicy::haku_cloud()
+        );
+        for invalid in ["yes", "TRUE", "enabled", "2"] {
+            assert!(
+                reputation_policy(Some(invalid)).is_err_and(|error| error
+                    .to_string()
+                    .contains("HAKU_REPUTATION_CONTROLS_ENABLED")),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn diagnostic_retention_accepts_only_days_in_range() -> anyhow::Result<()> {

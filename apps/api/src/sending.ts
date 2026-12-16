@@ -8,6 +8,14 @@ import { FetchHttpClient } from "effect/http";
 import { runCommand } from "./command";
 import { registryUrl, sendingStaleSeconds, testSendConfig } from "./config";
 import { Registry, registryLayer } from "./database";
+import {
+  getInstanceReputationStatus,
+  listReputationNotifications,
+  listSendingSuppressions,
+  markReputationNotificationDelivered,
+  removeSendingSuppression,
+  resumeInstanceSending,
+} from "./reputation";
 import { domains, sendingCatalog, sendingReadiness, testSendResults } from "./schema";
 import { sendingTest, testSendState } from "./test-send";
 import { inspectQueue, queueSummary } from "./sending-diagnostics";
@@ -163,8 +171,59 @@ await runCommand(
         Effect.provide(SecureRandom.layerWebCrypto),
       );
     }
+    if (command === "reputation" && args.length === 1 && args[0] !== undefined) {
+      const status = yield* getInstanceReputationStatus(args[0]).pipe(
+        Effect.provide(registryLayer(url)),
+      );
+      return yield* Console.log(JSON.stringify(status));
+    }
+    if (command === "resume" && args.length === 1 && args[0] !== undefined) {
+      const resumed = yield* resumeInstanceSending(args[0]).pipe(
+        Effect.provide(registryLayer(url)),
+      );
+      return yield* Console.log(JSON.stringify(resumed));
+    }
+    if (command === "suppressions" && args.length === 1 && args[0] !== undefined) {
+      const suppressions = yield* listSendingSuppressions(args[0]).pipe(
+        Effect.provide(registryLayer(url)),
+      );
+      return yield* Console.log(JSON.stringify(suppressions));
+    }
+    if (
+      command === "unsuppress" &&
+      args.length === 2 &&
+      args[0] !== undefined &&
+      args[1] !== undefined
+    ) {
+      const removed = yield* removeSendingSuppression(args[0], args[1]).pipe(
+        Effect.provide(registryLayer(url)),
+      );
+      return yield* Console.log(JSON.stringify(removed));
+    }
+    if (
+      command === "notifications" &&
+      args[0] !== undefined &&
+      (args.length === 1 || (args.length === 2 && args[1] === "--undelivered"))
+    ) {
+      const notifications = yield* listReputationNotifications(args[0], {
+        undeliveredOnly: args[1] === "--undelivered",
+      }).pipe(Effect.provide(registryLayer(url)));
+      return yield* Console.log(JSON.stringify(notifications));
+    }
+    if (
+      command === "ack-notification" &&
+      args.length === 2 &&
+      args[0] !== undefined &&
+      args[1] !== undefined
+    ) {
+      const delivered = yield* markReputationNotificationDelivered(args[0], args[1]).pipe(
+        Effect.provide(registryLayer(url)),
+      );
+      return yield* Console.log(JSON.stringify(delivered));
+    }
     return yield* new InvalidSendingCommand({
-      message: "Usage: sending status | sending queue | sending inspect <id> | sending test",
+      message:
+        "Usage: sending status | sending queue | sending inspect <id> | sending test | sending reputation <instance-id> | sending resume <instance-id> | sending suppressions <instance-id> | sending unsuppress <instance-id> <address> | sending notifications <instance-id> [--undelivered] | sending ack-notification <instance-id> <notification-id>",
     });
   }),
 );

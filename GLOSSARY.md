@@ -186,6 +186,21 @@ _Avoid_: Pending jobs, event log
 The hosts that make the final outbound SMTP connections for **Worker**.
 _Avoid_: Mail transfer agent, smart host
 
+**IP Pool**:
+A group of outbound IP addresses in the **Relay Pool** assigned to **Instances** in probation, standard or dedicated service.
+
+**Sending State**:
+An **Instance**'s current outbound reputation status, which can be healthy, warning, throttled or paused.
+
+**Sending Suppression**:
+An **Instance**-specific exclusion of an outbound recipient address following a hard bounce or spam complaint.
+
+**Feedback-ID**:
+An outbound message header that lets a mailbox provider attribute reputation feedback to the sending **Instance**.
+
+**Reputation Notification**:
+A notice to an **Instance** owner about a change in **Sending State**.
+
 **Request ID**:
 The ID **Edge** gives each call it makes to **Compute**, which **Compute** logs so one request can be followed across both services.
 

@@ -298,3 +298,101 @@ export const completedJobs = pgTable(
   },
   (table) => [index("completed_jobs_outbox_version").on(table.instanceId, table.outboxVersion)],
 );
+
+/** Relay IP pool assigned to an Instance in Haku Cloud. */
+export const sendingIpPool = pgEnum("sending_ip_pool", [
+  "probation_stage_1",
+  "probation_stage_2",
+  "standard",
+  "dedicated",
+]);
+
+/** Outbound sending enforcement state for an Instance. */
+export const sendingState = pgEnum("sending_state", ["healthy", "warning", "throttled", "paused"]);
+
+/** External delivery outcome recorded for rolling reputation windows. */
+export const sendingReputationEventKind = pgEnum("sending_reputation_event_kind", [
+  "accepted_external",
+  "hard_bounce",
+  "spam_complaint",
+]);
+
+/** Why a recipient address is suppressed for an Instance. */
+export const sendingSuppressionReason = pgEnum("sending_suppression_reason", [
+  "hard_bounce",
+  "spam_complaint",
+]);
+
+/** Reputation state transition notification emitted for an Instance owner. */
+export const reputationNotificationKind = pgEnum("reputation_notification_kind", [
+  "approaching_threshold",
+  "sending_throttled",
+  "sending_paused",
+  "sending_resumed",
+]);
+
+/** Per-Instance outbound IP pool and reputation enforcement state. */
+export const instanceSendingControls = pgTable("instance_sending_controls", {
+  instanceId: uuid("instance_id")
+    .primaryKey()
+    .references(() => instances.id),
+  ipPool: sendingIpPool("ip_pool").default("probation_stage_1").notNull(),
+  sendingState: sendingState("sending_state").default("healthy").notNull(),
+  demotedToProbation: boolean("demoted_to_probation").default(false).notNull(),
+  pauseTriggers: jsonb("pause_triggers").default([]).notNull(),
+  probationStartedAt: timestamp("probation_started_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  autoPauseCount: integer("auto_pause_count").default(0).notNull(),
+  pausedAt: timestamp("paused_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** Time-series external delivery events aggregated over rolling 1h, 24h and 7d windows. */
+export const sendingReputationEvents = pgTable(
+  "sending_reputation_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id),
+    eventKind: sendingReputationEventKind("event_kind").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("sending_reputation_events_instance_occurred").on(table.instanceId, table.occurredAt),
+  ],
+);
+
+/** Per-Instance recipient addresses suppressed after a hard bounce or spam complaint. */
+export const sendingSuppressions = pgTable(
+  "sending_suppressions",
+  {
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id),
+    recipientAddress: text("recipient_address").notNull(),
+    reason: sendingSuppressionReason("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.instanceId, table.recipientAddress] })],
+);
+
+/** Durable reputation notifications emitted on reputation state transitions. */
+export const reputationNotifications = pgTable(
+  "reputation_notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id),
+    kind: reputationNotificationKind("kind").notNull(),
+    triggers: jsonb("triggers").default([]).notNull(),
+    guidance: text("guidance").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("reputation_notifications_instance_created").on(table.instanceId, table.createdAt),
+  ],
+);

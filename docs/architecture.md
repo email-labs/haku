@@ -108,7 +108,7 @@ Every instance in a deployment uses shared hostnames for MX, IMAP, SMTP and JMAP
 ## Inbound mail
 
 - Edge rejects unknown recipients and never relays mail for outsiders. For each `RCPT TO`, Edge asks Compute, which resolves the domain in `domain_routes` and looks the mail account up in that instance's database: an unrouted domain gets `550 5.7.1`, an unknown mail account `550 5.1.1`, and a failed check a temporary `451`.
-- Edge rejects messages over 25 MB by default, at `MAIL FROM` when `SIZE` declares more and while the data arrives otherwise. The limit is configurable for each deployment with `HAKU_MAX_MESSAGE_SIZE`, which Edge and Compute both read, and must be checked against managed platform limits.
+- Edge rejects messages over 25 MiB by default, at `MAIL FROM` when `SIZE` declares more and while the data arrives otherwise. The limit is configurable for each deployment with `HAKU_MAX_MESSAGE_SIZE`, which Edge and Compute both read and which Compute also uses for JMAP `maxSizeUpload` and `maxSizeAttachmentsPerEmail`. On Haku Cloud, 25 MiB fits Cloudflare Workers Paid (100 MB request body, 128 MB isolate memory with streaming I/O to R2) and R2 (5 GiB single PUT), while raw messages never enter D1 or Turso.
 - Edge streams the message data to Compute as it arrives, with the recipients in a header. A message that grows over the limit or loses its connection aborts the upload, so Compute stores nothing of it.
 - Edge replies `250 OK` only after Compute has durably stored the message object and its metadata. Otherwise it replies with a temporary `4xx` so the sender retries. Edge keeps no spool ([ADR 0007](adr/0007-accept-mail-only-after-durable-storage.md)).
 - Command lines must end in CRLF; a bare LF gets `500`, which closes one SMTP smuggling path. The data ends only at `CRLF.CRLF`, and dot transparency applies to every line including the first, so `.` alone is an empty message. Haku keeps its own copy of `smtp-proto` with this fix ([stack](stack.md#mail-engine)).
@@ -419,7 +419,7 @@ A deployment across several hosts uses a remote database backend or explicit sto
 
 ### Haku Cloud
 
-The same services and mail engine, with provider-backed storage and on-demand execution. Cloudflare is the execution provider for Haku Cloud and never a requirement for self-hosting, and the instance databases stay provider-agnostic. A native Compute or Worker deployment remains a fallback. How Compute and Worker run on Workers is still open ([#105](https://github.com/hotkeyemail/haku/issues/105)).
+The same services and mail engine, with provider-backed storage and on-demand execution. Cloudflare is the execution provider for Haku Cloud and never a requirement for self-hosting, and the instance databases stay provider-agnostic. A native Compute or Worker deployment remains a fallback. How Compute and Worker run on Workers is still open ([#105](https://github.com/hotkeyemail/haku/issues/105)). For its first 100 Instances, Haku Cloud runs the Platform Registry on PlanetScale Postgres, Instance Databases on Turso, and Edge and Relay on two OVHcloud instances ([ADR 0014](adr/0014-haku-cloud-launch-hosting.md)). Edge, Worker and native Compute reach PostgreSQL directly rather than through a transaction pooler, because `LISTEN`/`NOTIFY` needs a session.
 
 ```text
 Mail clients → Persistent Edge → Compute (Workers) → D1 or Turso + R2
@@ -427,7 +427,7 @@ Mail clients → Persistent Edge → Compute (Workers) → D1 or Turso + R2
 Console / API → PostgreSQL (registry and coordination)
 ```
 
-Scale-to-zero means no instance has dedicated compute while idle. Shared Edge, coordination and storage still use resources and cost money.
+Scale-to-zero means no instance has dedicated compute while idle. Shared Edge, coordination and storage still use resources and cost money. Message Objects live in Cloudflare R2 using conditional create-once writes (`onlyIf` / `If-None-Match: *`) and SHA-256 verification. For DNS, native Relay hosts run self-hosted recursive Unbound with QNAME minimization and DNSSEC validation; Workers Compute uses Quad9 Unfiltered DoH (`dns10.quad9.net`) until an authenticated internal DoH proxy fronts Haku's Unbound resolvers.
 
 ## Operational access
 

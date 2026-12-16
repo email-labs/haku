@@ -24,9 +24,10 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Console | React, TanStack Start | Candidate |
 | Platform authentication | Better Auth | Direction |
 | Platform registry and job queue | PostgreSQL | Decided ([ADR 0009](adr/0009-postgresql-job-queue-with-instance-outbox.md)) |
+| Haku Cloud launch hosting | PlanetScale Postgres (`PS-5` with high availability), Turso, two OVHcloud Edge and Relay instances | Decided for launch ([ADR 0014](adr/0014-haku-cloud-launch-hosting.md)) |
 | Instance databases | SQLite; Cloudflare D1 and Turso as equal managed backends | Decided ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)), managed backends not yet validated |
 | Message storage | Filesystem or S3-compatible storage | Direction |
-| Managed message storage | Cloudflare R2 | Direction |
+| Managed message storage | Cloudflare R2 | Decided (Workers binding and S3-compatible API, zero egress) |
 | Managed execution | Cloudflare Workers | Candidate |
 | Native execution | Tokio, containers | Direction |
 | Self-hosting | Docker Compose | Direction |
@@ -111,7 +112,7 @@ The protocol choices come from the [library research](research/mail-protocol-lib
 Constraints:
 
 - The IMAP libraries are pinned exactly, because their behavior is Haku's protocol behavior, and they stay behind Haku's own interfaces.
-- `crates/core` and `crates/protocol` take no dependency on Tokio, native networking, TLS or database drivers, and CI builds them for `wasm32-unknown-unknown` ([ADR 0004](adr/0004-portable-mail-engine-core.md)). WebAssembly support is checked by compiling only, not yet by running.
+- `crates/core` and `crates/protocol` take no dependency on Tokio, native networking, TLS or database drivers, and CI builds them for `wasm32-unknown-unknown` ([ADR 0004](adr/0004-portable-mail-engine-core.md)). CI also runs a [WebAssembly smoke test](../deploy/cloudflare/wasm-smoke/README.md) that parses a synthetic message and normalizes its subject.
 - Every dependency has a license compatible with AGPL-3.0 ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)).
 - Haku uses mature parsers and protocol libraries where they meet its needs, and writes the session and mailbox behavior around them.
 - Keep `mail-send` inside the shared native SMTP implementation. Haku controls the DATA terminator so Worker can record a possible handoff before the SMTP server can accept the Message. [Delivery adapters](architecture.md#delivery-adapters)

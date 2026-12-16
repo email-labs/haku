@@ -26,3 +26,7 @@ GRANT SELECT, INSERT, UPDATE ON sending_activations TO worker;
 GRANT SELECT (job_id) ON completed_jobs TO compute_reader;
 GRANT SELECT (job_id), INSERT ON completed_jobs TO worker;
 GRANT SELECT ON domain_routes TO worker;
+GRANT SELECT, INSERT, UPDATE ON instance_sending_controls TO worker;
+GRANT SELECT, INSERT ON sending_reputation_events TO worker;
+GRANT SELECT, INSERT, UPDATE ON sending_suppressions TO worker;
+GRANT INSERT ON reputation_notifications TO worker;

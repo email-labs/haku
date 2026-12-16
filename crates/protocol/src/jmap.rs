@@ -58,11 +58,12 @@ pub struct Limits {
 impl Limits {
     /// The limits Haku uses until they become deployment settings.
     ///
-    /// RFC 8620 section 2 suggests at least 50,000,000 octets for uploads,
-    /// 10,000,000 for requests, 4 concurrent uploads and requests, 16 calls
-    /// and 500 objects per `/get` and `/set`.
+    /// Matches Haku's 25 MiB default message size limit for uploads, and
+    /// follows RFC 8620 section 2's defaults of 10,000,000 octets for
+    /// requests, 4 concurrent uploads and requests, 16 calls and 500 objects
+    /// per `/get` and `/set`.
     pub const DEFAULT: Self = Self {
-        max_size_upload: 50_000_000,
+        max_size_upload: 25 * 1024 * 1024,
         max_concurrent_upload: 4,
         max_size_request: 10_000_000,
         max_concurrent_requests: 4,
@@ -70,4 +71,12 @@ impl Limits {
         max_objects_in_get: 500,
         max_objects_in_set: 500,
     };
+
+    /// Returns a copy of these limits with `max_size_upload` set to the
+    /// deployment's configured message size limit.
+    #[must_use]
+    pub const fn with_max_size_upload(mut self, max_size_upload: u64) -> Self {
+        self.max_size_upload = max_size_upload;
+        self
+    }
 }
