@@ -3,9 +3,8 @@
   "name": "haku-www",
   "compatibility_date": "2026-12-15",
   "assets": { "directory": "./dist/client/" },
-  // The provisional address, until a permanent domain exists (docs/stack.md).
-  // A Custom Domain on a route turns `workers_dev` off by default, so the
-  // workers.dev URL is not served.
-  "routes": [{ "pattern": "infra.hotkey.email", "custom_domain": true }],
-  "workers_dev": false,
+  // Served from the account's workers.dev address until a permanent domain exists
+  // (docs/stack.md). A Custom Domain needs its zone in the same Cloudflare account as
+  // the Worker, and hotkey.email is not in this account.
+  "workers_dev": true,
 }
