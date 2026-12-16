@@ -35,7 +35,7 @@ const RecordCheck = Schema.Struct({
   found_value: Schema.NullOr(Schema.String),
   result: Schema.Literals(recordCheckResult.enumValues),
 });
-const RecordChecks = Schema.Tuple([RecordCheck]);
+const RecordChecks = Schema.TupleWithRest(Schema.Tuple([RecordCheck]), [RecordCheck]);
 
 const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly string[]) {
   const parsed = yield* Effect.try({
@@ -126,12 +126,13 @@ const claimToken = Effect.fn("domainClaimToken")(function* (claim: Claim) {
   return saved.token;
 });
 
-const saveRecordCheck = Effect.fn("saveRecordCheck")(function* (
+const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
   claim: Claim,
   token: string,
-  record: typeof RecordCheck.Type,
+  records: typeof RecordChecks.Type,
 ) {
   const registry = yield* Registry;
+  const [ownership] = records;
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
@@ -154,15 +155,17 @@ const saveRecordCheck = Effect.fn("saveRecordCheck")(function* (
               eq(recordChecks.instanceId, claim.instanceId),
             ),
           );
-        yield* transaction.insert(recordChecks).values({
-          ...claim,
-          recordType: record.type,
-          recordName: record.name,
-          expectedValue: record.expected_value,
-          foundValue: record.found_value,
-          result: record.result,
-        });
-        if (record.result === "passes") {
+        yield* transaction.insert(recordChecks).values(
+          records.map((record) => ({
+            ...claim,
+            recordType: record.type,
+            recordName: record.name,
+            expectedValue: record.expected_value,
+            foundValue: record.found_value,
+            result: record.result,
+          })),
+        );
+        if (ownership.result === "passes") {
           yield* transaction
             .insert(domains)
             .values({ name: claim.domain, instanceId: claim.instanceId })
@@ -175,7 +178,7 @@ const saveRecordCheck = Effect.fn("saveRecordCheck")(function* (
       Effect.mapError((cause) =>
         cause instanceof DomainClaimUnavailable
           ? cause
-          : new DomainClaimUnavailable({ message: "Could not save the Record Check", cause }),
+          : new DomainClaimUnavailable({ message: "Could not save the Record Checks", cause }),
       ),
     );
 });
@@ -214,11 +217,11 @@ const checkRecords = Effect.fn("checkRecords")(function* (
       (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
     ),
   );
-  const [record] = records;
+  const [ownership] = records;
   if (
-    record.name !== `${ownershipLabel}${claim.domain}` ||
-    record.expected_value !== `haku-verification=${token}` ||
-    (record.result === "passes" && record.found_value !== record.expected_value)
+    ownership.name !== `${ownershipLabel}${claim.domain}` ||
+    ownership.expected_value !== `haku-verification=${token}` ||
+    (ownership.result === "passes" && ownership.found_value !== ownership.expected_value)
   ) {
     return yield* new ComputeRequestFailed({
       message: "Invalid Compute API response for this Domain claim",
@@ -237,7 +240,7 @@ await runCommand(
       const token = yield* claimToken(claim);
       const records = yield* checkRecords(config, claim, token);
       if (action === "check") {
-        yield* saveRecordCheck(claim, token, records[0]);
+        yield* saveRecordChecks(claim, token, records);
         return records;
       }
       return records.map(({ type, name, expected_value }) => ({ type, name, expected_value }));

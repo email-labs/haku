@@ -499,6 +499,20 @@ fn disposition(selector: &SelectorRecord, now: i64) -> Option<DkimDisposition> {
     }
 }
 
+/// Whether this selector needs a TXT record published at the given time.
+pub(crate) fn requires_record(selector: &SelectorRecord, now: i64) -> bool {
+    match selector.state {
+        SelectorState::Pending | SelectorState::Active => true,
+        SelectorState::Retiring => {
+            matches!(
+                disposition(selector, now),
+                Some(DkimDisposition::KeepPublished)
+            )
+        }
+        SelectorState::Revoked | SelectorState::Removed => false,
+    }
+}
+
 /// The UTC calendar date of a Unix time, as `yyyymmdd`, for generated selector names.
 ///
 /// Uses the proleptic Gregorian calendar, which the civil-from-days algorithm of Howard Hinnant
@@ -569,12 +583,16 @@ pub(crate) async fn dkim(
     }
 }
 
-fn moment() -> Result<Moment, StatusCode> {
+/// Returns the current time as Unix seconds for DKIM selector operations.
+pub(crate) fn unix_seconds() -> Result<i64, StatusCode> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_before_epoch| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let now =
-        i64::try_from(now.as_secs()).map_err(|_overflow| StatusCode::INTERNAL_SERVER_ERROR)?;
+    i64::try_from(now.as_secs()).map_err(|_overflow| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn moment() -> Result<Moment, StatusCode> {
+    let now = unix_seconds()?;
     let mut random = [0; haku_auth::dkim::GENERATED_SELECTOR_RANDOM_LENGTH];
     getrandom::fill(&mut random).map_err(|cause| {
         tracing::error!(

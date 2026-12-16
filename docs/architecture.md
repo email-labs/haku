@@ -99,6 +99,8 @@ Compute looks up Required Records when the Administrator runs `domain claim` or 
 
 When the ownership TXT passes on `domain check`, the command admits the Domain to `domains` in the same transaction that saves the results. The `domain_routes` view projects that Domain's owning Instance. The claim remains available for later checks, and later results leave existing routing in place. The command refuses a claim for a Domain already held by another Instance without identifying its owner. Moves between Instances are deferred ([#259](https://github.com/hotkeyemail/haku/issues/259)).
 
+Once the Domain routes to the claiming Instance, Compute includes the TXT records for its pending and active DKIM selectors and for retiring selectors still in their DNS grace window. The expected name and value come from the same functions as DKIM status. A DKIM Record Check passes under the same TXT verification rules as DKIM activation.
+
 Compute uses fresh DNS lookups for Record Checks. Set `HAKU_DNS_SERVER` on Compute to use one name server for these lookups. By default, Compute uses the system's name servers.
 
 ## Routing
