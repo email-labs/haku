@@ -5,6 +5,7 @@ import {
   bigint,
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -68,6 +69,50 @@ export const domainRoutes = pgView("domain_routes").as((query) =>
   query
     .select({ domain: sql<string>`${domains.name}`.as("domain"), instanceId: domains.instanceId })
     .from(domains),
+);
+
+/** Stable ownership tokens issued for a Domain and Instance, including before admission. */
+export const domainClaims = pgTable(
+  "domain_claims",
+  {
+    domain: text("domain").notNull(),
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => instances.id, { onDelete: "cascade" }),
+    token: text("token").notNull().unique(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.domain, table.instanceId] })],
+);
+
+/** What Compute determined about a Required Record. */
+export const recordCheckResult = pgEnum("record_check_result", [
+  "passes",
+  "missing",
+  "mismatched",
+  "unknown",
+]);
+
+/** The most recent set of Record Checks saved for a Domain claim. */
+export const recordChecks = pgTable(
+  "record_checks",
+  {
+    domain: text("domain").notNull(),
+    instanceId: uuid("instance_id").notNull(),
+    recordType: text("record_type").notNull(),
+    recordName: text("record_name").notNull(),
+    expectedValue: text("expected_value").notNull(),
+    foundValue: text("found_value"),
+    result: recordCheckResult("result").notNull(),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domain, table.instanceId, table.recordType, table.recordName] }),
+    foreignKey({
+      columns: [table.domain, table.instanceId],
+      foreignColumns: [domainClaims.domain, domainClaims.instanceId],
+    }).onDelete("cascade"),
+  ],
 );
 
 /** How a Sending Connection reaches recipients: an external SMTP provider or the Haku relay. */

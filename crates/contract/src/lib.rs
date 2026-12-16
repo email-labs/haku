@@ -369,6 +369,59 @@ pub struct StorageUsageResponse {
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.
 pub const DKIM_PATH: &str = "/internal/dkim";
 
+/// Checks a Domain's Required Records using the control-plane credential.
+pub const CHECK_RECORDS_PATH: &str = "/internal/check-records";
+
+/// The claim whose Required Records Compute looks up.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRecordsRequest {
+    /// The Instance claiming the Domain.
+    pub instance_id: Uuid,
+    /// The Domain being checked.
+    pub domain: String,
+    /// The ownership token issued to the claim.
+    pub token: String,
+}
+
+/// A Required Record's DNS type.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RequiredRecordType {
+    /// TXT record.
+    Txt,
+}
+
+/// The result of looking up a Required Record.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordCheckResult {
+    /// A published record matches the expected value.
+    Passes,
+    /// The lookup returned no records of this type at the name.
+    Missing,
+    /// Records were published, but none matched the expected value.
+    Mismatched,
+    /// The lookup could not determine which records were published.
+    Unknown,
+}
+
+/// The evidence Compute returns for a Required Record.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct RecordCheck {
+    /// The DNS record type.
+    #[serde(rename = "type")]
+    pub record_type: RequiredRecordType,
+    /// The DNS name queried.
+    pub name: String,
+    /// The value the Administrator should publish.
+    pub expected_value: String,
+    /// A matching value or, on a mismatch, a published value. Absent for missing or unknown records.
+    pub found_value: Option<String>,
+    /// What the lookup determined.
+    pub result: RecordCheckResult,
+}
+
 /// A DKIM operation on one domain, named by its `action`.
 ///
 /// Every action except `status` changes state. Each answers with the domain's [`DkimDomainResponse`]

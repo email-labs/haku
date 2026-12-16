@@ -1,0 +1,428 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "14774d3b-a599-4051-b56a-45e0c8605d18",
+  "prevIds": [
+    "693c60e0-12c6-4d99-a48a-3801035ebb64"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "record_check_result"
+      ],
+      "writes": [
+        "s|enum|public.record_check_result",
+        "n|enum|public.record_check_result",
+        "e|enum|public.record_check_result",
+        "n|type|public.record_check_result"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "domain_claims"
+      ],
+      "writes": [
+        "s|tbl|public.domain_claims",
+        "n|tbl|public.domain_claims",
+        "e|tbl|public.domain_claims",
+        "n|rel|public.domain_claims",
+        "n|type|public.domain_claims",
+        "n|rel|public.domain_claims_pkey",
+        "n|rel|public.domain_claims_token_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "record_checks"
+      ],
+      "writes": [
+        "s|tbl|public.record_checks",
+        "n|tbl|public.record_checks",
+        "e|tbl|public.record_checks",
+        "n|rel|public.record_checks",
+        "n|type|public.record_checks",
+        "n|rel|public.record_checks_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.record_check_result"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "domain_claims"
+      ],
+      "writes": [
+        "s|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "n|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "e|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "n|con|public.domain_claims.domain_claims_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.domain_claims.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "record_checks"
+      ],
+      "writes": [
+        "s|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "n|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "e|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "n|con|public.record_checks.record_checks_ZyyYY17SaRQS_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.record_checks",
+        "n|sch|public",
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|col|public.record_checks.domain",
+        "n|col|public.record_checks.instance_id",
+        "n|col|public.domain_claims.domain",
+        "n|col|public.domain_claims.instance_id",
+        "e|uniqueness|public.domain_claims.domain.instance_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "domain_claims",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "record_checks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "record_check_result",
+        "values": [
+          "passes",
+          "missing",
+          "mismatched",
+          "unknown"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "domain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "token",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "claimed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "domain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "instance_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "record_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "record_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "expected_value",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "found_value",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "result",
+        "type": "record_check_result",
+        "typeSchema": "public",
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "checked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "domain_claims_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "record_checks_ZyyYY17SaRQS_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "domain",
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "domain_claims",
+        "columnsTo": [
+          "domain",
+          "instance_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "domain_claims_pkey",
+        "columns": [
+          "domain",
+          "instance_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "record_checks",
+        "name": "record_checks_pkey",
+        "columns": [
+          "domain",
+          "instance_id",
+          "record_type",
+          "record_name"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "domain_claims_token_key",
+        "nameExplicit": false,
+        "columns": [
+          "token"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    }
+  ]
+}
