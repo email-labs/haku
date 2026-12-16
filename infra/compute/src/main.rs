@@ -70,7 +70,7 @@ struct Compute {
     /// Checked when a sign-in names no mail account, so that takes as long as a wrong password.
     stand_in_password_hash: String,
     authenticator: haku_auth::Authenticator,
-    dkim: dkim::DkimService<haku_auth::dkim::HickoryTxtResolver>,
+    dkim: dkim::DkimService<haku_auth::dns::HickoryDnsResolver>,
     jmap_concurrency: jmap::ConcurrencyLimits,
     credential_cache: jmap::CredentialCache,
 }
@@ -96,9 +96,9 @@ async fn main() -> Result<()> {
     let mut credential_cache_key = [0; jmap::CREDENTIAL_CACHE_KEY_LENGTH];
     getrandom::fill(&mut credential_cache_key)
         .context("cannot generate a JMAP credential cache key")?;
-    let dkim_resolver = match config.dns_server {
-        Some(address) => haku_auth::dkim::HickoryTxtResolver::from_name_server(address),
-        None => haku_auth::dkim::HickoryTxtResolver::from_system(),
+    let dns_resolver = match config.dns_server {
+        Some(address) => haku_auth::dns::HickoryDnsResolver::from_name_server(address),
+        None => haku_auth::dns::HickoryDnsResolver::from_system(),
     }?;
     let compute = Arc::new(Compute {
         sending_limits: config.sending_limits,
@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
         credential_cache: jmap::CredentialCache::new(&credential_cache_key),
         dkim: dkim::DkimService::new(
             config.key_encryption_key,
-            dkim_resolver,
+            dns_resolver,
             config.dkim_retention,
         ),
         routing_revision: routing::listen(

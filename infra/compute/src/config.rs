@@ -76,11 +76,11 @@ impl Config {
         let max_message_size = message_size(optional_setting("HAKU_MAX_MESSAGE_SIZE")?)?;
         let key_encryption_key =
             key_encryption_key(optional_setting("HAKU_DKIM_KEY_ENCRYPTION_KEY")?)?;
-        let dns_server = optional_setting("HAKU_DKIM_DNS_SERVER")?
+        let dns_server = optional_setting("HAKU_DNS_SERVER")?
             .map(|address| {
                 address
                     .parse()
-                    .context("HAKU_DKIM_DNS_SERVER must be a socket address")
+                    .context("HAKU_DNS_SERVER must be a socket address")
             })
             .transpose()?;
         let (retry_window_days, dkim_retention) = sending_retention(

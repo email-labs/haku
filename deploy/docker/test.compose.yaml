@@ -28,7 +28,7 @@ services:
       - default
       - dkim-dns
     environment:
-      HAKU_DKIM_DNS_SERVER: ${HAKU_TEST_DNS_ADDRESS:-172.31.53.53}:53
+      HAKU_DNS_SERVER: ${HAKU_TEST_DNS_ADDRESS:-172.31.53.53}:53
 
   # The scripted SMTP ports stay on the Compose networks.
   smtp-receiver:

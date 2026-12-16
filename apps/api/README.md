@@ -23,7 +23,7 @@ Start Compute in another terminal. Its PostgreSQL role needs `SELECT` on
 | `HAKU_MAIL_ACCOUNT_DAILY_RECIPIENT_LIMIT` | Optional, rolling per-Mail Account recipient quota. Defaults to 500. |
 | `HAKU_INSTANCE_DAILY_RECIPIENT_LIMIT` | Optional, rolling per-Instance recipient quota. Defaults to 5,000. |
 | `HAKU_DKIM_KEY_ENCRYPTION_KEY` | Optional; 64 hexadecimal digits that seal DKIM private keys. DKIM changes are refused without it |
-| `HAKU_DKIM_DNS_SERVER` | Optional; `address:port` of the name server for DKIM record checks instead of the system's |
+| `HAKU_DNS_SERVER` | Optional. `address:port` of the name server for every DNS Record Check. Defaults to the system's name servers. |
 | `HAKU_MAX_RETRY_WINDOW_DAYS` | Optional; longest a Message is retried, 5 days by default |
 | `HAKU_DKIM_TRANSIT_MARGIN_DAYS` | Optional; extra days a replaced DKIM record stays published, 7 by default |
 

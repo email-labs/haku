@@ -2,7 +2,7 @@
 //!
 //! Each operation checks the key-encryption key, then changes one domain's selectors in one
 //! instance database transaction. Activation and mark-removed look at the published record first,
-//! through the injected [`TxtResolver`], so tests can answer for DNS.
+//! through the injected [`DnsResolver`], so tests can answer for DNS.
 
 pub(crate) mod signing;
 
@@ -19,10 +19,12 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use haku_auth::dkim::{
-    DnsLookupError, GeneratedKey, KeyBinding, KeyEncryptionKey, KeyError, RecordRejection,
-    SelectorName, TxtResolver, generate_rsa_2048, record_name, record_value, seal_private_key,
-    verify_record,
+use haku_auth::{
+    dkim::{
+        GeneratedKey, KeyBinding, KeyEncryptionKey, KeyError, RecordRejection, SelectorName,
+        generate_rsa_2048, record_name, record_value, seal_private_key, verify_record,
+    },
+    dns::{DnsLookupError, DnsResolver},
 };
 use haku_contract::{
     DkimDisposition, DkimDomainMode, DkimDomainResponse, DkimErrorResponse, DkimRequest,
@@ -35,7 +37,7 @@ use haku_storage::{
 
 /// A service for tests that do not configure a key-encryption key.
 #[cfg(test)]
-pub(crate) fn unconfigured() -> DkimService<haku_auth::dkim::HickoryTxtResolver> {
+pub(crate) fn unconfigured() -> DkimService<haku_auth::dns::HickoryDnsResolver> {
     configured_for_test(None)
 }
 
@@ -43,10 +45,10 @@ pub(crate) fn unconfigured() -> DkimService<haku_auth::dkim::HickoryTxtResolver>
 #[cfg(test)]
 pub(crate) fn configured_for_test(
     kek: Option<KeyEncryptionKey>,
-) -> DkimService<haku_auth::dkim::HickoryTxtResolver> {
+) -> DkimService<haku_auth::dns::HickoryDnsResolver> {
     DkimService::new(
         kek,
-        haku_auth::dkim::HickoryTxtResolver::from_name_server(std::net::SocketAddr::from((
+        haku_auth::dns::HickoryDnsResolver::from_name_server(std::net::SocketAddr::from((
             [127, 0, 0, 1],
             53,
         )))
@@ -137,7 +139,7 @@ impl From<DkimError> for DkimFailure {
     }
 }
 
-impl<R: TxtResolver> DkimService<R> {
+impl<R: DnsResolver> DkimService<R> {
     /// Uses the key-encryption key, if one is configured, the resolver for record checks and
     /// the retention of demoted selectors' records.
     pub(crate) fn new(
@@ -672,15 +674,15 @@ fn refusal(status: StatusCode, reason: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::HashMap,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        },
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     };
 
-    use haku_auth::dkim::{DnsLookupError, KeyEncryptionKey, KeyError, TxtResolver, record_value};
+    use haku_auth::{
+        dkim::{KeyEncryptionKey, KeyError, record_value},
+        dns::{DnsLookupError, testing::FakeDns},
+    };
     use haku_contract::{DkimDisposition, DkimRequest, KeyEncryptionKeyReadiness};
     use haku_storage::{InstanceDatabases, InstanceId};
 
@@ -698,52 +700,6 @@ mod tests {
     const RANDOM: [u8; 3] = [0xab, 0x01, 0xff];
     const DAY: i64 = 86_400;
     const RETENTION: i64 = 12 * DAY;
-
-    /// The character strings of each TXT record at a name.
-    type Records = Vec<Vec<Vec<u8>>>;
-
-    /// Answers TXT lookups from a table the test edits. An entry of `None` makes the lookup fail.
-    #[derive(Default)]
-    struct FakeDns {
-        records: Mutex<HashMap<String, Option<Records>>>,
-    }
-
-    impl FakeDns {
-        fn publish(&self, name: &str, records: Vec<Vec<Vec<u8>>>) {
-            self.set(name, Some(records));
-        }
-
-        fn withdraw(&self, name: &str) {
-            self.set(name, Some(Vec::new()));
-        }
-
-        fn fail(&self, name: &str) {
-            self.set(name, None);
-        }
-
-        fn set(&self, name: &str, entry: Option<Records>) {
-            if let Ok(mut records) = self.records.lock() {
-                records.insert(name.to_owned(), entry);
-            }
-        }
-    }
-
-    impl TxtResolver for FakeDns {
-        fn txt_records(
-            &self,
-            name: &str,
-        ) -> impl std::future::Future<Output = Result<Records, DnsLookupError>> + Send {
-            let answer = match self.records.lock() {
-                Ok(records) => match records.get(name) {
-                    Some(Some(entry)) => Ok(entry.clone()),
-                    Some(None) => Err(DnsLookupError::new("the test failed this lookup")),
-                    None => Ok(Vec::new()),
-                },
-                Err(_poisoned) => Err(DnsLookupError::new("the record table is poisoned")),
-            };
-            std::future::ready(answer)
-        }
-    }
 
     /// Changes the published record of a selector, before the activation is attempted.
     type PublishRecord = Box<dyn Fn(&Fixture, &str, &str)>;

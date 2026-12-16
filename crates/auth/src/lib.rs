@@ -5,6 +5,7 @@
 //! Checks never fail: a DNS error or timeout is recorded as `temperror`.
 
 pub mod dkim;
+pub mod dns;
 
 use std::{
     net::{IpAddr, SocketAddr},
