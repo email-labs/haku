@@ -122,12 +122,12 @@ Every instance in a deployment uses shared hostnames for MX, IMAP, SMTP and JMAP
 | Data | Self-hosted | Haku Cloud |
 | --- | --- | --- |
 | Organizations, instances, routing, job queue and notifications | PostgreSQL | PostgreSQL |
-| Mail accounts, mailboxes, message metadata and change history | SQLite, one database per instance | Cloudflare D1 or Turso, one database per instance |
+| Mail accounts, mailboxes, message metadata and change history | SQLite, one database per instance; optionally Turso or PostgreSQL (one schema per instance) | Cloudflare D1 or Turso, one database per instance |
 | Raw messages and attachments | Filesystem or S3-compatible storage | Cloudflare R2 |
 
 The platform registry knows where each instance's data lives; the mail engine does not need to know which provider hosts it.
 
-- Every instance database uses the same SQLite-compatible schema and migrations. Storage operations sit behind a small interface of domain operations and atomic writes, limited to what every backend supports ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)).
+- Every instance database uses the same schema. SQLite, D1 and Turso share SQLite-compatible migrations, and PostgreSQL has matching migrations run once per instance schema. Storage operations sit behind a small interface of domain operations and atomic writes, limited to what every backend supports ([ADR 0015](adr/0015-provider-agnostic-instance-databases.md)).
 - A writable SQLite database is never mounted across networked hosts, and object storage is never used as a SQLite filesystem.
 - Raw RFC 5322 messages are stored apart from their metadata, behind one object interface for the filesystem and S3-compatible storage. On the filesystem a message object lives at `messages/<instance>/<SHA-256 of its bytes>` under Compute's data directory, and is flushed with its directory entry before its metadata is committed.
 - Instance-specific keys organize message storage, but isolation is enforced by authorization and scoped access, not by naming.
@@ -415,7 +415,15 @@ Mail clients → Edge → Compute → SQLite + filesystem
 Console / API → PostgreSQL (registry and coordination)
 ```
 
-A deployment across several hosts uses a remote database backend or explicit storage placement; a shared network mount is not a substitute for safe SQLite replication. Docker Compose is the implemented deployment target. The [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4) tracks AWS, Cloudflare and hosted templates.
+A deployment across several hosts uses a remote database backend or explicit storage placement; a shared network mount is not a substitute for safe SQLite replication.
+
+Docker Compose is how an Administrator tries Haku. Deployment Templates then take the same services to one platform each, tracked in the [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4):
+
+- **Fly.io and Dokploy** run the Compose services on one host. Fly.io sends only through external SMTP, because it gives no reverse DNS. A Dokploy host can also run Relay.
+- **AWS** runs Edge, Relay and Compute on EC2 with SQLite on EBS, Worker on Lambda, the platform registry on RDS, Message Objects on S3 and SES as an external SMTP Sending Connection. Compute on Lambda with PostgreSQL Instance Databases on RDS is an option.
+- **Cloudflare** runs Compute and Worker on Workers with D1 (or Turso) and R2, and Cloudflare Email Sending as an external SMTP Sending Connection. Edge runs outside Cloudflare, for example on Fly.io, because Cloudflare Spectrum only proxies arbitrary TCP ports such as 25 and 993 on Enterprise plans.
+
+Platforms that cannot accept inbound connections on port 25, such as Railway, Render and Koyeb, cannot host Edge. Worker on Lambda and on Workers uses the same on-demand wake: Compute sends a signed wake after it writes a Job, and a scheduled recovery sweep claims any Job whose wake was lost.
 
 ### Haku Cloud
 
