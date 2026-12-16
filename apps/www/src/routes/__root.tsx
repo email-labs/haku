@@ -1,5 +1,11 @@
 /// <reference types="vite/client" />
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRoute,
+  useRouterState,
+} from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import appCss from "../styles/app.css?url";
@@ -43,9 +49,14 @@ function RootDocument({ children }: { children: ReactNode }) {
 }
 
 function RootLayout() {
+  // PROTOTYPE (#52): prototypes render without the site header.
+  const isPrototype = useRouterState({
+    select: ({ location }) =>
+      location.pathname === "/prototype" || location.pathname.startsWith("/prototype/"),
+  });
   return (
     <ThemeProvider>
-      <SiteHeader />
+      {!isPrototype && <SiteHeader />}
       <Outlet />
     </ThemeProvider>
   );

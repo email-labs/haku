@@ -15,6 +15,11 @@ import { Route as DesignIndexRouteImport } from './routes/design/index'
 import { Route as DesignBrandRouteImport } from './routes/design/brand'
 import { Route as DesignColorsRouteImport } from './routes/design/colors'
 import { Route as DesignTypographyRouteImport } from './routes/design/typography'
+import { Route as PrototypeFirstRunRouteImport } from './routes/prototype/first-run'
+import { Route as PrototypeFirstRunNeonRouteImport } from './routes/prototype/first-run-neon'
+import { Route as PrototypeFirstRunR3RouteImport } from './routes/prototype/first-run-r3'
+import { Route as PrototypeFirstRunR4RouteImport } from './routes/prototype/first-run-r4'
+import { Route as PrototypeFirstRunSolRouteImport } from './routes/prototype/first-run-sol'
 import { Route as DesignComponentsIndexRouteImport } from './routes/design/components/index'
 import { Route as DesignComponentsAlertRouteImport } from './routes/design/components/alert'
 import { Route as DesignComponentsAlertDialogRouteImport } from './routes/design/components/alert-dialog'
@@ -97,6 +102,31 @@ const DesignTypographyRoute = DesignTypographyRouteImport.update({
   id: '/typography',
   path: '/typography',
   getParentRoute: () => DesignRoute,
+} as any)
+const PrototypeFirstRunRoute = PrototypeFirstRunRouteImport.update({
+  id: '/prototype/first-run',
+  path: '/prototype/first-run',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeFirstRunNeonRoute = PrototypeFirstRunNeonRouteImport.update({
+  id: '/prototype/first-run-neon',
+  path: '/prototype/first-run-neon',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeFirstRunR3Route = PrototypeFirstRunR3RouteImport.update({
+  id: '/prototype/first-run-r3',
+  path: '/prototype/first-run-r3',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeFirstRunR4Route = PrototypeFirstRunR4RouteImport.update({
+  id: '/prototype/first-run-r4',
+  path: '/prototype/first-run-r4',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeFirstRunSolRoute = PrototypeFirstRunSolRouteImport.update({
+  id: '/prototype/first-run-sol',
+  path: '/prototype/first-run-sol',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DesignComponentsIndexRoute = DesignComponentsIndexRouteImport.update({
   id: '/components/',
@@ -389,6 +419,11 @@ export interface FileRoutesByFullPath {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/first-run': typeof PrototypeFirstRunRoute
+  '/prototype/first-run-neon': typeof PrototypeFirstRunNeonRoute
+  '/prototype/first-run-r3': typeof PrototypeFirstRunR3Route
+  '/prototype/first-run-r4': typeof PrototypeFirstRunR4Route
+  '/prototype/first-run-sol': typeof PrototypeFirstRunSolRoute
   '/design/': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -448,6 +483,11 @@ export interface FileRoutesByTo {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/first-run': typeof PrototypeFirstRunRoute
+  '/prototype/first-run-neon': typeof PrototypeFirstRunNeonRoute
+  '/prototype/first-run-r3': typeof PrototypeFirstRunR3Route
+  '/prototype/first-run-r4': typeof PrototypeFirstRunR4Route
+  '/prototype/first-run-sol': typeof PrototypeFirstRunSolRoute
   '/design': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -509,6 +549,11 @@ export interface FileRoutesById {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/first-run': typeof PrototypeFirstRunRoute
+  '/prototype/first-run-neon': typeof PrototypeFirstRunNeonRoute
+  '/prototype/first-run-r3': typeof PrototypeFirstRunR3Route
+  '/prototype/first-run-r4': typeof PrototypeFirstRunR4Route
+  '/prototype/first-run-sol': typeof PrototypeFirstRunSolRoute
   '/design/': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -571,6 +616,11 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/first-run'
+    | '/prototype/first-run-neon'
+    | '/prototype/first-run-r3'
+    | '/prototype/first-run-r4'
+    | '/prototype/first-run-sol'
     | '/design/'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -630,6 +680,11 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/first-run'
+    | '/prototype/first-run-neon'
+    | '/prototype/first-run-r3'
+    | '/prototype/first-run-r4'
+    | '/prototype/first-run-sol'
     | '/design'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -690,6 +745,11 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/first-run'
+    | '/prototype/first-run-neon'
+    | '/prototype/first-run-r3'
+    | '/prototype/first-run-r4'
+    | '/prototype/first-run-sol'
     | '/design/'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -748,6 +808,11 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DesignRoute: typeof DesignRouteWithChildren
+  PrototypeFirstRunRoute: typeof PrototypeFirstRunRoute
+  PrototypeFirstRunNeonRoute: typeof PrototypeFirstRunNeonRoute
+  PrototypeFirstRunR3Route: typeof PrototypeFirstRunR3Route
+  PrototypeFirstRunR4Route: typeof PrototypeFirstRunR4Route
+  PrototypeFirstRunSolRoute: typeof PrototypeFirstRunSolRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -793,6 +858,41 @@ declare module '@tanstack/react-router' {
       fullPath: '/design/typography'
       preLoaderRoute: typeof DesignTypographyRouteImport
       parentRoute: typeof DesignRoute
+    }
+    '/prototype/first-run': {
+      id: '/prototype/first-run'
+      path: '/prototype/first-run'
+      fullPath: '/prototype/first-run'
+      preLoaderRoute: typeof PrototypeFirstRunRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/first-run-neon': {
+      id: '/prototype/first-run-neon'
+      path: '/prototype/first-run-neon'
+      fullPath: '/prototype/first-run-neon'
+      preLoaderRoute: typeof PrototypeFirstRunNeonRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/first-run-r3': {
+      id: '/prototype/first-run-r3'
+      path: '/prototype/first-run-r3'
+      fullPath: '/prototype/first-run-r3'
+      preLoaderRoute: typeof PrototypeFirstRunR3RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/first-run-r4': {
+      id: '/prototype/first-run-r4'
+      path: '/prototype/first-run-r4'
+      fullPath: '/prototype/first-run-r4'
+      preLoaderRoute: typeof PrototypeFirstRunR4RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/first-run-sol': {
+      id: '/prototype/first-run-sol'
+      path: '/prototype/first-run-sol'
+      fullPath: '/prototype/first-run-sol'
+      preLoaderRoute: typeof PrototypeFirstRunSolRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/design/components/': {
       id: '/design/components/'
@@ -1285,6 +1385,11 @@ const DesignRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DesignRoute: DesignRouteWithChildren,
+  PrototypeFirstRunRoute: PrototypeFirstRunRoute,
+  PrototypeFirstRunNeonRoute: PrototypeFirstRunNeonRoute,
+  PrototypeFirstRunR3Route: PrototypeFirstRunR3Route,
+  PrototypeFirstRunR4Route: PrototypeFirstRunR4Route,
+  PrototypeFirstRunSolRoute: PrototypeFirstRunSolRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
