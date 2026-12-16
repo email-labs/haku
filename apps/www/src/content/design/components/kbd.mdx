@@ -1,6 +1,8 @@
 import { Demo } from "../../../design/demo";
 import { KbdKeys } from "../../../demos/kbd/keys";
 import kbdKeysSource from "../../../demos/kbd/keys.tsx?raw";
+import { KbdInButton } from "../../../demos/kbd/in-button";
+import kbdInButtonSource from "../../../demos/kbd/in-button.tsx?raw";
 
 # Kbd
 
@@ -12,6 +14,14 @@ A chord of two keys, then single keys.
 
 <Demo label="Single keys and a chord" source={kbdKeysSource}>
   <KbdKeys />
+</Demo>
+
+## In a button
+
+A key beside a button's label shows the shortcut that runs it. In the solid primary button it is bare and dim, in the button's own colour. Everywhere else it keeps its box.
+
+<Demo label="Keys in buttons" source={kbdInButtonSource}>
+  <KbdInButton />
 </Demo>
 
 ## Best practices

@@ -19,6 +19,8 @@
 @custom-variant menu-item-with-action (&:is(:where(.group\/menu-item):has([data-sidebar="menu-action"]) *));
 /* Inside a Tabs list in its line variant. */
 @custom-variant tabs-line (&:is(:where(.group\/tabs-list)[data-variant="line"] *));
+/* Inside a filled (default variant) Button. The named group keeps menu items out. */
+@custom-variant button-filled (&:is(:where(.group\/button)[data-variant="default"] *));
 @source "../**/*.{ts,tsx}";
 
 @theme inline {
