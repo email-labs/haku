@@ -8,6 +8,7 @@ use haku_jobs::{
     retry::RetryPolicy,
     test_send::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
 };
+use haku_storage::MessageStorage;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, postgres::PgConnectOptions, types::Json};
 use uuid::Uuid;
@@ -72,7 +73,11 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let verifier =
         ActivationVerifier::new(registry.clone(), worker, sending.loaded_connections(false));
-    let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+    let delivery = SubmissionDelivery::new(
+        MessageStorage::new(directory.path().to_owned()),
+        verifier,
+        None,
+    );
 
     let mut blocker = registry.begin().await?;
     // Stall the ownership check and every renewal, as if their replies were delayed.

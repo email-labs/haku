@@ -98,3 +98,53 @@ async fn verify_activations(worker: &test_send::Worker, worker_id: Uuid) {
         );
     }
 }
+
+/// Logs a Message Storage failure and returns a safe Job diagnostic.
+fn message_storage_failure(
+    instance_id: uuid::Uuid,
+    error: &haku_storage::MessageStorageError,
+) -> &'static str {
+    let reason = if error.is_not_found() {
+        "message_object_missing"
+    } else if error.is_permission_denied() {
+        "message_storage_access_denied"
+    } else if error.is_invalid_data() {
+        "message_object_invalid"
+    } else if error.is_transient() {
+        "message_storage_temporarily_unavailable"
+    } else {
+        "message_object_unavailable"
+    };
+    tracing::warn!(
+        event = "sending.message_storage_read_failed",
+        %instance_id,
+        %error,
+        reason,
+        "Worker could not open a Message Object"
+    );
+    reason
+}
+
+#[cfg(test)]
+mod message_storage_tests {
+    use super::message_storage_failure;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn delivery_diagnostics_distinguish_message_storage_failures() {
+        for (kind, reason) in [
+            (ErrorKind::NotFound, "message_object_missing"),
+            (ErrorKind::PermissionDenied, "message_storage_access_denied"),
+            (ErrorKind::InvalidData, "message_object_invalid"),
+            (
+                ErrorKind::TimedOut,
+                "message_storage_temporarily_unavailable",
+            ),
+            (ErrorKind::Other, "message_object_unavailable"),
+        ] {
+            let error = Error::new(kind, "sensitive endpoint details").into();
+            assert_eq!(message_storage_failure(uuid::Uuid::nil(), &error), reason);
+            assert!(!error.to_string().contains("sensitive endpoint details"));
+        }
+    }
+}

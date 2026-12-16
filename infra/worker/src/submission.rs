@@ -1,6 +1,6 @@
 //! Streams prepared Submissions through the active Sending Connection.
 
-use std::{borrow::Cow, collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 use haku_core::{delivery::TerminalReason, email_address::EmailAddress};
 use haku_delivery::{
@@ -65,12 +65,12 @@ pub(crate) struct SubmissionDelivery {
 
 impl SubmissionDelivery {
     pub(crate) fn new(
-        directory: PathBuf,
+        storage: MessageStorage,
         verifier: ActivationVerifier,
         relay: Option<RelayClient>,
     ) -> Self {
         Self {
-            storage: MessageStorage::new(directory),
+            storage,
             verifier: Mutex::new(verifier),
             relay,
         }
@@ -259,9 +259,12 @@ impl SubmissionDelivery {
         ) else {
             return failed(ReplyStage::Data, "invalid_message_object_reference");
         };
-        let path = self.storage.object_path(claim.instance_id.into(), &key);
-        let Ok(mut message) = tokio::fs::File::open(path).await else {
-            return failed(ReplyStage::Data, "message_object_unavailable");
+        let mut message = match self.storage.open(claim.instance_id.into(), &key).await {
+            Ok(message) => message,
+            Err(error) => {
+                let reason = crate::message_storage_failure(claim.instance_id, &error);
+                return failed(ReplyStage::Data, reason);
+            }
         };
         let mut domain_check_failure = None;
         let failure = &mut domain_check_failure;

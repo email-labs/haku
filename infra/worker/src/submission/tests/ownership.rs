@@ -15,6 +15,7 @@ use haku_jobs::{
     submission::{AttemptOutcome, DeliveryClaim, HandoffRecord},
     test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
+use haku_storage::MessageStorage;
 use haku_telemetry::redact::ReplyStage;
 use rustls::{RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer};
 use serde_json::json;
@@ -40,7 +41,11 @@ async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let verifier =
             ActivationVerifier::new(registry.clone(), worker, sending.loaded_connections(false));
-        let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+        let delivery = SubmissionDelivery::new(
+            MessageStorage::new(directory.path().to_owned()),
+            verifier,
+            None,
+        );
         let queue = DeliveryQueue::new(
             &registry,
             worker,
@@ -155,7 +160,11 @@ async fn exercise_handoff_check(registry: PgPool, change: DuringData) -> Result<
     let storage = directory.path().join(instance.to_string());
     std::fs::create_dir(&storage)?;
     std::fs::write(storage.join(OBJECT), MESSAGE)?;
-    let delivery = SubmissionDelivery::new(directory.path().to_owned(), verifier, None);
+    let delivery = SubmissionDelivery::new(
+        MessageStorage::new(directory.path().to_owned()),
+        verifier,
+        None,
+    );
     assert_eq!(
         delivery
             .batch_connection(&queue, &claim)

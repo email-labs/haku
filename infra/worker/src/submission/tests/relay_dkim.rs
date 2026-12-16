@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use haku_jobs::{
     activation::ActivationVerifier, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
+use haku_storage::MessageStorage;
 use serde_json::json;
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -55,7 +56,11 @@ async fn an_unsigned_submission_is_deferred_when_its_domain_switches_to_the_rela
         let sending = SendingConfig::read_for_test(&config.path().join("connections.json"))?;
         let verifier =
             ActivationVerifier::new(registry.clone(), worker, sending.loaded_connections(true));
-        let delivery = SubmissionDelivery::new(storage.path().to_owned(), verifier, None);
+        let delivery = SubmissionDelivery::new(
+            MessageStorage::new(storage.path().to_owned()),
+            verifier,
+            None,
+        );
 
         delivery
             .attempt(&queue, &sending, claim, Instant::now())

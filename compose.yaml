@@ -6,6 +6,24 @@ x-registry-admin: &registry-admin
   HAKU_REGISTRY_URL: postgres://haku:${HAKU_POSTGRES_PASSWORD:?set HAKU_POSTGRES_PASSWORD}@postgres:5432/haku
 
 services:
+  minio:
+    profiles: [minio]
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r0@sha256:8935e75fa5d11295c17171e4aa49efe390a1193cd7f12e4d21b92af9ffef09d7
+    environment:
+      MINIO_ROOT_USER: ${HAKU_S3_ACCESS_KEY_ID:-}
+      MINIO_ROOT_PASSWORD: ${HAKU_S3_SECRET_ACCESS_KEY:-}
+      MINIO_DEFAULT_BUCKETS: ${HAKU_S3_BUCKET:-}
+      MINIO_SITE_REGION: ${HAKU_S3_REGION:-}
+    volumes:
+      - minio-data:/bitnami/minio/data
+    healthcheck:
+      # Bitnami briefly runs a separate server to create the bucket before replacing PID 1.
+      test: ["CMD-SHELL", 'test "$$(cat /proc/1/comm)" = minio && mc ready local']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   postgres:
     image: postgres:18
     environment:
@@ -66,6 +84,12 @@ services:
       HAKU_INSTANCE_DIRECTORY: /var/lib/haku/instances
       HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}
       HAKU_WORKER_SECRET: ${HAKU_WORKER_SECRET:?set HAKU_WORKER_SECRET}
+      HAKU_S3_BUCKET:
+      HAKU_S3_REGION:
+      HAKU_S3_ENDPOINT:
+      HAKU_S3_ACCESS_KEY_ID:
+      HAKU_S3_SECRET_ACCESS_KEY:
+      HAKU_S3_SESSION_TOKEN:
       HAKU_EDGE_SECRET: ${HAKU_EDGE_SECRET:?set HAKU_EDGE_SECRET}
       HAKU_MAX_MESSAGE_SIZE: ${HAKU_MAX_MESSAGE_SIZE:-}
       HAKU_MAIL_ACCOUNT_DAILY_RECIPIENT_LIMIT: ${HAKU_MAIL_ACCOUNT_DAILY_RECIPIENT_LIMIT:-}
@@ -99,6 +123,13 @@ services:
       HAKU_REGISTRY_URL: postgres://worker:${HAKU_WORKER_REGISTRY_PASSWORD:?set HAKU_WORKER_REGISTRY_PASSWORD}@postgres:5432/haku
       HAKU_COMPUTE_URL: http://compute:8081
       HAKU_WORKER_SECRET: ${HAKU_WORKER_SECRET:?set HAKU_WORKER_SECRET}
+      HAKU_S3_BUCKET:
+      HAKU_S3_REGION:
+      HAKU_S3_ENDPOINT:
+      HAKU_S3_ACCESS_KEY_ID:
+      HAKU_S3_SECRET_ACCESS_KEY:
+      HAKU_S3_SESSION_TOKEN:
+      HAKU_MAX_MESSAGE_SIZE: ${HAKU_MAX_MESSAGE_SIZE:-}
       HAKU_MESSAGE_DIRECTORY: /var/lib/haku/messages
       HAKU_SENDING_CONFIG: /sending/connections.json
       HAKU_RELAY_ADDRESS: relay:8082
@@ -238,3 +269,4 @@ networks:
 volumes:
   registry-data:
   compute-data:
+  minio-data:

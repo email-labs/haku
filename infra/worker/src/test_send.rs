@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
-use haku_contract::{RELEASE_TEST_SEND_PATH, TEST_SEND_DIRECTORY, TestSendId};
+use haku_contract::{RELEASE_TEST_SEND_PATH, TestSendId};
 use haku_core::email_address::EmailAddress;
 use haku_delivery::{
     BatchOutcome, DeliveryAdapter, DeliveryBatch, RecipientOutcome, relay::Correlation,
@@ -68,9 +68,9 @@ impl Worker {
             .build()
             .context("cannot initialize the Worker client")?;
         let release_url = config.compute_url.join(RELEASE_TEST_SEND_PATH)?;
-        let storage = MessageStorage::new(config.message_directory.join(TEST_SEND_DIRECTORY));
+        let storage = config.message_storage.test_sends();
         let submissions = SubmissionDelivery::new(
-            config.message_directory.clone(),
+            config.message_storage.clone(),
             verifier,
             config.relay.clone(),
         );
@@ -302,9 +302,12 @@ impl Worker {
         let Ok(message_length) = u64::try_from(claim.message_size) else {
             return failed(ReplyStage::Data, "invalid_message_size");
         };
-        let path = self.storage.object_path(claim.instance_id.into(), &key);
-        let Ok(mut message) = tokio::fs::File::open(path).await else {
-            return failed(ReplyStage::Data, "message_object_unavailable");
+        let mut message = match self.storage.open(claim.instance_id.into(), &key).await {
+            Ok(message) => message,
+            Err(error) => {
+                let reason = crate::message_storage_failure(claim.instance_id, &error);
+                return failed(ReplyStage::Data, reason);
+            }
         };
         let batch = DeliveryBatch {
             envelope_sender: Some(&envelope.sender),

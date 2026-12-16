@@ -313,7 +313,7 @@ impl Compute {
         let original = MessageMetadata::parse(&bytes);
         let key = self
             .message_storage
-            .put(account.instance_id, &bytes)
+            .put_owned(account.instance_id, bytes.into())
             .await
             .map_err(|_cause| dependency_failed("store_message_object"))?;
         Ok(StoredSubmission {

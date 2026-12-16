@@ -28,6 +28,7 @@ aws-lc-rs = "1.19"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
+bytes = "1"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 haku-auth = { path = "crates/auth" }
@@ -65,6 +66,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"]
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
+time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = "0.7"
