@@ -97,6 +97,8 @@ Every domain admitted to mail routing has one row in the registry's `domains` ta
 
 A domain is verified by at most one instance across the whole platform. Verification is proven through DNS, and when another instance proves ownership of an already verified domain, the domain moves to that instance and the previous one loses it.
 
+Compute uses fresh DNS lookups for Record Checks. Set `HAKU_DNS_SERVER` on Compute to use one name server for these lookups. By default, Compute uses the system's name servers.
+
 ## Routing
 
 Edge keeps a local cache of which domains and addresses belong to which instance, so it keeps accepting mail and IMAP logins during a short PostgreSQL outage. Committed domain changes and Compute mail account creation or removal notify the registry. Compute advances its routing revision, and each Edge observes the update through an authenticated long poll and sends itself `SIGHUP`. Edge makes its cached answers stale on receipt and checks the next lookup with Compute. Entries also expire after one minute. While PostgreSQL is unreachable, Edge uses expired entries for up to one hour and then answers with temporary errors.
