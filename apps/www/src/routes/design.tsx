@@ -1,8 +1,19 @@
 import { Outlet, createFileRoute } from "@tanstack/react-router";
 
+import { designNav } from "../design/nav";
 import { DesignSidebar } from "../design/sidebar";
 
 export const Route = createFileRoute("/design")({
+  head: ({ matches }) => {
+    const path = matches.at(-1)?.pathname.replace(/\/$/, "");
+    const titles = new Map(
+      designNav.flatMap(({ items }) => items.map(({ to, title }) => [to, title])),
+    );
+    titles.set("/design", "Design Guidelines");
+    titles.set("/design/components", "Components");
+    const name = titles.get(path ?? "/design") ?? "Design Guidelines";
+    return { meta: [{ title: `Haku :: ${name}` }] };
+  },
   component: DesignLayout,
 });
 
