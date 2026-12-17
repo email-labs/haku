@@ -37,43 +37,6 @@ pub enum StorageQuotaScope {
     Instance,
 }
 
-/// Checks a new Message against both limits inside the guarded write.
-///
-/// `now` expires uploads, so the Instance's usage counts only live references.
-pub(crate) async fn check_message(
-    connection: &mut SqliteConnection,
-    limits: StorageLimits,
-    mail_account_id: &str,
-    message_object: &MessageObjectKey,
-    size: u64,
-    now: i64,
-) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
-    if mail_account_exceeded(connection, limits, mail_account_id, size).await? {
-        return Ok(Some(StorageQuotaScope::MailAccount));
-    }
-    check_instance(connection, limits, message_object, size, now).await
-}
-
-/// Checks Messages copied from existing ones. They add their sizes to the Mail Account but share
-/// a live Message Object, so they add no Instance bytes; an Instance already over its limit still
-/// refuses them.
-pub(crate) async fn check_duplicates(
-    connection: &mut SqliteConnection,
-    limits: StorageLimits,
-    mail_account_id: &str,
-    added: u64,
-    now: i64,
-) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
-    if mail_account_exceeded(connection, limits, mail_account_id, added).await? {
-        return Ok(Some(StorageQuotaScope::MailAccount));
-    }
-    let Some(limit) = limits.instance else {
-        return Ok(None);
-    };
-    let used = live_instance_storage_usage(connection, now).await?;
-    Ok(exceeds_storage_limit(used, 0, limit).then_some(StorageQuotaScope::Instance))
-}
-
 pub(crate) async fn mail_account_exceeded(
     connection: &mut SqliteConnection,
     limits: StorageLimits,
@@ -85,21 +48,6 @@ pub(crate) async fn mail_account_exceeded(
     };
     let used = mail_account_storage_usage(connection, mail_account_id).await?;
     Ok(exceeds_storage_limit(used, added, limit))
-}
-
-/// Checks a reference that is charged only to the Instance.
-pub(crate) async fn check_instance(
-    connection: &mut SqliteConnection,
-    limits: StorageLimits,
-    message_object: &MessageObjectKey,
-    size: u64,
-    now: i64,
-) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
-    let Some(limit) = limits.instance else {
-        return Ok(None);
-    };
-    let (used, added) = instance_storage_growth(connection, message_object, size, now).await?;
-    Ok(exceeds_storage_limit(used, added, limit).then_some(StorageQuotaScope::Instance))
 }
 
 impl InstanceDatabases {

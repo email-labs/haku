@@ -1,0 +1,287 @@
+//! Exercise Storage Quota decisions through guarded writes to real Instance Databases.
+
+use haku_core::{
+    email_address::EmailAddress,
+    message::{MessageId, Uid},
+    storage_quota::StorageLimits,
+};
+use haku_storage::{
+    AppendMessage, AppendResult, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId,
+    NewMessage,
+    StorageQuotaScope::{self, Instance, MailAccount},
+    TransferOutcome,
+};
+
+const NOW: i64 = 1_800_000_000;
+
+#[derive(Clone, Copy, Debug)]
+enum Write {
+    Delivery,
+    Append,
+    Copy,
+    Upload,
+}
+
+fn message(id: u128, object: u128) -> NewMessage {
+    NewMessage {
+        id: MessageId::from(uuid::Uuid::from_u128(id)),
+        message_object: format!("{object:064x}").parse().expect("valid object key"),
+        fingerprint: DeliveryFingerprint::of(&id.to_be_bytes()),
+        imap_metadata: haku_core::message::ImapMetadata::default(),
+        size: 100,
+        received_at: NOW,
+        subject: None,
+        header_message_id: None,
+        references: Vec::new(),
+        headers: Vec::new(),
+        sent_date: None,
+    }
+}
+
+#[tokio::test]
+async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> {
+    // Expected refusals are in delivery, APPEND, COPY, upload order.
+    let cases = [
+        ("under", Some(201), Some(201), false, [None; 4]),
+        ("exact", Some(200), Some(200), false, [None; 4]),
+        (
+            "account",
+            Some(199),
+            None,
+            false,
+            [
+                Some(MailAccount),
+                Some(MailAccount),
+                Some(MailAccount),
+                None,
+            ],
+        ),
+        (
+            "instance",
+            None,
+            Some(199),
+            false,
+            [Some(Instance), Some(Instance), None, Some(Instance)],
+        ),
+        (
+            "lowered instance",
+            None,
+            Some(99),
+            false,
+            [Some(Instance); 4],
+        ),
+        (
+            "both",
+            Some(199),
+            Some(99),
+            false,
+            [
+                Some(MailAccount),
+                Some(MailAccount),
+                Some(MailAccount),
+                Some(Instance),
+            ],
+        ),
+        ("unlimited", None, None, false, [None; 4]),
+        ("shared object", Some(200), Some(100), true, [None; 4]),
+    ];
+    for (name, mail_account, instance_limit, shared, expected) in cases {
+        for (write, expected) in [Write::Delivery, Write::Append, Write::Copy, Write::Upload]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_write(
+                name,
+                write,
+                StorageLimits {
+                    mail_account,
+                    instance: instance_limit,
+                },
+                shared,
+                expected,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn assert_write(
+    name: &str,
+    write: Write,
+    limits: StorageLimits,
+    shared: bool,
+    expected: Option<StorageQuotaScope>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db = InstanceDatabases::new(dir.path().to_owned());
+    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let address = "mail@example.test".parse()?;
+    db.create_mail_account(instance, &address, "hash").await?;
+    let account = db
+        .mail_account_credential(instance, &address)
+        .await?
+        .ok_or("account exists")?
+        .id;
+    let seed = db
+        .deliver_message(instance, &address, &message(1, 1), StorageLimits::default())
+        .await?
+        .ok_or("seed delivered")?;
+    let candidate = message(2, if shared { 1 } else { 2 });
+    let outcome = match write {
+        Write::Delivery => deliver_and_retry(&db, instance, &address, &candidate, limits).await?,
+        Write::Append => append(&db, instance, &account, candidate, limits).await?,
+        Write::Copy => copy(&db, instance, &account, seed.uid, candidate.id, limits).await?,
+        Write::Upload => upload(&db, instance, &account, &candidate, limits).await?,
+    };
+    assert_eq!(outcome, expected, "{name}: {write:?}");
+    let account_usage = db.mail_account_storage_usage(instance, &address).await?;
+    let instance_usage = db.instance_storage_usage(instance, NOW).await?;
+    let (expected_account, expected_instance) = expected_usage(write, shared, expected);
+    assert_eq!(
+        (account_usage, instance_usage),
+        (Some(expected_account), expected_instance),
+        "{name}: {write:?}",
+    );
+    Ok(())
+}
+
+fn expected_usage(write: Write, shared: bool, refusal: Option<StorageQuotaScope>) -> (u64, u64) {
+    match (refusal, write, shared) {
+        (Some(_), _, _) | (None, Write::Upload, true) => (100, 100),
+        (None, Write::Upload, false) => (100, 200),
+        (None, Write::Copy, _) | (None, Write::Delivery | Write::Append, true) => (200, 100),
+        (None, Write::Delivery | Write::Append, false) => (200, 200),
+    }
+}
+
+async fn deliver_and_retry(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    address: &EmailAddress,
+    candidate: &NewMessage,
+    limits: StorageLimits,
+) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
+    match db
+        .deliver_message(instance, address, candidate, limits)
+        .await
+    {
+        Ok(Some(stored)) => {
+            let retry = db
+                .deliver_message(
+                    instance,
+                    address,
+                    &NewMessage {
+                        id: MessageId::from(uuid::Uuid::from_u128(3)),
+                        ..candidate.clone()
+                    },
+                    StorageLimits {
+                        mail_account: Some(0),
+                        instance: Some(0),
+                    },
+                )
+                .await?
+                .ok_or("retry delivered")?;
+            assert_eq!(retry.id, stored.id);
+            Ok(None)
+        }
+        Err(error) if error.is_mail_account_over_storage_quota() => Ok(Some(MailAccount)),
+        Err(error) if error.is_instance_over_storage_quota() => Ok(Some(Instance)),
+        other => panic!("unexpected delivery outcome: {other:?}"),
+    }
+}
+
+async fn append(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    account: &MailAccountId,
+    candidate: NewMessage,
+    limits: StorageLimits,
+) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
+    let append = AppendMessage {
+        id: candidate.id,
+        message_object: candidate.message_object,
+        size: candidate.size,
+        imap_metadata: candidate.imap_metadata,
+        received_at: candidate.received_at,
+        subject: candidate.subject,
+        header_message_id: candidate.header_message_id,
+        references: candidate.references,
+        headers: candidate.headers,
+        sent_date: candidate.sent_date,
+        deleted: false,
+        keywords: Vec::new(),
+    };
+    Ok(
+        match db
+            .append_message(instance, account, "INBOX", &append, limits, NOW)
+            .await?
+        {
+            AppendResult::Appended { .. } => None,
+            AppendResult::OverStorageQuota(scope) => Some(scope),
+            AppendResult::MailboxNotFound => panic!("INBOX exists"),
+        },
+    )
+}
+
+async fn copy(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    account: &MailAccountId,
+    uid: Uid,
+    new_id: MessageId,
+    limits: StorageLimits,
+) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
+    let inbox = db
+        .mailbox_contents(instance, account, "INBOX")
+        .await?
+        .ok_or("INBOX exists")?;
+    Ok(
+        match db
+            .copy_messages(
+                instance,
+                account,
+                &inbox.id,
+                "INBOX",
+                &[uid],
+                &[new_id],
+                limits,
+                NOW,
+            )
+            .await?
+        {
+            TransferOutcome::OverStorageQuota(scope) => Some(scope),
+            TransferOutcome::Completed { changed: true, .. } => None,
+            other @ (TransferOutcome::Completed { changed: false, .. }
+            | TransferOutcome::SourceNotFound
+            | TransferOutcome::DestinationNotFound) => {
+                panic!("unexpected COPY outcome: {other:?}")
+            }
+        },
+    )
+}
+
+async fn upload(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    account: &MailAccountId,
+    candidate: &NewMessage,
+    limits: StorageLimits,
+) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
+    match db
+        .record_upload(
+            instance,
+            account,
+            &candidate.message_object,
+            100,
+            "message/rfc822",
+            NOW,
+            limits,
+        )
+        .await
+    {
+        Ok(()) => Ok(None),
+        Err(error) if error.storage_quota_scope().is_some() => Ok(error.storage_quota_scope()),
+        Err(error) => Err(error.into()),
+    }
+}

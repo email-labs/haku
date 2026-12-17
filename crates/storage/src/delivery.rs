@@ -16,7 +16,8 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
-    storage_usage::{ReadStorageUsageError, StorageQuotaScope, check_message},
+    storage_quota_charge::{StorageAddition, charge},
+    storage_usage::{ReadStorageUsageError, StorageQuotaScope},
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -200,13 +201,15 @@ impl InstanceDatabases {
                             {
                                 return Ok(ControlFlow::Break(Ok(Some(stored))));
                             }
-                            if let Some(scope) = check_message(
+                            if let Some(scope) = charge(
                                 transaction,
                                 storage_limits,
-                                mail_account_id.as_str(),
-                                &message.message_object,
-                                message.size,
                                 message.received_at,
+                                StorageAddition::Message {
+                                    mail_account_id: mail_account_id.as_str(),
+                                    object: &message.message_object,
+                                    size: message.size,
+                                },
                             )
                             .await?
                             {
@@ -282,13 +285,15 @@ impl InstanceDatabases {
                 {
                     None
                 } else {
-                    check_message(
+                    charge(
                         &mut transaction,
                         storage_limits,
-                        &mail_account_id,
-                        &message.message_object,
-                        message.size,
                         message.received_at,
+                        StorageAddition::Message {
+                            mail_account_id: &mail_account_id,
+                            object: &message.message_object,
+                            size: message.size,
+                        },
                     )
                     .await?
                 }

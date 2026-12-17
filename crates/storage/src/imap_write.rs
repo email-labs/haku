@@ -22,7 +22,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
-    storage_usage::{check_duplicates, check_message},
+    storage_quota_charge::{StorageAddition, charge},
 };
 
 /// Hierarchy delimiter in Haku mailbox names (RFC 3501 section 6.3.8).
@@ -1613,14 +1613,14 @@ async fn try_transfer_messages(
                     .map(|entry| entry.size)
                     .collect();
                 if !duplicated.is_empty()
-                    && let Some(scope) = check_duplicates(
+                    && let Some(scope) = charge(
                         transaction,
                         storage_limits,
-                        mail_account_id.as_str(),
-                        duplicated
-                            .iter()
-                            .fold(0, |total: u64, size| total.saturating_add(*size)),
                         now,
+                        StorageAddition::Copies {
+                            mail_account_id: mail_account_id.as_str(),
+                            sizes: &duplicated,
+                        },
                     )
                     .await?
                 {
@@ -2077,13 +2077,15 @@ async fn try_append_message(
     account
         .counter
         .write(connection, async |transaction, change| {
-            if let Some(scope) = check_message(
+            if let Some(scope) = charge(
                 transaction,
                 storage_limits,
-                mail_account_id.as_str(),
-                &message.message_object,
-                message.size,
                 now,
+                StorageAddition::Message {
+                    mail_account_id: mail_account_id.as_str(),
+                    object: &message.message_object,
+                    size: message.size,
+                },
             )
             .await?
             {
