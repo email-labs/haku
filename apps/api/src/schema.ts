@@ -85,6 +85,9 @@ export const domainClaims = pgTable(
   (table) => [primaryKey({ columns: [table.domain, table.instanceId] })],
 );
 
+/** What a Required Record is for. */
+export const recordCheckPurpose = pgEnum("record_check_purpose", ["ownership", "mx", "dkim"]);
+
 /** What Compute determined about a Required Record. */
 export const recordCheckResult = pgEnum("record_check_result", [
   "passes",
@@ -99,6 +102,7 @@ export const recordChecks = pgTable(
   {
     domain: text("domain").notNull(),
     instanceId: uuid("instance_id").notNull(),
+    purpose: recordCheckPurpose("purpose").notNull(),
     recordType: text("record_type").notNull(),
     recordName: text("record_name").notNull(),
     expectedValue: text("expected_value").notNull(),
