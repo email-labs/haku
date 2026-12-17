@@ -21,12 +21,10 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
-    "@fontsource/commit-mono": "5.3.1",
-    "@fontsource/jetbrains-mono": "5.3.1",
+    "@carbon/icons-react": "11.93.0",
     "class-variance-authority": "0.7.1",
     "cmdk": "1.1.1",
     "cn": "0.5.2",
-    "pixelarticons": "2.4.2",
     "recharts": "3.11.3",
     "shadcn": "4.24.1",
     "shiki": "4.6.1",

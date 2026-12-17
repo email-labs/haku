@@ -13,7 +13,7 @@
       {
         "patterns": [
           {
-            "group": ["pixelarticons", "pixelarticons/**"],
+            "group": ["@carbon/icons-react", "@carbon/icons-react/**"],
             "message": "Use <Glyph> from @haku/ui/components/glyph."
           }
         ]

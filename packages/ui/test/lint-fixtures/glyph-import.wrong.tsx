@@ -1,3 +1,3 @@
-import { CopySharp } from "pixelarticons/react/CopySharp.js";
+import { Copy } from "@carbon/icons-react";
 
-export const mark = <CopySharp />;
+export const mark = <Copy />;

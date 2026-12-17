@@ -48,8 +48,8 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | UI primitives | Base UI | Candidate |
 | Styling | Tailwind CSS | Candidate |
 | Components | shadcn, Base UI style, generated into `packages/ui` (`@haku/ui`) with the shadcn CLI | Candidate |
-| Typeface | CommitMono for all text, self-hosted through `@fontsource/commit-mono`; JetBrains Mono 5.3.1 for headings, through `@fontsource/jetbrains-mono` (weights 300 and 400 only) | Candidate |
-| Icons | Pixelarticons (`pixelarticons`, MIT) | Decided ([icon design](design.md#feel)) |
+| Typeface | Ioskeley Mono v2.2.0 (SIL OFL 1.1) for all text, self-hosted in `packages/ui/src/fonts` from the release's `IoskeleyMono-Web.zip` (weights 300, 400, 500 and 700 only); no npm package exists | Candidate |
+| Icons | Carbon (`@carbon/icons-react` 11.93.0 exact, Apache-2.0), behind `Glyph` | Decided ([icon design](design.md#feel)); it depends on `@ibm/telemetry-js`, whose install script must stay blocked (Bun blocks it unless the package is trusted) |
 | Syntax highlighting | Shiki 4.6.1 (JavaScript regex engine, a few grammars), behind `CodeBlock` in `@haku/ui` | Candidate |
 | Charts | Recharts 3.8.0 (exact), behind the shadcn `chart` primitive and `BarChart` in `@haku/ui` | Candidate; the shadcn chart component is built on it. It adds a sizeable bundle (D3 helpers, about 100 KB gzipped), so load chart screens lazily |
 | Third-party component registry | Kibo UI, through the shadcn CLI | Candidate |

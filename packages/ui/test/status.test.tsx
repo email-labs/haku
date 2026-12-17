@@ -6,7 +6,7 @@ import { StatusGlyph, type StatusState } from "@haku/ui/components/status-glyph"
 import { StatusMark } from "@haku/ui/components/status-mark";
 
 const cases = {
-  success: { state: "success", mark: "[✓]", color: "text-success" },
+  success: { state: "success", mark: "[]", color: "text-success" },
   error: { state: "error", mark: "[×]", color: "text-destructive" },
   warning: { state: "warning", mark: "[!]", color: "text-warning" },
   info: { state: "info", mark: "[i]", color: "text-info" },
@@ -34,6 +34,7 @@ describe("status presentations", () => {
         expect(glyph.textContent).toMatch(mark);
         expect(glyph.classList.contains(color)).toBe(true);
         expect(glyph.getAttribute("aria-hidden")).toBe("true");
+        expect(glyph.querySelector("svg") !== null).toBe(state === "success");
       }
       const inline = doc.querySelector('[data-slot="status-mark"]');
       expect(inline?.textContent).toContain("Check result");

@@ -29,11 +29,7 @@ function ComponentsIndex() {
       <ul className="flex flex-col gap-2">
         {componentPages.map((item) => (
           <li key={item.to}>
-            <Text
-              render={<Link to={item.to} />}
-              tone="foreground"
-              className="underline decoration-dotted underline-offset-4"
-            >
+            <Text render={<Link to={item.to} />} className="link">
               {item.title}
             </Text>
           </li>

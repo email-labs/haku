@@ -1,11 +1,36 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource/commit-mono/400.css";
-@import "@fontsource/commit-mono/500.css";
-@import "@fontsource/commit-mono/700.css";
-@import "@fontsource/jetbrains-mono/300.css";
-@import "@fontsource/jetbrains-mono/400.css";
+
+/* Ioskeley Mono v2.2.0 (SIL OFL 1.1), self-hosted from the release's web subset. See THIRD_PARTY_NOTICES.md. */
+@font-face {
+  font-family: "Ioskeley Mono";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("../fonts/IoskeleyMono-Light.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Ioskeley Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/IoskeleyMono-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Ioskeley Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/IoskeleyMono-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Ioskeley Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/IoskeleyMono-Bold.woff2") format("woff2");
+}
 
 @custom-variant dark (&:is(.dark *));
 /* Inside a command item that carries a shortcut. */
@@ -38,7 +63,7 @@
   --text-lg--line-height: calc(1.75 / 1.125);
   --text-2xl: 1.5rem;
   --text-2xl--line-height: calc(2 / 1.5);
-  --font-heading: "JetBrains Mono", ui-monospace, monospace;
+  --font-heading: "Ioskeley Mono", ui-monospace, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -70,7 +95,7 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  --font-mono: "Commit Mono", ui-monospace, monospace;
+  --font-mono: "Ioskeley Mono", ui-monospace, monospace;
   --font-sans: var(--font-mono);
   --color-success: var(--success);
   --color-warning: var(--warning);
@@ -275,55 +300,6 @@
   letter-spacing: 0.06em;
 }
 
-/* Secondary buttons: side brackets, [ like this ], that close into a frame on hover. */
-@utility bracket {
-  position: relative;
-  border-color: transparent;
-  &::before,
-  &::after {
-    content: "";
-    position: absolute;
-    top: -1px;
-    bottom: -1px;
-    width: 7px;
-    border: 1px solid var(--bracket-idle, var(--input));
-    transition:
-      width 200ms,
-      border-color 200ms;
-    pointer-events: none;
-  }
-  &::before {
-    left: -1px;
-    border-right: 0;
-  }
-  &::after {
-    right: -1px;
-    border-left: 0;
-  }
-  @media (hover: hover) {
-    &:hover::before,
-    &:hover::after {
-      /* Overlap the halves so the frame closes without a seam at odd widths. */
-      width: calc(50% + 2px);
-      border-color: var(--bracket-hover, var(--foreground));
-    }
-  }
-  &:disabled::before,
-  &:disabled::after {
-    border-style: dashed;
-  }
-  &[aria-expanded="true"]::before,
-  &[aria-expanded="true"]::after {
-    width: calc(50% + 2px);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    &::before,
-    &::after {
-      transition: none;
-    }
-  }
-}
-
 /* Status dots glow in their own colour, scaled per theme. */
 @utility status-glow {
   box-shadow: 0 0 calc(8px * var(--glow-k))
@@ -471,6 +447,38 @@
   }
 }
 
+/* A text link: foreground text with a thin muted underline that inverts on hover. */
+@utility link {
+  cursor: pointer;
+  color: var(--foreground);
+  text-decoration-line: underline;
+  text-decoration-color: var(--muted-foreground);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  &:hover {
+    background-color: var(--foreground);
+    color: var(--background);
+    text-decoration-line: none;
+  }
+}
+
+/* Smaller icons for buttons: 16px, the size Carbon icons are drawn for. */
+@utility svg-icon-sm {
+  & svg:not([class*="size-"]),
+  & svg.size-icon {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* Icons set in a line of text, such as the check in a status mark: as tall as the text. */
+@utility svg-icon-text {
+  & svg {
+    width: 1em;
+    height: 1em;
+  }
+}
+
 /* Card: one spacing step (--card-spacing) shared by the card and its parts, 3 on the small card. */
 @utility card-frame {
   --card-spacing: --spacing(4);
@@ -574,12 +582,6 @@
     color: var(--muted-foreground);
     user-select: none;
   }
-}
-
-/* A destructive bracket button: the frame is the destructive colour, half-strength until hover. */
-@utility bracket-destructive {
-  --bracket-idle: color-mix(in oklch, var(--destructive) 50%, transparent);
-  --bracket-hover: var(--destructive);
 }
 
 /* Grid column tracks: a fixed icon beside a fill column. */

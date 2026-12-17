@@ -78,7 +78,7 @@ const stateText: Record<StepState, string> = {
   upcoming: "upcoming",
 };
 
-/** One step: its number, or `[✓]` once done, then a label and an optional description. */
+/** One step: its number, or a bracketed check once done, then a label and an optional description. */
 function Step({
   label,
   description,

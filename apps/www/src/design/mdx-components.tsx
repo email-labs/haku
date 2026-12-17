@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { PageHeader, PageHeaderTitle } from "@haku/ui/components/page-header";
 import { Text } from "@haku/ui/components/text";
 
@@ -24,8 +24,9 @@ export const mdxComponents: Record<
   p: ({ children }) => <Text>{children}</Text>,
   ul: ({ children }) => <ul className="flex list-disc flex-col gap-2 pl-4">{children}</ul>,
   li: ({ children }) => <Text render={<li />}>{children}</Text>,
-  a: ({ children, href }) => (
-    <a href={href} className="underline decoration-dotted underline-offset-4">
+  // Forwards every prop, so an `<a>` rendered by a component, such as a Button link, keeps its own.
+  a: ({ children, ...props }: ComponentProps<"a">) => (
+    <a className="link" {...props}>
       {children}
     </a>
   ),
