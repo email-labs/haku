@@ -175,20 +175,6 @@ pub(crate) async fn mail_account_storage_usage(
     counter_u64(bytes)
 }
 
-/// Reads the live usage and the extra bytes a reference would add within a guarded write.
-///
-/// `now` expires uploads first, as in [`live_instance_storage_usage`].
-pub(crate) async fn instance_storage_growth(
-    connection: &mut SqliteConnection,
-    message_object: &MessageObjectKey,
-    size: u64,
-    now: i64,
-) -> Result<(u64, u64), sqlx::Error> {
-    let used = live_instance_storage_usage(connection, now).await?;
-    let added = message_object_storage_growth(connection, message_object, size).await?;
-    Ok((used, added))
-}
-
 pub(crate) async fn message_object_storage_growth(
     connection: &mut SqliteConnection,
     message_object: &MessageObjectKey,
