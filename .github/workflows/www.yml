@@ -11,7 +11,7 @@ permissions:
 jobs:
   www:
     name: www checks
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -35,10 +35,10 @@ jobs:
     name: www deploy
     # Only a push to main on this repository deploys: a pull request, including
     # one from a fork, never reaches the Cloudflare credentials.
-    if: github.event_name == 'push' && github.repository == 'hotkeyemail/haku'
+    if: github.event_name == 'push' && github.repository == 'email-labs/haku'
     # Deploys the build the checks passed on, for the same commit.
     needs: www
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04
     # A deploy is never cancelled half-way; a newer one waits its turn.
     concurrency:
       group: www-deploy
