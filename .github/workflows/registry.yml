@@ -52,7 +52,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts
+          bun test apps/api/tests/domain.test.ts apps/api/tests/storage-quota-http.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
@@ -111,7 +111,7 @@ jobs:
             'SELECT storage_limit, mail_account_storage_default_bytes FROM instances')" = '10737418240|1073741824'
           status=$(curl --silent --show-error --retry 10 --retry-connrefused \
             --retry-delay 1 --max-time 2 --output /dev/null --write-out '%{http_code}' \
-            --request POST "$HAKU_STORAGE_API_URL/v1/storage-quotas")
+            "$HAKU_STORAGE_API_URL/v1/instances/$HAKU_SEED_INSTANCE_ID/storage-quota")
           test "$status" = 401
           test "$(psql "$HAKU_REGISTRY_URL" -At -c \
             'SELECT (SELECT count(*) FROM instances), (SELECT count(*) FROM domain_routes)')" = '1|1'
