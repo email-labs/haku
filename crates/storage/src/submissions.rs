@@ -3,16 +3,14 @@
 pub(super) mod jmap;
 
 use haku_core::{
-    email_address::EmailAddress,
-    storage_quota::{StorageLimits, exceeds_storage_limit},
-    submission::SubmissionId,
+    email_address::EmailAddress, storage_quota::StorageLimits, submission::SubmissionId,
 };
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
-    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, StorageQuotaScope,
     delivery::counter_u64,
-    storage_usage::{instance_storage_growth, mail_account_storage_usage},
+    storage_quota_charge::{StorageAddition, charge_growth},
 };
 
 mod expiry;
@@ -382,28 +380,30 @@ async fn check_storage(
     earlier_growth: u64,
     already_prepared: bool,
 ) -> Result<u64, RecordSubmissionError> {
-    let mut growth = 0;
-    if let Some(limit) = submission.storage_limits.instance {
-        let size = if already_prepared {
-            0
-        } else {
-            counter_u64(submission.message_size)?
-        };
-        let (used, added) =
-            instance_storage_growth(tx, submission.message_object, size, submission.accepted_at)
-                .await?;
-        if exceeds_storage_limit(used, earlier_growth.saturating_add(added), limit) {
-            return Err(RecordSubmissionError::InstanceStorageFull);
-        }
-        growth = added;
+    let size = if already_prepared {
+        0
+    } else {
+        counter_u64(submission.message_size)?
+    };
+    let addition = StorageAddition::Submission {
+        mail_account_id: submission.mail_account_id.as_str(),
+        sent_copy_size: submission.sent_copy_size,
+        object: submission.message_object,
+        size,
+        earlier_growth,
+    };
+    match charge_growth(
+        tx,
+        submission.storage_limits,
+        submission.accepted_at,
+        addition,
+    )
+    .await?
+    {
+        Ok(growth) => Ok(growth),
+        Err(StorageQuotaScope::MailAccount) => Err(RecordSubmissionError::MailAccountStorageFull),
+        Err(StorageQuotaScope::Instance) => Err(RecordSubmissionError::InstanceStorageFull),
     }
-    if let Some(limit) = submission.storage_limits.mail_account {
-        let used = mail_account_storage_usage(tx, submission.mail_account_id.as_str()).await?;
-        if exceeds_storage_limit(used, submission.sent_copy_size, limit) {
-            return Err(RecordSubmissionError::MailAccountStorageFull);
-        }
-    }
-    Ok(growth)
 }
 
 async fn insert_submission(

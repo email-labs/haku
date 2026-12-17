@@ -7,7 +7,7 @@ use haku_core::{
 };
 use haku_storage::{
     AppendMessage, AppendResult, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId,
-    NewMessage,
+    NewMessage, NewSubmission, RecordSubmissionError, SendingLimits,
     StorageQuotaScope::{self, Instance, MailAccount},
     TransferOutcome,
 };
@@ -284,4 +284,91 @@ async fn upload(
         Err(error) if error.storage_quota_scope().is_some() => Ok(error.storage_quota_scope()),
         Err(error) => Err(error.into()),
     }
+}
+
+#[tokio::test]
+async fn submissions_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> {
+    // A 100-byte Submission with a 100-byte Sent copy, beside a 100-byte Message.
+    let cases = [
+        ("under", Some(201), Some(201), None),
+        ("exact", Some(200), Some(200), None),
+        ("account over", Some(199), None, Some(MailAccount)),
+        ("instance over", None, Some(199), Some(Instance)),
+        ("both over", Some(199), Some(199), Some(MailAccount)),
+        ("unlimited", None, None, None),
+    ];
+    for (name, mail_account, instance_limit, expected) in cases {
+        let limits = StorageLimits {
+            mail_account,
+            instance: instance_limit,
+        };
+        for check_only in [true, false] {
+            assert_submission(name, limits, check_only, expected).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn assert_submission(
+    name: &str,
+    limits: StorageLimits,
+    check_only: bool,
+    expected: Option<StorageQuotaScope>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db = InstanceDatabases::new(dir.path().to_owned());
+    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let address: EmailAddress = "mail@example.test".parse()?;
+    db.create_mail_account(instance, &address, "hash").await?;
+    let account = db
+        .mail_account_credential(instance, &address)
+        .await?
+        .ok_or("account exists")?
+        .id;
+    db.deliver_message(instance, &address, &message(1, 1), StorageLimits::default())
+        .await?
+        .ok_or("seed delivered")?;
+    let recipients = ["recipient@example.net".parse()?];
+    let object = message(2, 2).message_object;
+    let submission = NewSubmission {
+        id: uuid::Uuid::from_u128(2).into(),
+        mail_account_id: &account,
+        sender: &address,
+        recipients: &recipients,
+        message_object: &object,
+        message_size: 100,
+        storage_limits: limits,
+        sent_copy_size: 100,
+        has_8bit_body: false,
+        haku_dkim_signed: false,
+        accepted_at: NOW,
+        original_message_id: None,
+        original_subject: None,
+    };
+    let result = if check_only {
+        db.check_submission_storage(instance, &submission, 0, false)
+            .await
+            .map(drop)
+    } else {
+        let sending = SendingLimits {
+            mail_account: 10,
+            instance: 10,
+        };
+        db.record_submission(instance, &submission, 1, sending)
+            .await
+    };
+    let outcome = match result {
+        Ok(()) => None,
+        Err(RecordSubmissionError::MailAccountStorageFull) => Some(MailAccount),
+        Err(RecordSubmissionError::InstanceStorageFull) => Some(Instance),
+        Err(error) => return Err(error.into()),
+    };
+    assert_eq!(outcome, expected, "{name}: check only {check_only}");
+    let recorded = !check_only && expected.is_none();
+    assert_eq!(
+        db.instance_storage_usage(instance, NOW).await?,
+        if recorded { 200 } else { 100 },
+        "{name}: check only {check_only}",
+    );
+    Ok(())
 }
