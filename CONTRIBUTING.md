@@ -53,7 +53,7 @@ Enforced by: commitlint, configured in [`.commitlintrc.json`](.commitlintrc.json
 
 Work happens on a branch named `<type>/<short-kebab-description>`, using the commit types, such as `feat/imap-idle` or `docs/coding-standards`. Nothing is committed to `main` directly.
 
-Enforced by: the pre-commit hook and the `conventions` workflow. While the repository is private, GitHub does not protect `main`, so nothing on GitHub stops a direct push ([#72](https://github.com/hotkeyemail/haku/issues/72)).
+Enforced by: the pre-commit hook and the `conventions` workflow. While the repository is private, GitHub does not protect `main`, so nothing on GitHub stops a direct push ([#72](https://github.com/email-labs/haku/issues/72)).
 
 ## Checks
 
@@ -74,7 +74,7 @@ The [Rust workflow](.github/workflows/rust.yml) contains the commands to run the
 
 ## Issues
 
-Bugs, feature requests and specs are GitHub issues on `hotkeyemail/haku`. Each triaged issue carries one category label and one state label, listed with their meanings in [triage labels](docs/agents/triage-labels.md). A pull request that resolves an issue links it with `Closes #<number>`.
+Bugs, feature requests and specs are GitHub issues on `email-labs/haku`. Each triaged issue carries one category label and one state label, listed with their meanings in [triage labels](docs/agents/triage-labels.md). A pull request that resolves an issue links it with `Closes #<number>`.
 
 ## Pull requests
 
@@ -119,7 +119,7 @@ Each document answers one question, and each fact lives in the one document that
 | [Stack](docs/stack.md) | Which technologies, and how settled each choice is |
 | [Design](docs/design.md) | How Haku's interfaces look and read, and how to use `@haku/ui` |
 | [ADRs](docs/adr/) | Why a hard-to-reverse decision was made |
-| [Issues](https://github.com/hotkeyemail/haku/issues) and [milestones](https://github.com/hotkeyemail/haku/milestones) | What comes next, and every decision left for later |
+| [Issues](https://github.com/email-labs/haku/issues) and [milestones](https://github.com/email-labs/haku/milestones) | What comes next, and every decision left for later |
 | [Research](docs/research/) | Dated evidence behind a decision. The documents above override it |
 | [Agent configuration](docs/agents/) | How the agent skills use the issue tracker and its labels |
 

@@ -121,7 +121,7 @@ describe("home page", () => {
       }),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "GitHub" }).getAttribute("href")).toBe(
-      "https://github.com/hotkeyemail/haku",
+      "https://github.com/email-labs/haku",
     );
     expect(screen.queryByRole("link", { name: "Design guidelines" })).toBeNull();
   });
@@ -233,7 +233,7 @@ describe("brand page", () => {
     expect(download.hasAttribute("download")).toBe(true);
     expect(screen.getByText(/are not decided yet/i)).toBeTruthy();
     expect(screen.getByRole("link", { name: "#175" }).getAttribute("href")).toBe(
-      "https://github.com/hotkeyemail/haku/issues/175",
+      "https://github.com/email-labs/haku/issues/175",
     );
   });
 });
@@ -285,7 +285,7 @@ describe("colors page", () => {
   it("labels light mode as provisional and links to #166", async () => {
     await renderAt("/design/colors");
     expect(screen.getByRole("link", { name: "#166" }).getAttribute("href")).toBe(
-      "https://github.com/hotkeyemail/haku/issues/166",
+      "https://github.com/email-labs/haku/issues/166",
     );
   });
 });
@@ -370,7 +370,7 @@ describe("example pages", () => {
       await renderAt(`/design/examples/${name}`);
       expect(screen.getByText(/Reference code\./)).toBeTruthy();
       expect(screen.getByRole("link", { name: "#176" }).getAttribute("href")).toBe(
-        "https://github.com/hotkeyemail/haku/issues/176",
+        "https://github.com/email-labs/haku/issues/176",
       );
     },
   );

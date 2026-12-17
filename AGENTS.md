@@ -26,7 +26,7 @@ The project's skills live in `.agents/skills/`. The conventions rely on three:
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues on `hotkeyemail/haku`. **Creating, reading, labelling or closing an issue:** [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+Issues and specs live in GitHub Issues on `email-labs/haku`. **Creating, reading, labelling or closing an issue:** [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
