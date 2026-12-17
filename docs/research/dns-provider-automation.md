@@ -1,6 +1,6 @@
 # DNS provider automation for mail hostname and Domain records
 
-> Point-in-time evidence from December 16, 2026. It answers [issue #256](https://github.com/hotkeyemail/haku/issues/256), which is deferred. It does not decide the first-run setup design ([#52](https://github.com/hotkeyemail/haku/issues/52)). Live DNS and HTTP probes were run on the research date and are reproducible with the commands shown.
+> Point-in-time evidence from December 16, 2026. It answers [issue #256](https://github.com/email-labs/haku/issues/256), which is deferred. It does not decide the first-run setup design ([#52](https://github.com/email-labs/haku/issues/52)). Live DNS and HTTP probes were run on the research date and are reproducible with the commands shown.
 
 Haku's first-run prototype shows an **Open Cloudflare** button that would apply the mail hostname's A and AAAA records in one approval. This research checks whether Haku can create the records it needs at the user's DNS provider without the user copying them by hand. It covers the [Domain Connect](https://github.com/Domain-Connect/spec) protocol, which provider implements it, what a shared Haku template needs when each self-hosted install has its own IP addresses, and the API-token and manual alternatives. A [Domain](../../GLOSSARY.md#mail) is verified through DNS ([architecture](../architecture.md#domains)), so this work is about how records get written, not about how ownership is proven.
 

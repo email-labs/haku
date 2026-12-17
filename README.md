@@ -106,7 +106,7 @@ All three share one mail engine. Each instance keeps its mail in its own databas
 
 Haku uses hexagonal architecture so deployments can swap provider adapters for storage, delivery and execution while sharing the same mail engine. We design deep modules with small interfaces that hide the details callers should not have to manage.
 
-How the services behave is in the [architecture](docs/architecture.md), the technologies in the [stack](docs/stack.md), and what comes next in the [milestones](https://github.com/hotkeyemail/haku/milestones).
+How the services behave is in the [architecture](docs/architecture.md), the technologies in the [stack](docs/stack.md), and what comes next in the [milestones](https://github.com/email-labs/haku/milestones).
 
 ## Two ways to run Haku
 
@@ -118,7 +118,7 @@ How the services behave is in the [architecture](docs/architecture.md), the tech
   Orchestration   Managed by Haku              Docker Compose, or your own cloud
   Mail engine     Haku                         Haku
 
-Haku Cloud can take advantage of serverless providers, while self-hosted Haku runs on conventional infrastructure. Both retain the same resource model and service boundaries. Docker Compose is the current deployment target. AWS, Cloudflare and hosted deployment templates are tracked in the [Deployment targets milestone](https://github.com/hotkeyemail/haku/milestone/4).
+Haku Cloud can take advantage of serverless providers, while self-hosted Haku runs on conventional infrastructure. Both retain the same resource model and service boundaries. Docker Compose is the current deployment target. AWS, Cloudflare and hosted deployment templates are tracked in the [Deployment targets milestone](https://github.com/email-labs/haku/milestone/4).
 
 ## Scope
 
@@ -128,7 +128,7 @@ Haku is infrastructure, not a webmail client, a marketing automation suite or a 
 
 ## Direction
 
-Build the mail engine and the self-hosted experience first, establish reliable isolation and email delivery, then bring the same experience to managed on-demand infrastructure. The [milestones](https://github.com/hotkeyemail/haku/milestones) and every open decision are GitHub issues.
+Build the mail engine and the self-hosted experience first, establish reliable isolation and email delivery, then bring the same experience to managed on-demand infrastructure. The [milestones](https://github.com/email-labs/haku/milestones) and every open decision are GitHub issues.
 
 ------------------------------------------------------------------------
 

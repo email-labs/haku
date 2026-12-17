@@ -1,8 +1,8 @@
 # Cloudflare Workers static assets for the website
 
-> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [issues](https://github.com/hotkeyemail/haku/issues).
+> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [issues](https://github.com/email-labs/haku/issues).
 
-Research date: 2026-12-15. Scope: six questions about hosting `apps/www` (prerendered to `dist/client`, see [`apps/www/vite.config.ts`](../../apps/www/vite.config.ts)) on Cloudflare, answered from Cloudflare's own documentation and source only. Tracked by [#233](https://github.com/hotkeyemail/haku/issues/233), under [#173](https://github.com/hotkeyemail/haku/issues/173); the answers feed the deploy ticket [#236](https://github.com/hotkeyemail/haku/issues/236).
+Research date: 2026-12-15. Scope: six questions about hosting `apps/www` (prerendered to `dist/client`, see [`apps/www/vite.config.ts`](../../apps/www/vite.config.ts)) on Cloudflare, answered from Cloudflare's own documentation and source only. Tracked by [#233](https://github.com/email-labs/haku/issues/233), under [#173](https://github.com/email-labs/haku/issues/173); the answers feed the deploy ticket [#236](https://github.com/email-labs/haku/issues/236).
 
 1. Workers static assets versus Pages for a prerendered static site, and which Cloudflare recommends for new projects.
 2. Attaching a custom domain (a subdomain of a zone already on Cloudflare) through the Wrangler configuration, and what the first deploy does to DNS.

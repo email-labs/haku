@@ -1,6 +1,6 @@
 # Triage labels
 
-The labels on `hotkeyemail/haku` issues. Each triaged issue carries exactly one category label and one state label. When a skill names a triage role, apply the label in the same row.
+The labels on `email-labs/haku` issues. Each triaged issue carries exactly one category label and one state label. When a skill names a triage role, apply the label in the same row.
 
 ## Category
 

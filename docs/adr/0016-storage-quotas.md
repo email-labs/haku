@@ -14,5 +14,5 @@ Nothing capped how much mail a Mail Account or Instance could store, so one Inst
 
 - Over-quota writes are refused, never answered by deleting mail. Deletes, moves and flag changes always succeed, so a lowered limit or a downgraded plan leaves existing mail in place.
 - Clients see only their Mail Account's quota through IMAP `QUOTA` (RFC 9208) and JMAP Quotas (RFC 9425). A refusal caused by a full Instance uses the same replies with explanatory text.
-- Message Object reference counts give coordinated cleanup ([#118](https://github.com/hotkeyemail/haku/issues/118)) the condition it needs: an object at zero references is unreferenced.
+- Message Object reference counts give coordinated cleanup ([#118](https://github.com/email-labs/haku/issues/118)) the condition it needs: an object at zero references is unreferenced.
 - "Quota" alone is ambiguous: storage limits are Storage Quotas and the rolling 24-hour sending limits are Recipient Limits.

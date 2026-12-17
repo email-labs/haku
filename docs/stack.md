@@ -6,7 +6,7 @@
 
 ## Purpose
 
-This document is the register of the technologies Haku uses, how settled each choice is, and the constraints on it. It answers one question: may I use this, and can it change? How the system is shaped is in the [architecture](architecture.md), and open decisions are [issues](https://github.com/hotkeyemail/haku/issues).
+This document is the register of the technologies Haku uses, how settled each choice is, and the constraints on it. It answers one question: may I use this, and can it change? How the system is shaped is in the [architecture](architecture.md), and open decisions are [issues](https://github.com/email-labs/haku/issues).
 
 - **Decided** means recorded in an ADR, and changed only by a new ADR.
 - **Direction** means an established preference that has not needed an ADR.
@@ -42,7 +42,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | UI | React | Candidate |
 | Routing and application framework | TanStack Start | Candidate |
 | Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML |
-| Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the account's `workers.dev` address, with `X-Robots-Tag: noindex` until a permanent domain exists | Candidate; the host and the address are recorded in [#173](https://github.com/hotkeyemail/haku/issues/173) and change with one config edit |
+| Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the account's `workers.dev` address, with `X-Robots-Tag: noindex` until a permanent domain exists | Candidate; the host and the address are recorded in [#173](https://github.com/email-labs/haku/issues/173) and change with one config edit |
 | Website pages | MDX through `@mdx-js/rollup`, as a Vite plugin; each `.mdx` page is a route component | Candidate |
 | Server state | TanStack Query | Candidate |
 | UI primitives | Base UI | Candidate |
@@ -87,7 +87,7 @@ Constraints:
 | MIME parsing | `mail-parser` | Direction |
 | Mail composition | `mail-builder` 0.4, with default features disabled | Direction |
 | Unicode normalization | `unicode-normalization` | Direction; NFC for JMAP header text |
-| SPF, DKIM, DMARC, ARC and iprev | `mail-auth` (`aws-lc-rs`, `arc`) in `crates/auth`, paired directly with `aws-lc-rs` for RSA key generation and RFC 5280 SPKI export and `rustls-pki-types` for PEM/DER decoding | Direction ([native DKIM trial](https://github.com/hotkeyemail/haku/issues/64#issuecomment-7542463803)) |
+| SPF, DKIM, DMARC, ARC and iprev | `mail-auth` (`aws-lc-rs`, `arc`) in `crates/auth`, paired directly with `aws-lc-rs` for RSA key generation and RFC 5280 SPKI export and `rustls-pki-types` for PEM/DER decoding | Direction ([native DKIM trial](https://github.com/email-labs/haku/issues/64#issuecomment-7542463803)) |
 | Unix signals | rustix for Edge to raise SIGHUP in its own process | Direction |
 | Native async runtime | Tokio | Direction |
 | Native HTTP services | Axum | Direction |
@@ -101,7 +101,7 @@ Constraints:
 | Logging and tracing | tracing, tracing-subscriber (`json` and `env-filter`), set up by `crates/telemetry` | Direction |
 | Databases | sqlx for PostgreSQL and bundled SQLite | Direction |
 | Relay DNS resolution | `hickory-resolver` (`system-config` and `tokio`) for MX and address lookups, configured with the same timeout, cache size and minimum TTLs as Compute's DNS in `haku-auth`, so answers are cached for their records' TTLs | Direction |
-| Outbound SMTP | `mail-send` 0.7.0 in `crates/delivery`, with AWS-LC and TLS 1.2 support and default features disabled. Haku owns the streaming DATA writer. Worker and Relay share the native client. | Direction ([scripted trial](https://github.com/hotkeyemail/haku/issues/60#issuecomment-7526058718)) |
+| Outbound SMTP | `mail-send` 0.7.0 in `crates/delivery`, with AWS-LC and TLS 1.2 support and default features disabled. Haku owns the streaming DATA writer. Worker and Relay share the native client. | Direction ([scripted trial](https://github.com/email-labs/haku/issues/60#issuecomment-7526058718)) |
 | Cloudflare execution | workers-rs | Candidate |
 
 Compute uses [mail-builder 0.4](https://docs.rs/mail-builder/0.4.4/mail_builder/) for MIME composition after evaluating its Unicode header encoding, plain and HTML alternatives, multipart boundaries and binary attachments. The MIT-or-Apache-2.0 release adds no transitive dependencies with default features disabled. Haku supplies Date and Message-ID, validates header inputs, normalizes body line endings, picks the transfer encoding of uploaded parts and verifies that the composed bytes are 7-bit lines before storage, because the library can keep a bare CR or NUL in 7-bit text and base64-encodes `message/rfc822`. One limitation remains: it writes non-ASCII display names and file names as encoded words inside quotes, which [RFC 2047](https://www.rfc-editor.org/rfc/rfc2047#section-5) disallows but common clients decode. Composition runs in native Compute, so the portable core keeps its existing dependency graph.
@@ -115,7 +115,7 @@ Constraints:
 - Every dependency has a license compatible with AGPL-3.0 ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)).
 - Haku uses mature parsers and protocol libraries where they meet its needs, and writes the session and mailbox behavior around them.
 - Keep `mail-send` inside the shared native SMTP implementation. Haku controls the DATA terminator so Worker can record a possible handoff before the SMTP server can accept the Message. [Delivery adapters](architecture.md#delivery-adapters)
-- Native DKIM signing on Compute uses `mail-auth` with `default-features = false, features = ["aws-lc-rs", "arc"]`, `aws-lc-rs` for RSA key generation and RFC 5280 SPKI export for DNS `p=`, and `rustls-pki-types` for PEM/DER decoding. Keep `mail-auth`'s `generate` and `rust-crypto` features disabled on native Compute so `rsa 0.9` stays out of the dependency tree. [Native DKIM trial](https://github.com/hotkeyemail/haku/issues/64#issuecomment-7542463803) · [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071)
+- Native DKIM signing on Compute uses `mail-auth` with `default-features = false, features = ["aws-lc-rs", "arc"]`, `aws-lc-rs` for RSA key generation and RFC 5280 SPKI export for DNS `p=`, and `rustls-pki-types` for PEM/DER decoding. Keep `mail-auth`'s `generate` and `rust-crypto` features disabled on native Compute so `rsa 0.9` stays out of the dependency tree. [Native DKIM trial](https://github.com/email-labs/haku/issues/64#issuecomment-7542463803) · [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071)
 
 ## Operations
 
@@ -130,7 +130,7 @@ Constraints:
 | CI | GitHub Actions ([checks](../CONTRIBUTING.md#checks)) | Direction |
 | JMAP conformance | `jmapio/jmap-test-suite`, pinned in [`jmap-test-suite.sh`](../deploy/docker/jmap-test-suite.sh) (unlicensed, not vendored) | Direction |
 | Local integration | Docker Compose | Direction |
-| Dependency updates | Dependabot, weekly, for bun (`bun.lock`), Cargo, the Docker images in `deploy/docker` and GitHub Actions, configured in [`dependabot.yml`](../.github/dependabot.yml). It ignores the control-plane pins until [#137](https://github.com/hotkeyemail/haku/issues/137) relaxes them, so those are upgraded by hand | Direction. Renovate was not chosen; Dependabot reads `bun.lock` but not the binary `bun.lockb` |
+| Dependency updates | Dependabot, weekly, for bun (`bun.lock`), Cargo, the Docker images in `deploy/docker` and GitHub Actions, configured in [`dependabot.yml`](../.github/dependabot.yml). It ignores the control-plane pins until [#137](https://github.com/email-labs/haku/issues/137) relaxes them, so those are upgraded by hand | Direction. Renovate was not chosen; Dependabot reads `bun.lock` but not the binary `bun.lockb` |
 
 ---
 

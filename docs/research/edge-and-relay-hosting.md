@@ -1,6 +1,6 @@
 # Edge TCP ingress and direct-to-MX relay hosting
 
-> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [issues](https://github.com/hotkeyemail/haku/issues).
+> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [issues](https://github.com/email-labs/haku/issues).
 
 Research date: 2026-12-08. Scope: two Haku Cloud hosting questions against primary vendor documentation:
 
@@ -8,7 +8,7 @@ Research date: 2026-12-08. Scope: two Haku Cloud hosting questions against prima
 2. Can general-purpose platforms (**AWS EC2**, **AWS ECS**, **AWS Lightsail**, **Cloudflare Workers**, and **Cloudflare Containers**) host Haku's direct-to-MX outbound relay (requiring outbound port 25, stable IPv4, and configurable PTR), and how does that differ from provider-managed SMTP?
 3. How does **Fly.io** compare briefly for Edge and Relay?
 
-Background constraints from Haku's architecture: Edge (`infra/edge`) must stay persistent and accept standard mail protocols without requiring bespoke client software—inbound SMTP (`25`), IMAP with `STARTTLS` (`143`), implicit-TLS IMAP (`993`), and JMAP HTTPS (`443`) in Milestone 1, plus SMTP submission (`465`, `587`) in Milestone 3 ([architecture](../architecture.md#routing), [`infra/edge/src/config.rs`](../../infra/edge/src/config.rs), [Milestone 3](https://github.com/hotkeyemail/haku/milestone/3)). Outbound delivery uses a relay pool on hosts that permit outbound port 25 and configurable reverse DNS, with Worker owning the queue and sending controls ([ADR 0005](../adr/0005-relay-pool-with-sending-controls.md), [outbound-relay.md](outbound-relay.md)).
+Background constraints from Haku's architecture: Edge (`infra/edge`) must stay persistent and accept standard mail protocols without requiring bespoke client software—inbound SMTP (`25`), IMAP with `STARTTLS` (`143`), implicit-TLS IMAP (`993`), and JMAP HTTPS (`443`) in Milestone 1, plus SMTP submission (`465`, `587`) in Milestone 3 ([architecture](../architecture.md#routing), [`infra/edge/src/config.rs`](../../infra/edge/src/config.rs), [Milestone 3](https://github.com/email-labs/haku/milestone/3)). Outbound delivery uses a relay pool on hosts that permit outbound port 25 and configurable reverse DNS, with Worker owning the queue and sending controls ([ADR 0005](../adr/0005-relay-pool-with-sending-controls.md), [outbound-relay.md](outbound-relay.md)).
 
 ## Summary
 
@@ -122,7 +122,7 @@ Provider-managed email services differ fundamentally from hosting Haku's `infra/
 - **Amazon SES:** Provides a managed SMTP interface on ports **25, 587, 2587** (`STARTTLS`) and **465, 2465** (implicit TLS), plus an HTTPS API ([What is Amazon SES?](https://docs.aws.amazon.com/ses/latest/dg/Welcome.html), [Using SMTP to send email](https://docs.aws.amazon.com/ses/latest/dg/send-email-smtp.html), [SES SMTP credentials](https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html)). AWS operates the outbound MTAs, IP addresses, and PTR records. Traffic from EC2/Fargate to SES on ports 587/465/2465/2587 bypasses EC2's port 25 restriction.
 - **Cloudflare Email Service (Email Sending Beta):** Provides a Workers binding, REST API, and authenticated SMTP submission **exclusively over implicit TLS on port 465** (`smtp.mx.cloudflare.net:465`); plaintext SMTP, `STARTTLS` on 587, and outbound relay on port 25 are explicitly unsupported, and marketing email is prohibited ([Cloudflare Email Service](https://developers.cloudflare.com/email-service/), [Send email over SMTP](https://developers.cloudflare.com/email-service/api/send-emails/smtp/), [FAQ](https://developers.cloudflare.com/email-service/reference/faq/)).
 
-**Why this distinction matters for Haku:** Managed SMTP is an external smart-host option for self-hosters behind blocked port 25 ([#92](https://github.com/hotkeyemail/haku/issues/92)), **not** a replacement for `infra/relay` in Haku Cloud. Using SES or Cloudflare Email Service for Haku Cloud would place every customer instance under one vendor account's limits and suspension risk, eliminate Haku-managed probation/standard/dedicated IP pools ([ADR 0005](../adr/0005-relay-pool-with-sending-controls.md)), and prevent direct-to-MX delivery over port 25.
+**Why this distinction matters for Haku:** Managed SMTP is an external smart-host option for self-hosters behind blocked port 25 ([#92](https://github.com/email-labs/haku/issues/92)), **not** a replacement for `infra/relay` in Haku Cloud. Using SES or Cloudflare Email Service for Haku Cloud would place every customer instance under one vendor account's limits and suspension risk, eliminate Haku-managed probation/standard/dedicated IP pools ([ADR 0005](../adr/0005-relay-pool-with-sending-controls.md)), and prevent direct-to-MX delivery over port 25.
 
 ---
 

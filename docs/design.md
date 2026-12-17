@@ -1,6 +1,6 @@
 # haku. / design
 
-How Haku's interfaces look and read. The console comes first; the tokens are meant to serve the website and webmail later. The decisions and the prototypes behind them are on [#58](https://github.com/hotkeyemail/haku/issues/58).
+How Haku's interfaces look and read. The console comes first; the tokens are meant to serve the website and webmail later. The decisions and the prototypes behind them are on [#58](https://github.com/email-labs/haku/issues/58).
 
 ## Feel
 
@@ -11,7 +11,7 @@ Technical, between Render and PlanetScale, closest to OpenStatus. Unkey is the r
 - Monochrome with cool greys. No accent colour: colour only carries meaning (success, warning, error, info).
 - Square corners. Borders, not shadows. One medium density.
 - Two typefaces, both monospace: JetBrains Mono for headings, CommitMono for everything else.
-- Dark first. Light mode follows the system or a manual override, but it is best effort until its colours and glow get their own pass ([#211](https://github.com/hotkeyemail/haku/issues/211)).
+- Dark first. Light mode follows the system or a manual override, but it is best effort until its colours and glow get their own pass ([#211](https://github.com/email-labs/haku/issues/211)).
 - Sizes run one step above shadcn: the root font size is 112.5%, and buttons are about 40px tall with compact side padding.
 - Glow is rare: status dots, a faintly lit panel edge, the hover of a primary button, and the envelope on the website's home page.
 - The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states.
@@ -102,7 +102,7 @@ A component is one primitive: a button, a field, a ledger. An example is a piece
 
 Examples are reference code. They live in `apps/www/src/examples/` and are shown live under `/design/examples`, each with its source. The package does not export them. Copy one into the app and adapt it; never import it. A component never depends on an example.
 
-Each example is removed from the site once the console implements it, so the site never shows a stale second version of console UI. The examples still waiting for that are tracked in [#176](https://github.com/hotkeyemail/haku/issues/176).
+Each example is removed from the site once the console implements it, so the site never shows a stale second version of console UI. The examples still waiting for that are tracked in [#176](https://github.com/email-labs/haku/issues/176).
 
 | Example | Use |
 | --- | --- |
@@ -119,7 +119,7 @@ Each example is removed from the site once the console implements it, so the sit
 - Text meets WCAG AA contrast in both themes.
 - Everything is reachable and usable by keyboard.
 
-Enforced by: `jsx-a11y` in the lint (with `prefer-tag-over-role`, so a `role` that a native element already gives is an error), the `level` type on `Text`, and review. An automated axe check of the design pages in `apps/www` is [#142](https://github.com/hotkeyemail/haku/issues/142).
+Enforced by: `jsx-a11y` in the lint (with `prefer-tag-over-role`, so a `role` that a native element already gives is an error), the `level` type on `Text`, and review. An automated axe check of the design pages in `apps/www` is [#142](https://github.com/email-labs/haku/issues/142).
 
 ## Mistakes to avoid
 
@@ -255,4 +255,4 @@ Each item shows the mistake, then the fix.
 
 ## Not yet decided
 
-- Light mode's colour and glow pass ([#211](https://github.com/hotkeyemail/haku/issues/211)).
+- Light mode's colour and glow pass ([#211](https://github.com/email-labs/haku/issues/211)).

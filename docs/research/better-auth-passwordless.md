@@ -2,7 +2,7 @@
 
 > Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [roadmap](../roadmap.md).
 
-Research date: 2026-12-07. Source: `better-auth/better-auth` at commit [`6420ad7`](https://github.com/better-auth/better-auth/blob/6420ad7) (package `better-auth` 1.7.29). Question: [#47](https://github.com/hotkeyemail/haku/issues/47). Constraint: no custom Better Auth plugins.
+Research date: 2026-12-07. Source: `better-auth/better-auth` at commit [`6420ad7`](https://github.com/better-auth/better-auth/blob/6420ad7) (package `better-auth` 1.7.29). Question: [#47](https://github.com/email-labs/haku/issues/47). Constraint: no custom Better Auth plugins.
 
 ## Summary
 

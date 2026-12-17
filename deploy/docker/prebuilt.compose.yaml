@@ -2,7 +2,7 @@
 services:
   compute:
     build: !reset null
-    image: ghcr.io/hotkeyemail/haku-compute:${HAKU_IMAGE_TAG:-main}
+    image: ghcr.io/email-labs/haku-compute:${HAKU_IMAGE_TAG:-main}
   edge:
     build: !reset null
-    image: ghcr.io/hotkeyemail/haku-edge:${HAKU_IMAGE_TAG:-main}
+    image: ghcr.io/email-labs/haku-edge:${HAKU_IMAGE_TAG:-main}

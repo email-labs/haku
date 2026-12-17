@@ -46,7 +46,7 @@ function Home() {
       >
         <a
           className={buttonVariants({ variant: "link" })}
-          href="https://github.com/hotkeyemail/haku"
+          href="https://github.com/email-labs/haku"
         >
           GitHub
         </a>

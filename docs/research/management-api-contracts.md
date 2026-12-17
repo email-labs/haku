@@ -1,6 +1,6 @@
 # Management API: schema-first and code-first contracts
 
-> Point-in-time evidence, not a decision. The [stack](../stack.md), [architecture](../architecture.md), and [ADRs](../adr/) own Haku's decisions; issue [#51](https://github.com/hotkeyemail/haku/issues/51) is to discuss this comparison.
+> Point-in-time evidence, not a decision. The [stack](../stack.md), [architecture](../architecture.md), and [ADRs](../adr/) own Haku's decisions; issue [#51](https://github.com/email-labs/haku/issues/51) is to discuss this comparison.
 
 Research date: 2026-12-07. Scope: one management operation and its consumers, not a dependency evaluation or a proposed implementation. These are illustrative, untested sketches; the fields, status codes, security scheme and DNS contents are examples, not product decisions. The registry's Drizzle schema is persistence, not automatically a public HTTP contract. Haku currently decides Effect HttpApi and Effect Schema, excludes Zod imports in Haku code, and requires a Promise-based SDK facade and a separate Effect export ([stack](../stack.md), [TypeScript rules](../typescript.md), [ADR 0001](../adr/0001-effect-for-the-control-plane.md)). Replacing that server choice would contradict the ADR and require a new ADR; the alternatives below do not change it.
 
