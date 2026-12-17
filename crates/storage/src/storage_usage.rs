@@ -1,11 +1,8 @@
 //! Storage counters maintained alongside Message Object references.
 
-use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
-use sqlx::{Connection, SqliteConnection};
+use haku_core::email_address::EmailAddress;
 
-use crate::{
-    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, delivery::counter_u64,
-};
+use crate::{InstanceDatabases, InstanceId, MailAccountId, delivery::counter_u64};
 
 /// A Mail Account's storage usage and the Change Counter at which it was read.
 #[derive(Debug)]
@@ -22,19 +19,6 @@ pub struct MailAccountStorageSnapshot {
 #[derive(Debug, thiserror::Error)]
 #[error("could not read storage usage")]
 pub struct ReadStorageUsageError(#[from] sqlx::Error);
-
-pub(crate) async fn mail_account_exceeded(
-    connection: &mut SqliteConnection,
-    limits: StorageLimits,
-    mail_account_id: &str,
-    added: u64,
-) -> Result<bool, sqlx::Error> {
-    let Some(limit) = limits.mail_account else {
-        return Ok(false);
-    };
-    let used = mail_account_storage_usage(connection, mail_account_id).await?;
-    Ok(exceeds_storage_limit(used, added, limit))
-}
 
 impl InstanceDatabases {
     /// Returns the canonical address for an existing Mail Account ID.
@@ -128,96 +112,5 @@ impl InstanceDatabases {
             Ok::<_, sqlx::Error>((address, counter_u64(bytes)?))
         })
         .transpose()?)
-    }
-
-    /// Returns the stored bytes of the Instance's distinct referenced Message Objects.
-    ///
-    /// Uploads that expired at or before `now` are dropped first, so they no longer count.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database cannot be opened, migrated or updated to expire uploads.
-    pub async fn instance_storage_usage(
-        &self,
-        instance_id: InstanceId,
-        now: i64,
-    ) -> Result<u64, ReadStorageUsageError> {
-        let mut connection = self.open(instance_id).await?;
-        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let used = live_instance_storage_usage(&mut transaction, now).await?;
-        transaction.commit().await?;
-        Ok(used)
-    }
-}
-
-pub(crate) async fn mail_account_storage_usage(
-    connection: &mut SqliteConnection,
-    mail_account_id: &str,
-) -> Result<u64, sqlx::Error> {
-    let bytes = sqlx::query_scalar("SELECT storage_usage FROM mail_accounts WHERE id = ?")
-        .bind(mail_account_id)
-        .fetch_one(connection)
-        .await?;
-    counter_u64(bytes)
-}
-
-pub(crate) async fn message_object_storage_growth(
-    connection: &mut SqliteConnection,
-    message_object: &MessageObjectKey,
-    size: u64,
-) -> Result<u64, sqlx::Error> {
-    let referenced: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM message_object_references
-                        WHERE message_object = ? AND reference_count > 0)",
-    )
-    .bind(message_object.as_str())
-    .fetch_one(connection)
-    .await?;
-    Ok(if referenced { 0 } else { size })
-}
-
-/// Reads the Instance's usage after dropping the uploads that expired at or before `now`.
-pub(crate) async fn live_instance_storage_usage(
-    connection: &mut SqliteConnection,
-    now: i64,
-) -> Result<u64, sqlx::Error> {
-    sqlx::query("DELETE FROM uploads WHERE expires_at <= ?")
-        .bind(now)
-        .execute(&mut *connection)
-        .await?;
-    let bytes = sqlx::query_scalar("SELECT bytes FROM instance_storage_usage")
-        .fetch_one(connection)
-        .await?;
-    counter_u64(bytes)
-}
-
-/// Returns whether adding `added` bytes to `used` would go over `limit`.
-///
-/// A counter already over its limit, such as after a limit was lowered, refuses every addition.
-#[must_use]
-pub(crate) const fn exceeds_storage_limit(used: u64, added: u64, limit: u64) -> bool {
-    used > limit || added > limit - used
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exceeds_storage_limit;
-
-    #[test]
-    fn the_last_byte_that_fits_is_allowed() {
-        assert!(!exceeds_storage_limit(60, 40, 100));
-        assert!(exceeds_storage_limit(60, 41, 100));
-    }
-
-    #[test]
-    fn usage_over_a_lowered_limit_refuses_even_an_empty_addition() {
-        assert!(exceeds_storage_limit(101, 0, 100));
-        assert!(!exceeds_storage_limit(100, 0, 100));
-    }
-
-    #[test]
-    fn a_zero_limit_refuses_any_bytes() {
-        assert!(exceeds_storage_limit(0, 1, 0));
-        assert!(!exceeds_storage_limit(0, 0, 0));
     }
 }

@@ -590,9 +590,7 @@ fn record_creation_failures(
             EmailImportFailure::UnknownMailbox(id) => {
                 SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
             }
-            EmailImportFailure::OverStorageQuota(scope) => {
-                crate::jmap::over_quota(scope, crate::jmap::QuotaErrorContext::Message)
-            }
+            EmailImportFailure::OverStorageQuota(scope) => crate::jmap::over_quota(scope),
         };
         insert_set_error(failures, id, &error);
     }
@@ -808,7 +806,8 @@ fn email_failure_to_set_error(failure: &EmailSetFailure) -> SetError {
 
 #[cfg(test)]
 mod tests {
-    use haku_storage::{EmailImportFailure, StorageQuotaScope};
+    use haku_core::storage_quota::StorageQuotaScope;
+    use haku_storage::EmailImportFailure;
     use serde_json::{Map, json};
 
     use super::record_creation_failures;

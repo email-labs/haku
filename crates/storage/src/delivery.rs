@@ -2,6 +2,7 @@
 
 use std::ops::ControlFlow;
 
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
@@ -13,7 +14,6 @@ use uuid::Uuid;
 
 use crate::{
     DataType, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
-    StorageQuotaScope,
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
@@ -199,8 +199,8 @@ impl InstanceDatabases {
                                 transaction,
                                 storage_limits,
                                 message.received_at,
+                                mail_account_id.as_str(),
                                 StorageAddition::Message {
-                                    mail_account_id: mail_account_id.as_str(),
                                     object: &message.message_object,
                                     size: message.size,
                                 },
@@ -276,8 +276,8 @@ impl InstanceDatabases {
                         &mut transaction,
                         storage_limits,
                         message.received_at,
+                        &mail_account_id,
                         StorageAddition::Message {
-                            mail_account_id: &mail_account_id,
                             object: &message.message_object,
                             size: message.size,
                         },

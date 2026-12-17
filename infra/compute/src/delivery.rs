@@ -21,11 +21,11 @@ use haku_contract::{
     RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RecipientCheck, STORAGE_QUOTA_SCOPE_HEADER,
     parse_recipients,
 };
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
 use haku_storage::{
     DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, RecipientStorageEstimate,
-    StorageQuotaScope,
 };
 use mail_parser::MessageParser;
 
@@ -178,16 +178,7 @@ async fn deliver_at(
             .await
             .map_err(|cause| internal_error_caused_by("cannot check storage limits", cause))?
         {
-            match scope {
-                StorageQuotaScope::MailAccount => {
-                    refusal.get_or_insert(DeliveryError::OverStorageQuota(
-                        StorageQuotaScope::MailAccount,
-                    ));
-                }
-                StorageQuotaScope::Instance => {
-                    refusal = Some(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance));
-                }
-            }
+            merge_storage_refusal(&mut refusal, scope);
             continue;
         }
         store_message_object(compute, instance_id, &message, &mut stored_in).await?;
@@ -201,16 +192,19 @@ async fn deliver_at(
         .await
         {
             Ok(()) => {}
-            Err(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance)) => {
-                refusal = Some(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance));
-            }
-            Err(error @ DeliveryError::OverStorageQuota(StorageQuotaScope::MailAccount)) => {
-                refusal.get_or_insert(error);
+            Err(DeliveryError::OverStorageQuota(scope)) => {
+                merge_storage_refusal(&mut refusal, scope);
             }
             Err(error @ DeliveryError::Status(_)) => return Err(error),
         }
     }
     refusal.map_or(Ok(StatusCode::NO_CONTENT), Err)
+}
+
+fn merge_storage_refusal(refusal: &mut Option<DeliveryError>, scope: StorageQuotaScope) {
+    if scope == StorageQuotaScope::Instance || refusal.is_none() {
+        *refusal = Some(DeliveryError::OverStorageQuota(scope));
+    }
 }
 
 /// The metadata of a Message Object about to be added to a Mail Account.
@@ -1236,7 +1230,18 @@ pub(crate) mod tests {
                     None,
                     OverStorageQuota(StorageQuotaScope::MailAccount),
                 ),
-                (Some(size), Some(size), None, Accepted),
+                (
+                    Some(size),
+                    Some(size),
+                    None,
+                    OverStorageQuota(StorageQuotaScope::MailAccount),
+                ),
+                (
+                    None,
+                    Some(size),
+                    None,
+                    OverStorageQuota(StorageQuotaScope::Instance),
+                ),
                 (Some(size + 1), Some(size + 1), Some(1), Accepted),
                 (None, None, Some(u64::MAX), Accepted),
             ] {

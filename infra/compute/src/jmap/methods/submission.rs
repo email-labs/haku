@@ -540,8 +540,12 @@ impl Reader<'_> {
         let mut batch = SubmissionBatch {
             quota,
             recipients: 0,
-            storage_growth: 0,
-            objects: std::collections::HashSet::new(),
+            storage: haku_storage::SubmissionStorageCheck::new(
+                account.instance_id,
+                account.mail_account_id,
+                account.storage_limits,
+                account.now,
+            ),
         };
         for (key, value) in raw_creates {
             let id = new_uuid()
@@ -576,14 +580,14 @@ impl Reader<'_> {
         Ok(prepared)
     }
 
-    async fn prepare_create(
+    async fn prepare_create<'a>(
         &self,
         compute: &Compute,
-        account: &SubmissionAccount<'_>,
+        account: &SubmissionAccount<'a>,
         id: SubmissionId,
         value: Value,
         created_ids: &Map<String, Value>,
-        batch: &mut SubmissionBatch,
+        batch: &mut SubmissionBatch<'a>,
     ) -> Result<(SubmissionSource, StoredSubmission, bool), CreateError> {
         let request: SubmissionCreate = serde_json::from_value(value)
             .map_err(|_invalid| invalid_properties(&["identityId", "emailId", "envelope"]))?;
@@ -902,7 +906,7 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
         }
         SubmissionRejection::RateLimit => json!({"type":"rateLimit"}),
         SubmissionRejection::OverStorageQuota(scope) => {
-            let error = crate::jmap::over_quota(scope, crate::jmap::QuotaErrorContext::Submission);
+            let error = crate::jmap::over_quota(scope);
             return item_error(&error, reason.as_str());
         }
         SubmissionRejection::Unavailable => {

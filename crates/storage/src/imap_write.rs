@@ -5,6 +5,7 @@ use std::{
     ops::ControlFlow,
 };
 
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     message::{MessageId, ThreadId, Uid},
     storage_quota::StorageLimits,
@@ -14,7 +15,6 @@ use sqlx::{Connection, SqliteConnection, Transaction};
 
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, ReadMailboxError,
-    StorageQuotaScope,
     delivery::{
         counter_u64, find_thread_for_message, increment_uid_next, insert_message_headers,
         insert_sent_date, next_uid_validity,
@@ -1617,10 +1617,8 @@ async fn try_transfer_messages(
                         transaction,
                         storage_limits,
                         now,
-                        StorageAddition::Copies {
-                            mail_account_id: mail_account_id.as_str(),
-                            sizes: &duplicated,
-                        },
+                        mail_account_id.as_str(),
+                        StorageAddition::Copies { sizes: &duplicated },
                     )
                     .await?
                 {
@@ -2081,8 +2079,8 @@ async fn try_append_message(
                 transaction,
                 storage_limits,
                 now,
+                mail_account_id.as_str(),
                 StorageAddition::Message {
-                    mail_account_id: mail_account_id.as_str(),
                     object: &message.message_object,
                     size: message.size,
                 },

@@ -667,7 +667,7 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
 
 #[tokio::test]
 async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResult {
-    use haku_storage::StorageQuotaScope;
+    use haku_core::storage_quota::StorageQuotaScope;
 
     let s = seeded().await?;
     let instance = instance(1);
@@ -760,7 +760,8 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
 
 #[tokio::test]
 async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResult {
-    use haku_storage::{EmailImportFailure, StorageQuotaScope};
+    use haku_core::storage_quota::StorageQuotaScope;
+    use haku_storage::EmailImportFailure;
 
     let s = seeded().await?;
     let instance = instance(1);

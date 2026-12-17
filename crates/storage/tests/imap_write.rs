@@ -372,7 +372,7 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .expect_err("the account is already over the lowered limit");
     assert_eq!(
         refused.storage_quota_scope(),
-        Some(haku_storage::StorageQuotaScope::MailAccount)
+        Some(haku_core::storage_quota::StorageQuotaScope::MailAccount)
     );
 
     let moved = db
@@ -659,7 +659,7 @@ async fn mailbox_write_that_keeps_losing_to_other_writes_reports_a_conflict() ->
 
 #[tokio::test]
 async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
-    use haku_storage::StorageQuotaScope;
+    use haku_core::storage_quota::StorageQuotaScope;
 
     let (_dir, db, account) = setup().await?;
     let instance = instance(1);
@@ -763,7 +763,7 @@ fn spare_message_id() -> Vec<MessageId> {
 #[tokio::test]
 async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_nothing()
 -> TestResult {
-    use haku_storage::StorageQuotaScope;
+    use haku_core::storage_quota::StorageQuotaScope;
 
     let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
     for (limits, scope) in [
@@ -875,7 +875,7 @@ async fn a_copy_into_another_mailbox_shares_the_message_so_a_full_mail_account_a
 
 #[tokio::test]
 async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_full() -> TestResult {
-    use haku_storage::StorageQuotaScope;
+    use haku_core::storage_quota::StorageQuotaScope;
 
     let (_dir, db, account, inbox, uids) = inbox_holding_300_octets().await?;
     db.create_mailbox(instance(1), &account, "Archive").await?;

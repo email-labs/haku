@@ -308,7 +308,7 @@ async fn upload_for(
         .map_err(|cause| {
             if let Some(scope) = cause.storage_quota_scope() {
                 let status = StatusCode::INSUFFICIENT_STORAGE;
-                let error = over_quota(scope, QuotaErrorContext::Message);
+                let error = over_quota(scope);
                 return problem_response(
                     status,
                     serde_json::json!({
@@ -532,22 +532,8 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(EmailAddress, SecretString)
     Some((address, SecretString::from(password.to_owned())))
 }
 
-enum QuotaErrorContext {
-    Message,
-    Submission,
-}
-
-fn over_quota(scope: StorageQuotaScope, context: QuotaErrorContext) -> SetError {
-    let description = match (context, scope) {
-        (QuotaErrorContext::Message, scope) => scope.to_string(),
-        (QuotaErrorContext::Submission, StorageQuotaScope::MailAccount) => {
-            String::from("Mail Account storage is full")
-        }
-        (QuotaErrorContext::Submission, StorageQuotaScope::Instance) => {
-            String::from("Organization storage is full")
-        }
-    };
-    SetError::over_quota(description)
+fn over_quota(scope: StorageQuotaScope) -> SetError {
+    SetError::over_quota(scope.to_string())
 }
 
 #[cfg(test)]
