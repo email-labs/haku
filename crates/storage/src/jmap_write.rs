@@ -18,9 +18,9 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
+    storage_quota_charge::{StorageAddition, charge},
     storage_usage::{
-        check_instance, live_instance_storage_usage, mail_account_exceeded,
-        message_object_storage_growth,
+        live_instance_storage_usage, mail_account_exceeded, message_object_storage_growth,
     },
 };
 
@@ -340,8 +340,16 @@ impl InstanceDatabases {
         let expires_at = uploaded_at.saturating_add(UPLOAD_RETENTION_SECONDS);
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        if let Some(scope) =
-            check_instance(&mut transaction, storage_limits, blob_id, size, uploaded_at).await?
+        if let Some(scope) = charge(
+            &mut transaction,
+            storage_limits,
+            uploaded_at,
+            StorageAddition::Reference {
+                object: blob_id,
+                size,
+            },
+        )
+        .await?
         {
             transaction.rollback().await?;
             return Err(WriteErrorKind::OverStorageQuota(scope).into());
