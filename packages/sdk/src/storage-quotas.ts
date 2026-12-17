@@ -26,11 +26,6 @@ export interface MailAccountStorageQuota {
   usageBytes: string;
 }
 
-/** Confirmation that a settings update was committed. */
-export interface StorageQuotaUpdated {
-  updated: true;
-}
-
 /** Creates a client for an administrator's Storage Quota management endpoint. */
 export function storageQuotaClient(origin: URL, token: string) {
   const client = storageQuotaEffects(origin, Redacted.make(token));
@@ -43,7 +38,7 @@ export function storageQuotaClient(origin: URL, token: string) {
     updateInstance: (
       instanceId: string,
       settings: InstanceStorageQuotaSettings,
-    ): Promise<StorageQuotaUpdated> => runAsPromise(client.updateInstance(instanceId, settings)),
+    ): Promise<InstanceStorageQuota> => runAsPromise(client.updateInstance(instanceId, settings)),
     /** Reports Mail Account usage, its override and its effective limit. */
     readMailAccount: (instanceId: string, address: string): Promise<MailAccountStorageQuota> =>
       runAsPromise(client.readMailAccount(instanceId, address)),
@@ -52,7 +47,7 @@ export function storageQuotaClient(origin: URL, token: string) {
       instanceId: string,
       address: string,
       limitBytes: string | null,
-    ): Promise<StorageQuotaUpdated> =>
+    ): Promise<MailAccountStorageQuota> =>
       runAsPromise(client.updateMailAccount(instanceId, address, limitBytes)),
   };
 }

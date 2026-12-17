@@ -67,22 +67,24 @@ await runCommand(
     const secret = yield* controlPlaneSecretSetting;
     const sdk = storageQuotaEffects(url, secret);
 
-    if (action === "set") {
+    const operation = Effect.gen(function* () {
+      if (action === "read") {
+        return yield* address === undefined
+          ? sdk.readInstance(instance)
+          : sdk.readMailAccount(instance, address);
+      }
       if (address === undefined) {
-        yield* sdk.updateInstance(instance, {
+        return yield* sdk.updateInstance(instance, {
           ...(limitBytes === undefined ? {} : { limitBytes }),
           ...(mailAccountDefaultBytes === undefined ? {} : { mailAccountDefaultBytes }),
         });
-      } else {
-        if (limitBytes === undefined) {
-          return yield* new InvalidArguments({ message: "Mail Account updates require --limit" });
-        }
-        yield* sdk.updateMailAccount(instance, address, limitBytes);
       }
-    }
-    const result = yield* address === undefined
-      ? sdk.readInstance(instance)
-      : sdk.readMailAccount(instance, address);
+      if (limitBytes === undefined) {
+        return yield* new InvalidArguments({ message: "Mail Account updates require --limit" });
+      }
+      return yield* sdk.updateMailAccount(instance, address, limitBytes);
+    });
+    const result = yield* operation;
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   }),
 );

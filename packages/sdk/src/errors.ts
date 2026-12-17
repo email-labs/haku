@@ -45,6 +45,7 @@ function rejection(failure: { readonly _tag: string; readonly message?: unknown 
       );
     case "NotFound":
       return new NotFoundError("The Instance or Mail Account was not found");
+    case "Unavailable":
     case "ServiceUnavailable":
       return new UnavailableError("The management API is unavailable");
     case "TimeoutError":
