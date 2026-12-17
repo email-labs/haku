@@ -49,17 +49,9 @@ pub(crate) enum Purpose {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RequiredRecord {
     pub(crate) purpose: Purpose,
+    pub(crate) record_type: RequiredRecordType,
     pub(crate) name: String,
     pub(crate) expected_value: String,
-}
-
-impl RequiredRecord {
-    fn record_type(&self) -> RequiredRecordType {
-        match self.purpose {
-            Purpose::Ownership | Purpose::Dkim { .. } => RequiredRecordType::Txt,
-            Purpose::Mx => RequiredRecordType::Mx,
-        }
-    }
 }
 
 /// Why a Domain's Required Records cannot be produced.
@@ -67,8 +59,8 @@ impl RequiredRecord {
 pub(crate) enum RequiredRecordsError {
     /// The Domain is not a domain name, or its ownership record's name would be too long for DNS.
     InvalidDomain,
-    /// Compute could not read the Domain's route or DKIM selectors.
-    Unavailable(StatusCode),
+    /// Compute could not read the Domain's route or DKIM selectors. The cause is already logged.
+    Unavailable,
 }
 
 /// Produces the Required Records of `domain` for `instance` and the claim's ownership `token`.
@@ -94,11 +86,13 @@ pub(crate) async fn required_records(
     let mut records = vec![
         RequiredRecord {
             purpose: Purpose::Ownership,
+            record_type: RequiredRecordType::Txt,
             name: ownership_name,
             expected_value: format!("{OWNERSHIP_VALUE_PREFIX}{token}"),
         },
         RequiredRecord {
             purpose: Purpose::Mx,
+            record_type: RequiredRecordType::Mx,
             name: domain.clone(),
             expected_value: edge_hostname.to_owned(),
         },
@@ -106,7 +100,7 @@ pub(crate) async fn required_records(
     records.extend(
         dkim_records(compute, instance, &domain, now)
             .await
-            .map_err(RequiredRecordsError::Unavailable)?,
+            .map_err(|_logged| RequiredRecordsError::Unavailable)?,
     );
     Ok(records)
 }
@@ -130,6 +124,7 @@ async fn dkim_records(
         .into_iter()
         .filter(|selector| dkim::requires_record(selector, now))
         .map(|selector| RequiredRecord {
+            record_type: RequiredRecordType::Txt,
             name: record_name(&selector.name, domain),
             expected_value: record_value(&selector.public_key_spki_der),
             purpose: Purpose::Dkim {
@@ -150,21 +145,13 @@ pub(crate) async fn check<R: DnsResolver>(
 }
 
 async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordCheck {
-    let record_type = record.record_type();
-    let RequiredRecord {
-        purpose,
-        name,
-        expected_value,
-    } = record;
-    match purpose {
+    match &record.purpose {
         Purpose::Ownership => {
-            let lookup = dns.txt_records(&name).await;
+            let lookup = dns.txt_records(&record.name).await;
             check_record(
                 lookup,
-                record_type,
+                &record,
                 RecordCheckPurpose::Ownership,
-                name,
-                expected_value,
                 |records, expected| {
                     records
                         .iter()
@@ -174,13 +161,11 @@ async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordChe
             )
         }
         Purpose::Mx => {
-            let lookup = dns.mx_hosts(&name).await;
+            let lookup = dns.mx_hosts(&record.name).await;
             check_record(
                 lookup,
-                record_type,
+                &record,
                 RecordCheckPurpose::Mx,
-                name,
-                expected_value,
                 |hosts, expected| {
                     let expected = expected.strip_suffix('.').unwrap_or(expected);
                     hosts.iter().find(|host| {
@@ -195,15 +180,13 @@ async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordChe
         Purpose::Dkim {
             public_key_spki_der,
         } => {
-            let lookup = dns.txt_records(&name).await;
+            let lookup = dns.txt_records(&record.name).await;
             check_record(
                 lookup,
-                record_type,
+                &record,
                 RecordCheckPurpose::Dkim,
-                name,
-                expected_value,
                 |records, _expected| {
-                    if verify_record(records, &public_key_spki_der).is_ok() {
+                    if verify_record(records, public_key_spki_der).is_ok() {
                         records.first()
                     } else {
                         None
@@ -255,7 +238,7 @@ async fn check_records<R: DnsResolver>(
     .await
     .map_err(|error| match error {
         RequiredRecordsError::InvalidDomain => StatusCode::BAD_REQUEST,
-        RequiredRecordsError::Unavailable(status) => status,
+        RequiredRecordsError::Unavailable => StatusCode::INTERNAL_SERVER_ERROR,
     })?;
     Ok(Json(check(&state.dns, records).await))
 }
@@ -267,13 +250,17 @@ fn found_txt(chunks: &[Vec<u8>]) -> String {
 
 fn check_record<T>(
     lookup: Result<Vec<T>, DnsLookupError>,
-    record_type: RequiredRecordType,
+    record: &RequiredRecord,
     purpose: RecordCheckPurpose,
-    name: String,
-    expected_value: String,
     find_match: impl for<'a> FnOnce(&'a [T], &str) -> Option<&'a T>,
     found: impl FnOnce(&T) -> String,
 ) -> RecordCheck {
+    let RequiredRecord {
+        record_type,
+        name,
+        expected_value,
+        ..
+    } = record;
     let (result, found_value) = match lookup {
         Err(cause) => {
             tracing::warn!(
@@ -286,16 +273,16 @@ fn check_record<T>(
             (RecordCheckResult::Unknown, None)
         }
         Ok(records) if records.is_empty() => (RecordCheckResult::Missing, None),
-        Ok(records) => match find_match(&records, &expected_value) {
+        Ok(records) => match find_match(&records, expected_value) {
             Some(matching) => (RecordCheckResult::Passes, Some(found(matching))),
             None => (RecordCheckResult::Mismatched, records.first().map(found)),
         },
     };
     RecordCheck {
         purpose,
-        record_type,
-        name,
-        expected_value,
+        record_type: *record_type,
+        name: name.clone(),
+        expected_value: expected_value.clone(),
         found_value,
         result,
     }
@@ -596,6 +583,20 @@ mod tests {
         };
         assert_eq!(records[0]["result"], "unknown");
         assert_eq!(records[0]["found_value"], Value::Null);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_unknown_for_its_record_only() -> anyhow::Result<()> {
+        let dns = FakeDns::default();
+        dns.fail_txt(OWNERSHIP_NAME);
+        dns.set_mx("example.test", Some(vec!["mx.example.test.".into()]));
+        let Some(records) = check_records(dns).await? else {
+            return Ok(());
+        };
+        assert_eq!(records[0]["result"], "unknown");
+        assert_eq!(records[1]["result"], "passes");
+        assert_eq!(records[1]["found_value"], "mx.example.test.");
         Ok(())
     }
 

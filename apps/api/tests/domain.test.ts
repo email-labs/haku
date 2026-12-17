@@ -377,6 +377,18 @@ test("a passing MX alone never admits a Domain while checks replace saved result
     ]),
   );
 
+  await query((registry) =>
+    registry.insert(recordChecks).values({
+      domain,
+      instanceId: instance,
+      purpose: "dkim",
+      recordType: "TXT",
+      recordName: "obsolete.example.test",
+      expectedValue: "obsolete",
+      result: "missing",
+    }),
+  );
+
   for (const [result, found_value] of [
     ["mismatched", otherValue],
     ["unknown", null],
@@ -455,7 +467,7 @@ test("Compute failures leave the saved claim, Record Checks and routing unchange
   expect(await routes(domain)).toEqual([{ instance_id: instance }]);
 });
 
-test("claim and check explain malformed Instance IDs and Domain names", async () => {
+test("claim and check explain malformed Instance IDs, and claim explains a refused Domain name", async () => {
   for (const action of ["claim", "check"]) {
     const invalidId = await run(action, newDomain(), "not-a-uuid");
     expect(invalidId.code).toBe(1);
@@ -469,6 +481,13 @@ test("claim and check explain malformed Instance IDs and Domain names", async ()
   expect(invalidDomain.stdout + invalidDomain.stderr).toContain("Compute refused the Domain name");
   expect(requests.some((request) => request.domain === domain)).toBe(true);
   expect(await savedClaims(domain)).toEqual([]);
+
+  // Claim refuses an invalid Domain, so it never has a claim to check.
+  const sent = requests.length;
+  const unclaimed = await run("check", domain);
+  expect(unclaimed.code).toBe(1);
+  expect(unclaimed.stdout + unclaimed.stderr).toContain("No claim for this Domain and Instance");
+  expect(requests.slice(sent)).toEqual([]);
 });
 
 test("competing claims have distinct tokens and a losing admission keeps its earlier Record Checks", async () => {
