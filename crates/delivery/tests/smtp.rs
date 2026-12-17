@@ -9,7 +9,7 @@ use haku_delivery::{
     external_smtp::{ExternalSmtp, ExternalTls, SmtpCredentials, SmtpEndpoint},
 };
 use haku_telemetry::redact::ReplyStage;
-use rustls::{RootCertStore, ServerConfig, pki_types::ServerName};
+use rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs, pki_types::ServerName};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream},
     net::{TcpListener, TcpSocket, TcpStream},
@@ -32,7 +32,9 @@ fn tls() -> (TlsAcceptor, RootCertStore) {
     roots
         .add(certificate.clone())
         .expect("trust test certificate");
-    let server = ServerConfig::builder()
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs's default provider supports rustls's safe default protocol versions")
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate],
