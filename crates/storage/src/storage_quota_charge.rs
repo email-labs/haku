@@ -1,5 +1,7 @@
 //! Storage Quota estimates and decisions for additions made by guarded writes.
 
+use std::collections::HashSet;
+
 use haku_core::{
     email_address::EmailAddress,
     storage_quota::{StorageLimits, exceeds_storage_limit},
@@ -64,53 +66,132 @@ pub(crate) async fn charge_growth(
     now: i64,
     addition: StorageAddition<'_>,
 ) -> Result<Result<u64, StorageQuotaScope>, sqlx::Error> {
-    let mut earlier = 0;
-    let (account, object) = match addition {
-        StorageAddition::Message {
-            mail_account_id,
-            object,
-            size,
-        } => (Some((mail_account_id, size)), Some((object, size))),
-        StorageAddition::Copies {
-            mail_account_id,
-            sizes,
-        } => {
-            let bytes = sizes.iter().copied().fold(0, u64::saturating_add);
-            (Some((mail_account_id, bytes)), None)
+    StorageQuotaCharge::new(limits, now)
+        .add_growth(transaction, addition)
+        .await
+}
+
+/// Accounts for accepted additions to one Mail Account within a guarded write.
+///
+/// Add entries using the same transaction before inserting their references.
+pub(crate) struct StorageQuotaCharge<'a> {
+    limits: StorageLimits,
+    now: i64,
+    mail_account_bytes: u64,
+    instance_bytes: Option<u64>,
+    objects: HashSet<&'a MessageObjectKey>,
+}
+
+impl<'a> StorageQuotaCharge<'a> {
+    /// Starts a charge with no pending additions.
+    pub(crate) fn new(limits: StorageLimits, now: i64) -> Self {
+        Self {
+            limits,
+            now,
+            mail_account_bytes: 0,
+            instance_bytes: None,
+            objects: HashSet::new(),
         }
-        StorageAddition::Submission {
-            mail_account_id,
-            sent_copy_size,
-            object,
-            size,
-            earlier_growth,
-        } => {
-            earlier = earlier_growth;
-            (
-                Some((mail_account_id, sent_copy_size)),
-                Some((object, size)),
-            )
-        }
-        StorageAddition::Reference { object, size } => (None, Some((object, size))),
-    };
-    if let Some((mail_account_id, bytes)) = account
-        && mail_account_exceeded(transaction, limits, mail_account_id, bytes).await?
-    {
-        return Ok(Err(StorageQuotaScope::MailAccount));
     }
 
-    let Some(limit) = limits.instance else {
-        return Ok(Ok(0));
-    };
-    let used = live_instance_storage_usage(transaction, now).await?;
-    let added = match object {
-        Some((object, size)) => message_object_storage_growth(transaction, object, size).await?,
-        None => 0,
-    };
-    if exceeds_storage_limit(used, earlier.saturating_add(added), limit) {
-        return Ok(Err(StorageQuotaScope::Instance));
+    /// Checks an addition and retains its growth only if both limits allow it.
+    pub(crate) async fn add(
+        &mut self,
+        transaction: &mut SqliteConnection,
+        addition: StorageAddition<'a>,
+    ) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
+        Ok(self.add_growth(transaction, addition).await?.err())
     }
-    Ok(Ok(added))
+
+    /// Adds like [`Self::add`], returning the Instance bytes the addition itself adds when it fits.
+    pub(crate) async fn add_growth(
+        &mut self,
+        transaction: &mut SqliteConnection,
+        addition: StorageAddition<'a>,
+    ) -> Result<Result<u64, StorageQuotaScope>, sqlx::Error> {
+        let mut earlier = 0;
+        let (account, object) = match addition {
+            StorageAddition::Message {
+                mail_account_id,
+                object,
+                size,
+            } => (Some((mail_account_id, size)), Some((object, size))),
+            StorageAddition::Copies {
+                mail_account_id,
+                sizes,
+            } => {
+                let bytes = sizes.iter().copied().fold(0, u64::saturating_add);
+                (Some((mail_account_id, bytes)), None)
+            }
+            StorageAddition::Submission {
+                mail_account_id,
+                sent_copy_size,
+                object,
+                size,
+                earlier_growth,
+            } => {
+                earlier = earlier_growth;
+                (
+                    Some((mail_account_id, sent_copy_size)),
+                    Some((object, size)),
+                )
+            }
+            StorageAddition::Reference { object, size } => (None, Some((object, size))),
+        };
+        let mut mail_account_bytes = self.mail_account_bytes;
+        if let Some((mail_account_id, bytes)) = account {
+            mail_account_bytes = mail_account_bytes.saturating_add(bytes);
+            if mail_account_exceeded(
+                transaction,
+                self.limits,
+                mail_account_id,
+                mail_account_bytes,
+            )
+            .await?
+            {
+                return Ok(Err(StorageQuotaScope::MailAccount));
+            }
+        }
+
+        let Some(added) = self.instance_growth(transaction, object, earlier).await? else {
+            return Ok(Err(StorageQuotaScope::Instance));
+        };
+        self.mail_account_bytes = mail_account_bytes;
+        Ok(Ok(added))
+    }
+
+    /// Returns the addition's own Instance growth, or `None` when it exceeds the limit.
+    async fn instance_growth(
+        &mut self,
+        transaction: &mut SqliteConnection,
+        object: Option<(&'a MessageObjectKey, u64)>,
+        earlier: u64,
+    ) -> Result<Option<u64>, sqlx::Error> {
+        let Some(limit) = self.limits.instance else {
+            return Ok(Some(0));
+        };
+        let used = if let Some(used) = self.instance_bytes {
+            used
+        } else {
+            let used = live_instance_storage_usage(transaction, self.now).await?;
+            self.instance_bytes = Some(used);
+            used
+        };
+        let added = match object {
+            Some((key, size)) if !self.objects.contains(key) => {
+                message_object_storage_growth(transaction, key, size).await?
+            }
+            Some(_) | None => 0,
+        };
+        if exceeds_storage_limit(used, earlier.saturating_add(added), limit) {
+            return Ok(None);
+        }
+        self.instance_bytes = Some(used.saturating_add(added));
+        if let Some((key, _)) = object {
+            self.objects.insert(key);
+        }
+        Ok(Some(added))
+    }
 }
 
 /// The outcome of estimating a recipient's Storage Quotas.
