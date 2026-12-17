@@ -590,7 +590,9 @@ fn record_creation_failures(
             EmailImportFailure::UnknownMailbox(id) => {
                 SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
             }
-            EmailImportFailure::OverStorageQuota(scope) => SetError::over_quota(scope.to_string()),
+            EmailImportFailure::OverStorageQuota(scope) => {
+                crate::jmap::over_quota(scope, crate::jmap::QuotaErrorContext::Message)
+            }
         };
         insert_set_error(failures, id, &error);
     }

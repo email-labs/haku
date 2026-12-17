@@ -901,11 +901,9 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
             );
         }
         SubmissionRejection::RateLimit => json!({"type":"rateLimit"}),
-        SubmissionRejection::MailAccountStorageFull => {
-            json!({"type":"overQuota", "description":"Mail Account storage is full"})
-        }
-        SubmissionRejection::InstanceStorageFull => {
-            json!({"type":"overQuota", "description":"Organization storage is full"})
+        SubmissionRejection::OverStorageQuota(scope) => {
+            let error = crate::jmap::over_quota(scope, crate::jmap::QuotaErrorContext::Submission);
+            return item_error(&error, reason.as_str());
         }
         SubmissionRejection::Unavailable => {
             return CreateError::Method(unavailable("prepare_submission"));

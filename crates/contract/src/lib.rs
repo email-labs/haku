@@ -3,7 +3,7 @@
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::message::Uid;
-use haku_core::storage_quota::StorageLimits;
+use haku_core::storage_quota::{StorageLimits, StorageQuotaScope};
 use haku_core::submission::SubmissionId;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -327,12 +327,11 @@ pub enum RecipientCheck {
     Accepted,
     /// The domain is routed but has no such mail account.
     UnknownMailAccount,
-    /// The declared size would exceed the Mail Account storage limit.
-    MailAccountOverStorageQuota,
-    /// The declared size would exceed the Instance storage limit.
-    InstanceOverStorageQuota,
     /// The domain is not routed, so accepting the mail would relay it.
     NotRouted,
+    /// A storage quota was reached. Its scope is the legacy wire outcome string.
+    #[serde(untagged)]
+    OverStorageQuota(StorageQuotaScope),
 }
 
 /// The answer to a [`CheckRecipientRequest`].
@@ -1068,10 +1067,9 @@ pub enum TransferOutcome {
     SourceNotFound,
     /// The destination mailbox does not exist.
     DestinationNotFound,
-    /// A `COPY` would add a Message beyond the Mail Account's Storage Quota.
-    MailAccountOverStorageQuota,
-    /// A `COPY` would add a Message beyond the Instance's Storage Quota.
-    InstanceOverStorageQuota,
+    /// A storage quota was reached. Its scope is the legacy wire outcome string.
+    #[serde(untagged)]
+    OverStorageQuota(StorageQuotaScope),
 }
 
 /// Expunges `\Deleted` messages from a mailbox.
@@ -1140,10 +1138,9 @@ pub enum AppendOutcome {
     MailboxNotFound,
     /// The message exceeds the server's size limit.
     MessageTooLarge,
-    /// The Mail Account's Storage Quota was reached.
-    MailAccountOverStorageQuota,
-    /// The Instance's Storage Quota was reached.
-    InstanceOverStorageQuota,
+    /// A storage quota was reached. Its scope is the legacy wire outcome string.
+    #[serde(untagged)]
+    OverStorageQuota(StorageQuotaScope),
 }
 
 /// Metadata and header search criteria sent to [`SEARCH_MAILBOX_PATH`].

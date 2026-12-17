@@ -455,10 +455,9 @@ fn storage_refusal(error: &RecordSubmissionError) -> SubmissionRejection {
     match error {
         RecordSubmissionError::MailAccountChanged => SubmissionRejection::ForbiddenMailFrom,
         RecordSubmissionError::RateLimit => SubmissionRejection::RateLimit,
-        RecordSubmissionError::MailAccountStorageFull => {
-            SubmissionRejection::MailAccountStorageFull
+        RecordSubmissionError::OverStorageQuota(scope) => {
+            SubmissionRejection::OverStorageQuota(*scope)
         }
-        RecordSubmissionError::InstanceStorageFull => SubmissionRejection::InstanceStorageFull,
         RecordSubmissionError::ClosedFlag { .. }
         | RecordSubmissionError::QuotaChanged
         | RecordSubmissionError::StateMismatch

@@ -26,12 +26,13 @@ use axum::{
 };
 use base64::Engine;
 use haku_contract::{JMAP_BASIC_CHALLENGE, JMAP_ORIGIN_HEADER, MAIL_AUTHORIZATION_HEADER};
-use haku_core::email_address::EmailAddress;
+use haku_core::{email_address::EmailAddress, storage_quota::StorageQuotaScope};
 use haku_protocol::jmap::{
     Limits,
     email::{part_content, split_blob_id},
     request::{RequestError, parse_request},
     session::Session,
+    set::SetError,
 };
 use haku_storage::{InstanceId, MailAccountCredential, MailAccountId, MessageObjectKey};
 use http_body_util::LengthLimitError;
@@ -307,12 +308,13 @@ async fn upload_for(
         .map_err(|cause| {
             if let Some(scope) = cause.storage_quota_scope() {
                 let status = StatusCode::INSUFFICIENT_STORAGE;
+                let error = over_quota(scope, QuotaErrorContext::Message);
                 return problem_response(
                     status,
                     serde_json::json!({
-                        "type": "urn:ietf:params:jmap:error:overQuota",
+                        "type": format!("urn:ietf:params:jmap:error:{}", error.kind),
                         "status": status.as_u16(),
-                        "detail": scope.to_string(),
+                        "detail": error.description,
                     }),
                 );
             }
@@ -528,6 +530,24 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(EmailAddress, SecretString)
     let (username, password) = decoded.split_once(':')?;
     let address = username.parse().ok()?;
     Some((address, SecretString::from(password.to_owned())))
+}
+
+enum QuotaErrorContext {
+    Message,
+    Submission,
+}
+
+fn over_quota(scope: StorageQuotaScope, context: QuotaErrorContext) -> SetError {
+    let description = match (context, scope) {
+        (QuotaErrorContext::Message, scope) => scope.to_string(),
+        (QuotaErrorContext::Submission, StorageQuotaScope::MailAccount) => {
+            String::from("Mail Account storage is full")
+        }
+        (QuotaErrorContext::Submission, StorageQuotaScope::Instance) => {
+            String::from("Organization storage is full")
+        }
+    };
+    SetError::over_quota(description)
 }
 
 #[cfg(test)]

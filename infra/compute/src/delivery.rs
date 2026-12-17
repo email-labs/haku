@@ -63,12 +63,7 @@ pub(crate) async fn check_recipient(
     let recipient = match estimate {
         RecipientStorageEstimate::UnknownMailAccount => RecipientCheck::UnknownMailAccount,
         RecipientStorageEstimate::Fits => RecipientCheck::Accepted,
-        RecipientStorageEstimate::Exceeds(StorageQuotaScope::MailAccount) => {
-            RecipientCheck::MailAccountOverStorageQuota
-        }
-        RecipientStorageEstimate::Exceeds(StorageQuotaScope::Instance) => {
-            RecipientCheck::InstanceOverStorageQuota
-        }
+        RecipientStorageEstimate::Exceeds(scope) => RecipientCheck::OverStorageQuota(scope),
     };
     let storage_limits = if recipient == RecipientCheck::UnknownMailAccount {
         StorageLimits::default()
@@ -96,7 +91,7 @@ pub(crate) async fn storage_limits(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryError {
     Status(StatusCode),
-    InstanceOverStorageQuota,
+    OverStorageQuota(StorageQuotaScope),
 }
 
 impl From<StatusCode> for DeliveryError {
@@ -109,7 +104,10 @@ impl IntoResponse for DeliveryError {
     fn into_response(self) -> Response {
         match self {
             Self::Status(status) => status.into_response(),
-            Self::InstanceOverStorageQuota => (
+            Self::OverStorageQuota(StorageQuotaScope::MailAccount) => {
+                StatusCode::INSUFFICIENT_STORAGE.into_response()
+            }
+            Self::OverStorageQuota(StorageQuotaScope::Instance) => (
                 StatusCode::INSUFFICIENT_STORAGE,
                 [(STORAGE_QUOTA_SCOPE_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE)],
             )
@@ -182,10 +180,12 @@ async fn deliver_at(
         {
             match scope {
                 StorageQuotaScope::MailAccount => {
-                    refusal.get_or_insert(DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE));
+                    refusal.get_or_insert(DeliveryError::OverStorageQuota(
+                        StorageQuotaScope::MailAccount,
+                    ));
                 }
                 StorageQuotaScope::Instance => {
-                    refusal = Some(DeliveryError::InstanceOverStorageQuota);
+                    refusal = Some(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance));
                 }
             }
             continue;
@@ -201,10 +201,10 @@ async fn deliver_at(
         .await
         {
             Ok(()) => {}
-            Err(DeliveryError::InstanceOverStorageQuota) => {
-                refusal = Some(DeliveryError::InstanceOverStorageQuota);
+            Err(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance)) => {
+                refusal = Some(DeliveryError::OverStorageQuota(StorageQuotaScope::Instance));
             }
-            Err(error @ DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE)) => {
+            Err(error @ DeliveryError::OverStorageQuota(StorageQuotaScope::MailAccount)) => {
                 refusal.get_or_insert(error);
             }
             Err(error @ DeliveryError::Status(_)) => return Err(error),
@@ -290,10 +290,8 @@ async fn store(
         .deliver_message(instance_id, recipient, message, storage_limits)
         .await
         .map_err(|cause| {
-            if cause.is_mail_account_over_storage_quota() {
-                StatusCode::INSUFFICIENT_STORAGE.into()
-            } else if cause.is_instance_over_storage_quota() {
-                DeliveryError::InstanceOverStorageQuota
+            if let Some(scope) = cause.storage_quota_scope() {
+                DeliveryError::OverStorageQuota(scope)
             } else if cause.is_conflict() {
                 write_conflict_caused_by("cannot store message metadata", cause).into()
             } else {
@@ -438,7 +436,10 @@ pub(crate) mod tests {
         RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, ReadMessageRequest,
         format_recipients,
     };
-    use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+    use haku_core::{
+        email_address::EmailAddress,
+        storage_quota::{StorageLimits, StorageQuotaScope},
+    };
     use haku_protocol::smtp::TransmissionProtocol;
     use haku_storage::{InstanceDatabases, InstanceId, MessageObjectKey, MessageStorage};
     use sqlx::postgres::PgPoolOptions;
@@ -726,7 +727,9 @@ pub(crate) mod tests {
         .await;
         assert_eq!(
             status,
-            Err(DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE))
+            Err(DeliveryError::OverStorageQuota(
+                StorageQuotaScope::MailAccount
+            ))
         );
         assert_eq!(read_inbox_messages(&compute, &full).await?, []);
         assert_eq!(read_inbox_messages(&compute, &available).await?.len(), 1);
@@ -758,14 +761,14 @@ pub(crate) mod tests {
                     mail_account: Some(0),
                     instance: None,
                 },
-                DeliveryError::Status(StatusCode::INSUFFICIENT_STORAGE),
+                DeliveryError::OverStorageQuota(StorageQuotaScope::MailAccount),
             ),
             (
                 StorageLimits {
                     mail_account: None,
                     instance: Some(0),
                 },
-                DeliveryError::InstanceOverStorageQuota,
+                DeliveryError::OverStorageQuota(StorageQuotaScope::Instance),
             ),
         ] {
             let (dir, compute) = test_compute(64 * 1024).await?;
@@ -1124,11 +1127,59 @@ pub(crate) mod tests {
             Ok(i64::try_from(bytes.len())?)
         }
 
+        #[test]
+        fn storage_refusals_keep_their_compute_wire_outcomes() -> anyhow::Result<()> {
+            use haku_contract::{AppendOutcome, RecipientCheck, TransferOutcome};
+            use haku_core::{
+                storage_quota::StorageQuotaScope::{Instance, MailAccount},
+                submission::{SubmissionOutcome, SubmissionRejection},
+            };
+
+            fn check_wire<T>(outcome: &T, wire: serde_json::Value) -> anyhow::Result<()>
+            where
+                T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+            {
+                assert_eq!(serde_json::to_value(outcome)?, wire);
+                assert_eq!(&serde_json::from_value::<T>(wire)?, outcome);
+                Ok(())
+            }
+
+            for (scope, storage_wire, submission_wire) in [
+                (
+                    MailAccount,
+                    "mail_account_over_storage_quota",
+                    "mail_account_storage_full",
+                ),
+                (
+                    Instance,
+                    "instance_over_storage_quota",
+                    "instance_storage_full",
+                ),
+            ] {
+                check_wire(
+                    &RecipientCheck::OverStorageQuota(scope),
+                    serde_json::json!(storage_wire),
+                )?;
+                check_wire(
+                    &AppendOutcome::OverStorageQuota(scope),
+                    serde_json::json!(storage_wire),
+                )?;
+                check_wire(
+                    &TransferOutcome::OverStorageQuota(scope),
+                    serde_json::json!(storage_wire),
+                )?;
+                check_wire(
+                    &SubmissionOutcome::Rejected(SubmissionRejection::OverStorageQuota(scope)),
+                    serde_json::json!({ "rejected": submission_wire }),
+                )?;
+            }
+            Ok(())
+        }
+
         #[tokio::test]
         async fn recipient_check_applies_configured_storage_limits() -> anyhow::Result<()> {
-            use haku_contract::RecipientCheck::{
-                Accepted, InstanceOverStorageQuota, MailAccountOverStorageQuota,
-            };
+            use haku_contract::RecipientCheck::{Accepted, OverStorageQuota};
+            use haku_core::storage_quota::StorageQuotaScope;
 
             let Some((_directory, compute)) = registry_compute().await? else {
                 return Ok(());
@@ -1155,15 +1206,35 @@ pub(crate) mod tests {
             let registry = compute.registry.clone();
             let server = serve(Arc::new(compute)).await?;
             for (account_limit, instance_limit, declared_size, expected) in [
-                (Some(size - 1), None, None, MailAccountOverStorageQuota),
-                (Some(size), None, Some(1), MailAccountOverStorageQuota),
-                (None, Some(size - 1), None, InstanceOverStorageQuota),
-                (None, Some(size), Some(1), InstanceOverStorageQuota),
+                (
+                    Some(size - 1),
+                    None,
+                    None,
+                    OverStorageQuota(StorageQuotaScope::MailAccount),
+                ),
+                (
+                    Some(size),
+                    None,
+                    Some(1),
+                    OverStorageQuota(StorageQuotaScope::MailAccount),
+                ),
+                (
+                    None,
+                    Some(size - 1),
+                    None,
+                    OverStorageQuota(StorageQuotaScope::Instance),
+                ),
+                (
+                    None,
+                    Some(size),
+                    Some(1),
+                    OverStorageQuota(StorageQuotaScope::Instance),
+                ),
                 (
                     Some(size - 1),
                     Some(size - 1),
                     None,
-                    MailAccountOverStorageQuota,
+                    OverStorageQuota(StorageQuotaScope::MailAccount),
                 ),
                 (Some(size), Some(size), None, Accepted),
                 (Some(size + 1), Some(size + 1), Some(1), Accepted),

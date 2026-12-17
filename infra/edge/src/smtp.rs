@@ -379,7 +379,7 @@ mod tests {
         HELO_HEADER, MAIL_FROM_HEADER, MailAccountAccess, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER,
         RECIPIENTS_HEADER, RecipientCheck,
     };
-    use haku_core::storage_quota::StorageLimits;
+    use haku_core::storage_quota::{StorageLimits, StorageQuotaScope};
     use haku_protocol::smtp::{Session, SessionConfig};
     use secrecy::SecretString;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -436,7 +436,7 @@ mod tests {
                         }
                         let recipient = match request.address.as_str() {
                             "full@example.test" if request.declared_size == Some(0) => {
-                                RecipientCheck::MailAccountOverStorageQuota
+                                RecipientCheck::OverStorageQuota(StorageQuotaScope::MailAccount)
                             }
                             "mail@example.test" | "full@example.test" => RecipientCheck::Accepted,
                             address if address.ends_with("@example.test") => {

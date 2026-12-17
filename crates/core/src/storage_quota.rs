@@ -24,33 +24,15 @@ impl StorageLimits {
     }
 }
 
-/// Returns whether adding `added` bytes to `used` would go over `limit`.
-///
-/// A counter already over its limit, such as after a limit was lowered, refuses every addition.
-#[must_use]
-pub const fn exceeds_storage_limit(used: u64, added: u64, limit: u64) -> bool {
-    used > limit || added > limit - used
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exceeds_storage_limit;
-
-    #[test]
-    fn the_last_byte_that_fits_is_allowed() {
-        assert!(!exceeds_storage_limit(60, 40, 100));
-        assert!(exceeds_storage_limit(60, 41, 100));
-    }
-
-    #[test]
-    fn usage_over_a_lowered_limit_refuses_even_an_empty_addition() {
-        assert!(exceeds_storage_limit(101, 0, 100));
-        assert!(!exceeds_storage_limit(100, 0, 100));
-    }
-
-    #[test]
-    fn a_zero_limit_refuses_any_bytes() {
-        assert!(exceeds_storage_limit(0, 1, 0));
-        assert!(!exceeds_storage_limit(0, 0, 0));
-    }
+/// The scope of a storage quota refusal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
+pub enum StorageQuotaScope {
+    /// The Mail Account's limit was reached.
+    #[error("The mail account's storage is full")]
+    #[serde(rename = "mail_account_over_storage_quota")]
+    MailAccount,
+    /// The Instance's limit was reached.
+    #[error("The organization's storage is full")]
+    #[serde(rename = "instance_over_storage_quota")]
+    Instance,
 }

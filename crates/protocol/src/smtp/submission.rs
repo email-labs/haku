@@ -4,6 +4,7 @@ use std::fmt;
 
 use haku_core::{
     email_address::EmailAddress,
+    storage_quota::StorageQuotaScope,
     submission::{SubmissionOutcome, SubmissionRejection},
 };
 
@@ -196,8 +197,12 @@ pub(super) const fn rejection_reply(reason: SubmissionRejection) -> &'static str
             "550 5.6.0 Message contains whitespace before a header field colon"
         }
         SubmissionRejection::RateLimit => "451 4.7.0 Rolling sending limit reached",
-        SubmissionRejection::MailAccountStorageFull => "552 5.2.2 Mail Account storage is full",
-        SubmissionRejection::InstanceStorageFull => "552 5.2.2 Organization storage is full",
+        SubmissionRejection::OverStorageQuota(StorageQuotaScope::MailAccount) => {
+            "552 5.2.2 Mail Account storage is full"
+        }
+        SubmissionRejection::OverStorageQuota(StorageQuotaScope::Instance) => {
+            "552 5.2.2 Organization storage is full"
+        }
         SubmissionRejection::NoActivation => "451 4.7.0 Domain sending unavailable (no_activation)",
         SubmissionRejection::NotVerified => "451 4.7.0 Domain sending unavailable (not_verified)",
         SubmissionRejection::MissingConnection => {

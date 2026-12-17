@@ -64,7 +64,9 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
         databases
             .record_submission(instance, &second, 1, recipient_limits)
             .await,
-        Err(RecordSubmissionError::InstanceStorageFull)
+        Err(RecordSubmissionError::OverStorageQuota(
+            haku_storage::StorageQuotaScope::Instance
+        ))
     ));
     assert!(
         !databases
@@ -83,7 +85,9 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
         databases
             .record_submission(instance, &mail_account_full, 1, recipient_limits)
             .await,
-        Err(RecordSubmissionError::MailAccountStorageFull)
+        Err(RecordSubmissionError::OverStorageQuota(
+            haku_storage::StorageQuotaScope::MailAccount
+        ))
     ));
     let relowered = NewSubmission {
         storage_limits: StorageLimits {

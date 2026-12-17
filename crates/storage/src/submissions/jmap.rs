@@ -241,9 +241,7 @@ async fn record_candidate(
             // Preflight found room for the whole batch, so what fits has changed.
             if matches!(
                 error,
-                RecordSubmissionError::RateLimit
-                    | RecordSubmissionError::MailAccountStorageFull
-                    | RecordSubmissionError::InstanceStorageFull
+                RecordSubmissionError::RateLimit | RecordSubmissionError::OverStorageQuota(_)
             ) {
                 RecordSubmissionError::QuotaChanged
             } else {
