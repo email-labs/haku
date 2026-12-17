@@ -2,17 +2,15 @@
 
 use std::collections::HashSet;
 
-use haku_core::{
-    email_address::EmailAddress,
-    storage_quota::{StorageLimits, exceeds_storage_limit},
-};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
 use sqlx::SqliteConnection;
 
 use crate::{
     InstanceDatabases, InstanceId, MessageObjectKey, ReadStorageUsageError, StorageQuotaScope,
     delivery::counter_u64,
     storage_usage::{
-        live_instance_storage_usage, mail_account_exceeded, message_object_storage_growth,
+        exceeds_storage_limit, live_instance_storage_usage, mail_account_exceeded,
+        message_object_storage_growth,
     },
 };
 

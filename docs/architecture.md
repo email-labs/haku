@@ -205,7 +205,7 @@ Each Mail Account and each Instance has a Storage Quota, and either can be unlim
 - **Mail Account usage** is the RFC 822 size of every Message it holds, in any Mailbox, Trash and Sent included, even when the Message Object is shared with other Mail Accounts. A Message in several Mailboxes counts once. Metadata does not count.
 - **Instance usage** is the bytes of the Instance's distinct Message Objects that something refers to: a Message, a pending Submission, a pending Outbox entry or an unexpired upload. It is what Message Storage actually holds.
 - The Instance Database keeps a usage counter for each Mail Account, one for the Instance and a reference count for each Message Object. Every write that adds or drops a reference updates them in the same guarded write ([ADR 0008](adr/0008-instance-database-is-the-serialization-point.md)). The Instance counter changes only when an object's reference count moves between 0 and 1, and an object at 0 is eligible for [coordinated cleanup](https://github.com/email-labs/haku/issues/118).
-- A write that would take either counter over its limit is refused, rechecked inside the guarded write:
+- The guarded write checks the Mail Account limit first, then the Instance limit. If a limit is exceeded, Compute carries the refusal scope through to the protocol reply.
 
 | Path | Over quota |
 | --- | --- |

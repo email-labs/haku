@@ -5,7 +5,10 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::email_address::{EmailAddress, InvalidEmailAddress};
+use crate::{
+    email_address::{EmailAddress, InvalidEmailAddress},
+    storage_quota::StorageQuotaScope,
+};
 
 /// Maximum growth for trace and DKIM headers and final CRLF during preparation,
 /// also allowed by the Relay above the configured submission size limit.
@@ -67,10 +70,6 @@ pub enum SubmissionRejection {
     WhitespaceBeforeHeaderColon,
     /// A Mail Account or Instance reached its rolling sending limit.
     RateLimit,
-    /// The Mail Account lacks room for the Sent copy.
-    MailAccountStorageFull,
-    /// The Instance lacks room for the outbound copy.
-    InstanceStorageFull,
     /// The Domain has no Sending Activation.
     NoActivation,
     /// The current activation generation has no verification yet.
@@ -91,6 +90,19 @@ pub enum SubmissionRejection {
     DkimUnavailable,
     /// A dependency failed before acceptance.
     Unavailable,
+    /// A storage quota was reached.
+    #[serde(untagged)]
+    OverStorageQuota(#[serde(with = "SubmissionStorageQuotaScope")] StorageQuotaScope),
+}
+
+// Submission uses different wire names from the other Compute outcomes.
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "StorageQuotaScope")]
+enum SubmissionStorageQuotaScope {
+    #[serde(rename = "mail_account_storage_full")]
+    MailAccount,
+    #[serde(rename = "instance_storage_full")]
+    Instance,
 }
 
 impl SubmissionRejection {
@@ -107,8 +119,8 @@ impl SubmissionRejection {
             Self::BareLineEnding => "bare_line_ending",
             Self::WhitespaceBeforeHeaderColon => "whitespace_before_header_colon",
             Self::RateLimit => "rate_limit",
-            Self::MailAccountStorageFull => "mail_account_storage_full",
-            Self::InstanceStorageFull => "instance_storage_full",
+            Self::OverStorageQuota(StorageQuotaScope::MailAccount) => "mail_account_storage_full",
+            Self::OverStorageQuota(StorageQuotaScope::Instance) => "instance_storage_full",
             Self::NoActivation => "no_activation",
             Self::NotVerified => "not_verified",
             Self::MissingConnection => "missing_connection",

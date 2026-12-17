@@ -204,8 +204,7 @@ async fn deliver_and_retry(
             assert_eq!(retry.id, stored.id);
             Ok(None)
         }
-        Err(error) if error.is_mail_account_over_storage_quota() => Ok(Some(MailAccount)),
-        Err(error) if error.is_instance_over_storage_quota() => Ok(Some(Instance)),
+        Err(error) if error.storage_quota_scope().is_some() => Ok(error.storage_quota_scope()),
         other => panic!("unexpected delivery outcome: {other:?}"),
     }
 }
@@ -467,8 +466,7 @@ async fn assert_submission(
     };
     let outcome = match result {
         Ok(()) => None,
-        Err(RecordSubmissionError::MailAccountStorageFull) => Some(MailAccount),
-        Err(RecordSubmissionError::InstanceStorageFull) => Some(Instance),
+        Err(RecordSubmissionError::OverStorageQuota(scope)) => Some(scope),
         Err(error) => return Err(error.into()),
     };
     assert_eq!(outcome, expected, "{name}: check only {check_only}");

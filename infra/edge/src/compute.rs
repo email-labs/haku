@@ -28,7 +28,7 @@ use haku_contract::{
     SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
     SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome, format_recipients,
 };
-use haku_core::{email_address::EmailAddress, message::Uid};
+use haku_core::{email_address::EmailAddress, message::Uid, storage_quota::StorageQuotaScope};
 use haku_protocol::{
     imap::{
         AppendRequest, AppendResult, Credentials, ExpungeRequest, ExpungeResult, FlagUpdateMode,
@@ -728,10 +728,12 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
             None
         }
         (RecipientCheck::UnknownMailAccount, _) => Some(Route::UnknownMailAccount),
-        (RecipientCheck::MailAccountOverStorageQuota, _) => {
+        (RecipientCheck::OverStorageQuota(StorageQuotaScope::MailAccount), _) => {
             Some(Route::MailAccountOverStorageQuota)
         }
-        (RecipientCheck::InstanceOverStorageQuota, _) => Some(Route::InstanceOverStorageQuota),
+        (RecipientCheck::OverStorageQuota(StorageQuotaScope::Instance), _) => {
+            Some(Route::InstanceOverStorageQuota)
+        }
         (RecipientCheck::NotRouted, _) => Some(Route::NotRouted),
     }
 }
@@ -773,8 +775,12 @@ fn map_transfer_outcome(outcome: TransferOutcome) -> TransferResult {
         }
         TransferOutcome::SourceNotFound => TransferResult::SourceNotFound,
         TransferOutcome::DestinationNotFound => TransferResult::DestinationNotFound,
-        TransferOutcome::MailAccountOverStorageQuota => TransferResult::MailAccountOverStorageQuota,
-        TransferOutcome::InstanceOverStorageQuota => TransferResult::InstanceOverStorageQuota,
+        TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount) => {
+            TransferResult::MailAccountOverStorageQuota
+        }
+        TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
+            TransferResult::InstanceOverStorageQuota
+        }
     }
 }
 
@@ -811,8 +817,12 @@ fn map_append_outcome(outcome: AppendOutcome) -> AppendResult {
         }
         AppendOutcome::MailboxNotFound => AppendResult::MailboxNotFound,
         AppendOutcome::MessageTooLarge => AppendResult::MessageTooLarge,
-        AppendOutcome::MailAccountOverStorageQuota => AppendResult::MailAccountOverStorageQuota,
-        AppendOutcome::InstanceOverStorageQuota => AppendResult::InstanceOverStorageQuota,
+        AppendOutcome::OverStorageQuota(StorageQuotaScope::MailAccount) => {
+            AppendResult::MailAccountOverStorageQuota
+        }
+        AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
+            AppendResult::InstanceOverStorageQuota
+        }
     }
 }
 

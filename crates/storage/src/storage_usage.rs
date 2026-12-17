@@ -1,9 +1,6 @@
 //! Storage counters maintained alongside Message Object references.
 
-use haku_core::{
-    email_address::EmailAddress,
-    storage_quota::{StorageLimits, exceeds_storage_limit},
-};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
@@ -25,17 +22,6 @@ pub struct MailAccountStorageSnapshot {
 #[derive(Debug, thiserror::Error)]
 #[error("could not read storage usage")]
 pub struct ReadStorageUsageError(#[from] sqlx::Error);
-
-/// The scope of a storage quota refusal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum StorageQuotaScope {
-    /// The Mail Account's limit was reached.
-    #[error("The mail account's storage is full")]
-    MailAccount,
-    /// The Instance's limit was reached.
-    #[error("The organization's storage is full")]
-    Instance,
-}
 
 pub(crate) async fn mail_account_exceeded(
     connection: &mut SqliteConnection,
@@ -203,4 +189,35 @@ pub(crate) async fn live_instance_storage_usage(
         .fetch_one(connection)
         .await?;
     counter_u64(bytes)
+}
+
+/// Returns whether adding `added` bytes to `used` would go over `limit`.
+///
+/// A counter already over its limit, such as after a limit was lowered, refuses every addition.
+#[must_use]
+pub(crate) const fn exceeds_storage_limit(used: u64, added: u64, limit: u64) -> bool {
+    used > limit || added > limit - used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exceeds_storage_limit;
+
+    #[test]
+    fn the_last_byte_that_fits_is_allowed() {
+        assert!(!exceeds_storage_limit(60, 40, 100));
+        assert!(exceeds_storage_limit(60, 41, 100));
+    }
+
+    #[test]
+    fn usage_over_a_lowered_limit_refuses_even_an_empty_addition() {
+        assert!(exceeds_storage_limit(101, 0, 100));
+        assert!(!exceeds_storage_limit(100, 0, 100));
+    }
+
+    #[test]
+    fn a_zero_limit_refuses_any_bytes() {
+        assert!(exceeds_storage_limit(0, 1, 0));
+        assert!(!exceeds_storage_limit(0, 0, 0));
+    }
 }

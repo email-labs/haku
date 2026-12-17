@@ -13,11 +13,12 @@ use uuid::Uuid;
 
 use crate::{
     DataType, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
+    StorageQuotaScope,
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
     },
     storage_quota_charge::{StorageAddition, charge},
-    storage_usage::{ReadStorageUsageError, StorageQuotaScope},
+    storage_usage::ReadStorageUsageError,
 };
 
 /// How long a sender's retry is recognised as the same delivery, in seconds.
@@ -106,10 +107,8 @@ pub struct DeliverMessageError(#[from] DeliverErrorKind);
 enum DeliverErrorKind {
     #[error("other writes to the mail account kept the message from being stored")]
     Conflict(#[from] WriteConflict),
-    #[error("mail account storage quota exceeded")]
-    MailAccountOverStorageQuota,
-    #[error("instance storage quota exceeded")]
-    InstanceOverStorageQuota,
+    #[error(transparent)]
+    OverStorageQuota(StorageQuotaScope),
     #[error("could not store the message")]
     Storage(#[from] sqlx::Error),
 }
@@ -127,16 +126,13 @@ impl From<WriteConflict> for DeliverMessageError {
 }
 
 impl DeliverMessageError {
-    /// Returns whether this delivery exceeded the Mail Account storage limit.
+    /// Returns the scope if the delivery exceeded a storage quota.
     #[must_use]
-    pub fn is_mail_account_over_storage_quota(&self) -> bool {
-        matches!(self.0, DeliverErrorKind::MailAccountOverStorageQuota)
-    }
-
-    /// Returns whether this delivery exceeded the Instance storage limit.
-    #[must_use]
-    pub fn is_instance_over_storage_quota(&self) -> bool {
-        matches!(self.0, DeliverErrorKind::InstanceOverStorageQuota)
+    pub fn storage_quota_scope(&self) -> Option<StorageQuotaScope> {
+        match self.0 {
+            DeliverErrorKind::OverStorageQuota(scope) => Some(scope),
+            DeliverErrorKind::Conflict(_) | DeliverErrorKind::Storage(_) => None,
+        }
     }
 
     /// Returns whether other writes to the mail account kept winning on every attempt.
@@ -173,9 +169,7 @@ impl InstanceDatabases {
     /// Returns an error if the database cannot be opened or written, one for
     /// which [`DeliverMessageError::is_conflict`] holds if other writes to the
     /// mail account kept winning, or one for which
-    /// [`DeliverMessageError::is_mail_account_over_storage_quota`] or
-    /// [`DeliverMessageError::is_instance_over_storage_quota`] holds if a limit
-    /// was reached.
+    /// [`DeliverMessageError::storage_quota_scope`] identifies the limit reached.
     pub async fn deliver_message(
         &self,
         instance_id: InstanceId,
@@ -214,14 +208,7 @@ impl InstanceDatabases {
                             .await?
                             {
                                 return Ok(ControlFlow::Break(Err(DeliverMessageError(
-                                    match scope {
-                                        StorageQuotaScope::MailAccount => {
-                                            DeliverErrorKind::MailAccountOverStorageQuota
-                                        }
-                                        StorageQuotaScope::Instance => {
-                                            DeliverErrorKind::InstanceOverStorageQuota
-                                        }
-                                    },
+                                    DeliverErrorKind::OverStorageQuota(scope),
                                 ))));
                             }
                             Ok(ControlFlow::Continue(()))

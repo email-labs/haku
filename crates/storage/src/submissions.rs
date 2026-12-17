@@ -127,12 +127,9 @@ pub enum RecordSubmissionError {
     /// Accepting the recipients would exceed a rolling quota.
     #[error("rolling recipient limit reached")]
     RateLimit,
-    /// The Mail Account lacks room for the Sent copy.
-    #[error("Mail Account storage is full")]
-    MailAccountStorageFull,
-    /// The Instance lacks room for the outbound copy.
-    #[error("organization storage is full")]
-    InstanceStorageFull,
+    /// A storage quota was reached.
+    #[error(transparent)]
+    OverStorageQuota(StorageQuotaScope),
     /// The client's `ifInState` no longer matches the Mail Account.
     #[error("the submission state changed")]
     StateMismatch,
@@ -401,8 +398,7 @@ async fn check_storage(
     .await?
     {
         Ok(growth) => Ok(growth),
-        Err(StorageQuotaScope::MailAccount) => Err(RecordSubmissionError::MailAccountStorageFull),
-        Err(StorageQuotaScope::Instance) => Err(RecordSubmissionError::InstanceStorageFull),
+        Err(scope) => Err(RecordSubmissionError::OverStorageQuota(scope)),
     }
 }
 

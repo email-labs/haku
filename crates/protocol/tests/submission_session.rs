@@ -1,5 +1,6 @@
 //! SMTP submission behavior at the portable session boundary.
 
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::submission::SubmissionRejection;
 use haku_protocol::smtp::{
     EnvelopeRefusal, Event, Session, SessionConfig, SubmissionAuthentication, TransmissionProtocol,
@@ -290,11 +291,11 @@ fn storage_quota_refusals_are_permanent_after_data() {
 
     for (reason, expected) in [
         (
-            SubmissionRejection::MailAccountStorageFull,
+            SubmissionRejection::OverStorageQuota(StorageQuotaScope::MailAccount),
             "552 5.2.2 Mail Account storage is full\r\n",
         ),
         (
-            SubmissionRejection::InstanceStorageFull,
+            SubmissionRejection::OverStorageQuota(StorageQuotaScope::Instance),
             "552 5.2.2 Organization storage is full\r\n",
         ),
     ] {

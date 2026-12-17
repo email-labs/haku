@@ -47,8 +47,9 @@ pub use read::{
     MailboxRow, MailboxSnapshot, ReadMailError, ThreadSnapshot,
 };
 
+pub use haku_core::storage_quota::StorageQuotaScope;
 pub use storage_quota_charge::RecipientStorageEstimate;
-pub use storage_usage::{MailAccountStorageSnapshot, ReadStorageUsageError, StorageQuotaScope};
+pub use storage_usage::{MailAccountStorageSnapshot, ReadStorageUsageError};
 pub use submissions::{
     AppliedSubmissionStatus, ExpiredSubmissions, NewSubmission, RecordSubmissionError,
     SendingLimits, StatusChange, SubmissionQuota, SubmissionRecipient, SubmissionStatus,

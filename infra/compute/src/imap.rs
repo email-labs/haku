@@ -23,9 +23,7 @@ use haku_contract::{
     SubscribeMailboxRequest, SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
 };
 use haku_core::{message::MessageId, storage_quota::StorageLimits};
-use haku_storage::{
-    self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId, StorageQuotaScope,
-};
+use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
 
 use crate::{
     Compute,
@@ -350,11 +348,8 @@ async fn transfer_response(
         }
         storage::TransferOutcome::SourceNotFound => TransferOutcome::SourceNotFound,
         storage::TransferOutcome::DestinationNotFound => TransferOutcome::DestinationNotFound,
-        storage::TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount) => {
-            TransferOutcome::MailAccountOverStorageQuota
-        }
-        storage::TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
-            TransferOutcome::InstanceOverStorageQuota
+        storage::TransferOutcome::OverStorageQuota(scope) => {
+            TransferOutcome::OverStorageQuota(scope)
         }
     };
     Ok(Json(response))
@@ -498,11 +493,8 @@ async fn append_for(
             }))
         }
         storage::AppendResult::MailboxNotFound => Ok(Json(AppendOutcome::MailboxNotFound)),
-        storage::AppendResult::OverStorageQuota(StorageQuotaScope::MailAccount) => {
-            Ok(Json(AppendOutcome::MailAccountOverStorageQuota))
-        }
-        storage::AppendResult::OverStorageQuota(StorageQuotaScope::Instance) => {
-            Ok(Json(AppendOutcome::InstanceOverStorageQuota))
+        storage::AppendResult::OverStorageQuota(scope) => {
+            Ok(Json(AppendOutcome::OverStorageQuota(scope)))
         }
     }
 }
@@ -615,6 +607,7 @@ fn write_mail_error(message: &'static str, error: &storage::WriteMailError) -> S
 
 #[cfg(test)]
 mod tests {
+    use haku_core::storage_quota::StorageQuotaScope;
     use std::sync::Arc;
 
     use axum::{
@@ -792,14 +785,14 @@ mod tests {
                     mail_account: Some(size - 1),
                     instance: None,
                 },
-                AppendOutcome::MailAccountOverStorageQuota,
+                AppendOutcome::OverStorageQuota(StorageQuotaScope::MailAccount),
             ),
             (
                 StorageLimits {
                     mail_account: None,
                     instance: Some(size - 1),
                 },
-                AppendOutcome::InstanceOverStorageQuota,
+                AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance),
             ),
         ] {
             let outcome = append_with_limits(&compute, &access, limits).await?;
@@ -845,14 +838,14 @@ mod tests {
                     mail_account: Some(size),
                     instance: None,
                 },
-                TransferOutcome::MailAccountOverStorageQuota,
+                TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount),
             ),
             (
                 StorageLimits {
                     mail_account: None,
                     instance: Some(size - 1),
                 },
-                TransferOutcome::InstanceOverStorageQuota,
+                TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance),
             ),
         ] {
             // Copying into the same mailbox adds a second Message of the same size.
