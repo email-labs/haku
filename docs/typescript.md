@@ -64,8 +64,7 @@ An Effect keeps its services, interruption and typed errors only while it stays 
 - the CLI's entry point,
 - the control plane's seed, registry migration and sending command runner,
 - the adapter that mounts Better Auth as a request handler,
-- the Promise methods of the SDK's public client,
-- the console's server functions.
+- the Promise methods of the SDK's public client.
 
 Everywhere else, a function returns an Effect. A callback that must return a Promise is the usual temptation: change the callback's type, or move the work to a boundary. A new boundary is added to this list in the same change that creates it.
 

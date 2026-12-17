@@ -21,7 +21,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Mail engine | Rust, with a portable core | Decided ([ADR 0004](adr/0004-portable-mail-engine-core.md)) |
 | Control plane | TypeScript with Effect | Decided ([ADR 0001](adr/0001-effect-for-the-control-plane.md)) |
 | Management API | Effect HttpApi | Decided ([ADR 0001](adr/0001-effect-for-the-control-plane.md)) |
-| Console | React, TanStack Start | Candidate |
+| Console | React, TanStack Start (client-rendered build served as static files by `api`, no SSR) | Candidate |
 | Platform authentication | Better Auth | Decided ([ADR 0018](adr/0018-administrator-owns-every-organization.md)) |
 | Platform registry and job queue | PostgreSQL | Decided ([ADR 0009](adr/0009-postgresql-job-queue-with-instance-outbox.md)) |
 | Instance databases | SQLite; Cloudflare D1 and Turso as equal managed backends | Decided ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)), managed backends not yet validated |
@@ -40,7 +40,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Effects, errors and validation | Effect 4, including Effect Schema | Decided |
 | Management API | Effect HttpApi (`effect/http-api`) | Decided |
 | UI | React | Candidate |
-| Routing and application framework | TanStack Start | Candidate |
+| Routing and application framework | TanStack Start, client-rendered build for the console served as static files by `api` (no SSR) | Candidate; keeps file routing and the same framework as `apps/www` |
 | Website framework | TanStack Start, prerendered to static output in `apps/www` | Candidate; the site is built as static HTML |
 | Website hosting | Cloudflare Workers static assets, deployed from `main` with Wrangler 4.173.1 (exact, a dev dependency of `apps/www`) at the account's `workers.dev` address, with `X-Robots-Tag: noindex` until a permanent domain exists | Candidate; the host and the address are recorded in [#173](https://github.com/email-labs/haku/issues/173) and change with one config edit |
 | Website pages | MDX through `@mdx-js/rollup`, as a Vite plugin; each `.mdx` page is a route component | Candidate |

@@ -56,6 +56,51 @@ needs read access to both files.
 Set `HAKU_EDGE_JMAP_ORIGIN` to the shared hostname's HTTPS origin. Forward
 JMAP traffic to the loopback JMAP port using TLS.
 
+## Console and API settings
+
+The `api` service runs the console, sign-in and the management API in one
+process. It arrives with the [console milestone](https://github.com/email-labs/haku/issues/46);
+Compose does not run it yet. [Packaging](../../docs/architecture.md#packaging)
+describes how it behaves.
+
+| Setting | Required or default | What it does | Restart |
+| --- | --- | --- | --- |
+| `HAKU_REGISTRY_URL` | Required; Compose builds it from `HAKU_POSTGRES_PASSWORD` | PostgreSQL URL of the Platform Registry, starting `postgres://` or `postgresql://` | Restart `api` |
+| `HAKU_AUTH_SECRET` | Required | Signs sessions. 64 hexadecimal digits from `openssl rand -hex 32`, different from `HAKU_CONTROL_PLANE_SECRET` and `HAKU_BILLING_SECRET` | Restart `api`; signs everyone out |
+| `HAKU_API_BIND` | `http://127.0.0.1:8090`; Compose sets `http://0.0.0.0:8090` | Listener address (`http://<host>:<port>`, no path or credentials), replacing `HAKU_STORAGE_API_BIND` | Restart `api` |
+| `HAKU_CONSOLE_PORT` | `8090` | Loopback host port for the Administrator's reverse proxy that terminates TLS. Compose also passes it into `api` so the `http://localhost:<port>` fallback names the host port | Restart `api` |
+| `HAKU_PUBLIC_URL` | Optional; request origin for HTTP requests, `http://localhost:<port>` for links built without a request | Origin of the console (`http://` or `https://`, no path or credentials), used in the setup link, Sign-in Links and Better Auth's base URL | Restart `api` |
+| `HAKU_SMTP_URL` | Optional; Transactional Email is off when unset | `smtp://` or `smtps://` URL of the server that sends Sign-in Links, with its credentials. Needs `HAKU_SMTP_FROM` | Restart `api` |
+| `HAKU_SMTP_FROM` | Optional; set with `HAKU_SMTP_URL` | Sender address of Transactional Email, with an optional display name (for example, `Haku <noreply@example.com>`) | Restart `api` |
+| `HAKU_GITHUB_CLIENT_ID` | Optional; GitHub sign-in is off when unset | Client ID of the GitHub OAuth app. Needs `HAKU_GITHUB_CLIENT_SECRET` | Restart `api` |
+| `HAKU_GITHUB_CLIENT_SECRET` | Optional; set with `HAKU_GITHUB_CLIENT_ID` | Client secret of the GitHub OAuth app | Restart `api` |
+| `HAKU_BILLING_SECRET` | Optional (Haku Cloud only; billing requests are refused when unset) | Bearer secret for billing-managed Instance limits. 64 hexadecimal digits from `openssl rand -hex 32`, different from `HAKU_CONTROL_PLANE_SECRET` and `HAKU_AUTH_SECRET` | Restart `api` |
+
+`api` also requires `HAKU_COMPUTE_URL`, `HAKU_CONTROL_PLANE_SECRET` and
+`HAKU_EDGE_HOSTNAME`: Compose sets `HAKU_COMPUTE_URL` to `http://compute:8081`
+and passes `HAKU_CONTROL_PLANE_SECRET` (to call Compute; management API callers
+authorize as Users, see [Organizations and authorization](../../docs/architecture.md#organizations-and-authorization))
+and `HAKU_EDGE_HOSTNAME` from `.env`, where Compute and Edge already use them.
+A missing optional feature never stops the start; the console's Settings page
+shows it as off and names the missing setting. A feature with only some of its
+settings, a missing required setting, or any invalid value stops the start with
+`Missing or invalid setting NAME`. Logs and the Settings page name secrets but
+never show their values.
+
+After changing `.env`, apply it with `docker compose up --detach api`.
+Organization creation and default Storage Quotas need no restart: the
+Administrator changes them on the console's Settings page.
+
+Before setup, each start of `api` logs a new setup link, replacing the previous
+one; find it with `docker compose logs api`. Run the `haku` commands in the
+`api` image for headless setup, fresh setup links and lockout recovery:
+
+```sh
+docker compose exec api haku setup
+docker compose exec api haku setup-link
+docker compose exec api haku sign-in-link <email>
+```
+
 ## Prebuilt Edge and Compute
 
 CI publishes Linux amd64 images to GitHub Container Registry after pushes to
