@@ -18,6 +18,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@haku/contract": "workspace:*",
     "effect": "4.2.0"
   },
   "devDependencies": {

@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@effect/sql-pg": "4.2.0",
+    "@haku/contract": "workspace:*",
     "@haku/sdk": "workspace:*",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.0"

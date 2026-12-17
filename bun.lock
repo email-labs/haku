@@ -14,6 +14,7 @@
       "name": "@haku/api",
       "dependencies": {
         "@effect/sql-pg": "4.2.0",
+        "@haku/contract": "workspace:*",
         "@haku/sdk": "workspace:*",
         "drizzle-orm": "1.0.0-rc.6",
         "effect": "4.2.0",
@@ -60,9 +61,23 @@
         "wrangler": "4.173.1",
       },
     },
+    "packages/contract": {
+      "name": "@haku/contract",
+      "dependencies": {
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/node": "^24.0.0",
+        "oxfmt": "0.82.0",
+        "oxlint": "1.97.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "^6.0.0",
+      },
+    },
     "packages/sdk": {
       "name": "@haku/sdk",
       "dependencies": {
+        "@haku/contract": "workspace:*",
         "effect": "4.2.0",
       },
       "devDependencies": {
@@ -314,6 +329,8 @@
     "@floating-ui/utils": ["@floating-ui/utils@0.2.12", "", {}, "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww=="],
 
     "@haku/api": ["@haku/api@workspace:apps/api"],
+
+    "@haku/contract": ["@haku/contract@workspace:packages/contract"],
 
     "@haku/sdk": ["@haku/sdk@workspace:packages/sdk"],
 

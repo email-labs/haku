@@ -2,7 +2,7 @@
 
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { storageBytes } from "@haku/sdk/storage-quotas-contract";
+import { storageBytes } from "@haku/contract/storage-quotas";
 import { Data, Effect, Schema } from "effect";
 
 class InvalidStorageSetup extends Data.TaggedError("InvalidStorageSetup")<{ message: string }> {}
