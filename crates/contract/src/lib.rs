@@ -385,7 +385,7 @@ pub struct CheckRecordsRequest {
 }
 
 /// A Required Record's DNS type.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum RequiredRecordType {
     /// TXT record.
