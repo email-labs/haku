@@ -202,7 +202,7 @@ is the only credential the billing endpoint accepts and the management
 endpoint refuses it, so the console and CLI cannot set the marker. Without it,
 every billing request is refused.
 
-The billing integration uses `@haku/sdk/billing-storage-quotas`, or posts
+The billing integration uses the client in `src/billing-storage-quotas-client.ts`, or posts
 `{ "action": ... }` to `/v1/billing/storage-quotas` with the secret as a bearer
 token. Its schema is at `/billing/openapi.json`.
 

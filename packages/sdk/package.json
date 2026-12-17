@@ -4,8 +4,6 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    "./billing-storage-quotas": "./src/billing-storage-quotas.ts",
-    "./billing-storage-quotas-contract": "./src/billing-storage-quotas-contract.ts",
     "./errors": "./src/errors.ts",
     "./storage-quotas": "./src/storage-quotas.ts",
     "./storage-quotas-effect": "./src/storage-quotas-effect.ts",

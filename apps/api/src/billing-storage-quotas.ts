@@ -4,7 +4,7 @@ import {
   BillingAuthorization,
   billingStorageQuotaApi,
   billingStorageQuotaRequest,
-} from "@haku/sdk/billing-storage-quotas-contract";
+} from "./billing-storage-quotas-contract";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
