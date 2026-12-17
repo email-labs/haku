@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use haku_core::{
     message::{MessageId, ThreadId},
-    storage_quota::{StorageLimits, exceeds_storage_limit},
+    storage_quota::StorageLimits,
     thread::base_subject,
 };
 use sqlx::{Connection, Row, SqliteConnection};
@@ -18,10 +18,7 @@ use crate::{
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
     },
-    storage_quota_charge::{StorageAddition, charge},
-    storage_usage::{
-        live_instance_storage_usage, mail_account_exceeded, message_object_storage_growth,
-    },
+    storage_quota_charge::{StorageAddition, StorageQuotaCharge, charge},
 };
 
 /// How long an unreferenced JMAP upload stays valid before Worker can remove it, in seconds.
@@ -1803,7 +1800,7 @@ async fn plan_email_import<'a>(
         not_created: Vec::new(),
         uid_bumps: HashMap::new(),
     };
-    let mut growth = ImportStorageGrowth::default();
+    let mut charge = StorageQuotaCharge::new(storage_limits, now);
     // Tracks threads created earlier inside this same import call.
     let mut batch_keys: Vec<(String, String, ThreadId)> = Vec::new();
     let mut batch_threads: HashSet<ThreadId> = HashSet::new();
@@ -1820,8 +1817,15 @@ async fn plan_email_import<'a>(
             ));
             continue;
         }
-        if let Some(scope) = growth
-            .admit(connection, mail_account_id, item, storage_limits, now)
+        if let Some(scope) = charge
+            .add(
+                connection,
+                StorageAddition::Message {
+                    mail_account_id: mail_account_id.as_str(),
+                    object: &item.blob_id,
+                    size: item.size,
+                },
+            )
             .await?
         {
             plan.not_created.push((
@@ -1878,58 +1882,6 @@ async fn plan_email_import<'a>(
     }
 
     Ok(plan)
-}
-
-// The whole batch holds the write lock. These bytes will be charged by Message inserts.
-#[derive(Default)]
-struct ImportStorageGrowth {
-    mail_account_bytes: u64,
-    instance_bytes: Option<u64>,
-    new_objects: HashSet<MessageObjectKey>,
-}
-
-impl ImportStorageGrowth {
-    async fn admit(
-        &mut self,
-        connection: &mut SqliteConnection,
-        mail_account_id: &MailAccountId,
-        item: &ImportEmailInput,
-        limits: StorageLimits,
-        now: i64,
-    ) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
-        let mail_account_bytes = self.mail_account_bytes.saturating_add(item.size);
-        if mail_account_exceeded(
-            connection,
-            limits,
-            mail_account_id.as_str(),
-            mail_account_bytes,
-        )
-        .await?
-        {
-            return Ok(Some(StorageQuotaScope::MailAccount));
-        }
-        if let Some(limit) = limits.instance {
-            let used = if let Some(used) = self.instance_bytes {
-                used
-            } else {
-                let used = live_instance_storage_usage(connection, now).await?;
-                self.instance_bytes = Some(used);
-                used
-            };
-            let added = if self.new_objects.contains(&item.blob_id) {
-                0
-            } else {
-                message_object_storage_growth(connection, &item.blob_id, item.size).await?
-            };
-            if exceeds_storage_limit(used, added, limit) {
-                return Ok(Some(StorageQuotaScope::Instance));
-            }
-            self.instance_bytes = Some(used + added);
-            self.new_objects.insert(item.blob_id.clone());
-        }
-        self.mail_account_bytes = mail_account_bytes;
-        Ok(None)
-    }
 }
 
 async fn commit_email_import(

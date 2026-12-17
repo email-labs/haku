@@ -6,8 +6,9 @@ use haku_core::{
     storage_quota::StorageLimits,
 };
 use haku_storage::{
-    AppendMessage, AppendResult, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId,
-    NewMessage, NewSubmission, RecordSubmissionError, SendingLimits,
+    AppendMessage, AppendResult, DeliveryFingerprint, EmailImportFailure, ImportEmailInput,
+    InstanceDatabases, InstanceId, MailAccountId, NewMessage, NewSubmission, RecordSubmissionError,
+    SendingLimits,
     StorageQuotaScope::{self, Instance, MailAccount},
     TransferOutcome,
 };
@@ -20,6 +21,7 @@ enum Write {
     Append,
     Copy,
     Upload,
+    Import,
 }
 
 fn message(id: u128, object: u128) -> NewMessage {
@@ -40,10 +42,10 @@ fn message(id: u128, object: u128) -> NewMessage {
 
 #[tokio::test]
 async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> {
-    // Expected refusals are in delivery, APPEND, COPY, upload order.
+    // Expected refusals are in delivery, APPEND, COPY, upload, import order.
     let cases = [
-        ("under", Some(201), Some(201), false, [None; 4]),
-        ("exact", Some(200), Some(200), false, [None; 4]),
+        ("under", Some(201), Some(201), false, [None; 5]),
+        ("exact", Some(200), Some(200), false, [None; 5]),
         (
             "account",
             Some(199),
@@ -54,6 +56,7 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
                 Some(MailAccount),
                 Some(MailAccount),
                 None,
+                Some(MailAccount),
             ],
         ),
         (
@@ -61,14 +64,20 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
             None,
             Some(199),
             false,
-            [Some(Instance), Some(Instance), None, Some(Instance)],
+            [
+                Some(Instance),
+                Some(Instance),
+                None,
+                Some(Instance),
+                Some(Instance),
+            ],
         ),
         (
             "lowered instance",
             None,
             Some(99),
             false,
-            [Some(Instance); 4],
+            [Some(Instance); 5],
         ),
         (
             "both",
@@ -80,15 +89,22 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
                 Some(MailAccount),
                 Some(MailAccount),
                 Some(Instance),
+                Some(MailAccount),
             ],
         ),
-        ("unlimited", None, None, false, [None; 4]),
-        ("shared object", Some(200), Some(100), true, [None; 4]),
+        ("unlimited", None, None, false, [None; 5]),
+        ("shared object", Some(200), Some(100), true, [None; 5]),
     ];
     for (name, mail_account, instance_limit, shared, expected) in cases {
-        for (write, expected) in [Write::Delivery, Write::Append, Write::Copy, Write::Upload]
-            .into_iter()
-            .zip(expected)
+        for (write, expected) in [
+            Write::Delivery,
+            Write::Append,
+            Write::Copy,
+            Write::Upload,
+            Write::Import,
+        ]
+        .into_iter()
+        .zip(expected)
         {
             assert_write(
                 name,
@@ -133,6 +149,7 @@ async fn assert_write(
         Write::Append => append(&db, instance, &account, candidate, limits).await?,
         Write::Copy => copy(&db, instance, &account, seed.uid, candidate.id, limits).await?,
         Write::Upload => upload(&db, instance, &account, &candidate, limits).await?,
+        Write::Import => import_one(&db, instance, &account, candidate, limits).await?,
     };
     assert_eq!(outcome, expected, "{name}: {write:?}");
     let account_usage = db.mail_account_storage_usage(instance, &address).await?;
@@ -150,8 +167,10 @@ fn expected_usage(write: Write, shared: bool, refusal: Option<StorageQuotaScope>
     match (refusal, write, shared) {
         (Some(_), _, _) | (None, Write::Upload, true) => (100, 100),
         (None, Write::Upload, false) => (100, 200),
-        (None, Write::Copy, _) | (None, Write::Delivery | Write::Append, true) => (200, 100),
-        (None, Write::Delivery | Write::Append, false) => (200, 200),
+        (None, Write::Copy, _) | (None, Write::Delivery | Write::Append | Write::Import, true) => {
+            (200, 100)
+        }
+        (None, Write::Delivery | Write::Append | Write::Import, false) => (200, 200),
     }
 }
 
@@ -309,6 +328,95 @@ async fn submissions_obey_storage_quotas() -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+async fn import_one(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    account: &MailAccountId,
+    candidate: NewMessage,
+    limits: StorageLimits,
+) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
+    let inbox = db
+        .mailbox_contents(instance, account, "INBOX")
+        .await?
+        .ok_or("INBOX exists")?;
+    let result = db
+        .import_emails(
+            instance,
+            account,
+            None,
+            &[import_input("one", candidate, &inbox.id)],
+            limits,
+            NOW,
+        )
+        .await?;
+    Ok(match result.not_created.as_slice() {
+        [] if result.created.len() == 1 => None,
+        [(_, EmailImportFailure::OverStorageQuota(scope))] if result.created.is_empty() => {
+            Some(*scope)
+        }
+        other => panic!("unexpected import failures: {other:?}"),
+    })
+}
+
+#[tokio::test]
+async fn import_charges_shared_objects_once_and_each_message_in_full()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (account_limit, expected_created, expected_refusal, expected_usage) in [
+        (200, 2, Vec::new(), 200),
+        (
+            199,
+            1,
+            vec![(
+                "two".to_owned(),
+                EmailImportFailure::OverStorageQuota(MailAccount),
+            )],
+            100,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let db = InstanceDatabases::new(dir.path().to_owned());
+        let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+        let address = "mail@example.test".parse()?;
+        db.create_mail_account(instance, &address, "hash").await?;
+        let account = db
+            .mail_account_credential(instance, &address)
+            .await?
+            .ok_or("account exists")?
+            .id;
+        let inbox = db
+            .mailbox_contents(instance, &account, "INBOX")
+            .await?
+            .ok_or("INBOX exists")?;
+
+        let result = db
+            .import_emails(
+                instance,
+                &account,
+                None,
+                &[
+                    import_input("one", message(1, 1), &inbox.id),
+                    import_input("two", message(2, 1), &inbox.id),
+                ],
+                StorageLimits {
+                    mail_account: Some(account_limit),
+                    instance: Some(100),
+                },
+                NOW,
+            )
+            .await?;
+
+        assert_eq!(result.created.len(), expected_created);
+        assert_eq!(result.created[0].0, "one");
+        assert_eq!(result.not_created, expected_refusal);
+        assert_eq!(
+            db.mail_account_storage_usage(instance, &address).await?,
+            Some(expected_usage)
+        );
+        assert_eq!(db.instance_storage_usage(instance, NOW).await?, 100);
+    }
+    Ok(())
+}
+
 async fn assert_submission(
     name: &str,
     limits: StorageLimits,
@@ -371,4 +479,22 @@ async fn assert_submission(
         "{name}: check only {check_only}",
     );
     Ok(())
+}
+
+fn import_input(creation_id: &str, message: NewMessage, mailbox_id: &str) -> ImportEmailInput {
+    ImportEmailInput {
+        creation_id: creation_id.to_owned(),
+        assigned_id: message.id,
+        blob_id: message.message_object,
+        mailbox_ids: vec![mailbox_id.to_owned()],
+        keywords: Vec::new(),
+        size: message.size,
+        received_at: message.received_at,
+        subject: message.subject,
+        header_message_id: message.header_message_id,
+        references: message.references,
+        headers: message.headers,
+        imap_metadata: message.imap_metadata,
+        sent_date: message.sent_date,
+    }
 }
