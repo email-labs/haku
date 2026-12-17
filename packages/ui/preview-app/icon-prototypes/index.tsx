@@ -9,6 +9,12 @@ import { VariantR2Font } from "./variant-r2-font";
 import { VariantR2Ascii } from "./variant-r2-ascii";
 import { VariantR2FontSonnet } from "./variant-r2-font-sonnet";
 import { VariantR2FontNeon } from "./variant-r2-font-neon";
+import { VariantPackPixel } from "./variant-pack-pixel";
+import { VariantPackTabler } from "./variant-pack-tabler";
+import { VariantPackLucide } from "./variant-pack-lucide";
+import { VariantPackPhosphor } from "./variant-pack-phosphor";
+import { VariantPackMaterialSharp } from "./variant-pack-material-sharp";
+import { VariantPackCarbon } from "./variant-pack-carbon";
 
 const VARIANTS = [
   { key: "sonnet", label: "Sonnet 5.5", View: VariantSonnet },
@@ -19,6 +25,12 @@ const VARIANTS = [
   { key: "r2-ascii", label: "Round 2: small ASCII (Gemini 4 Neon)", View: VariantR2Ascii },
   { key: "r2-font-sonnet", label: "Round 2: icon font (Sonnet 5.5)", View: VariantR2FontSonnet },
   { key: "r2-font-neon", label: "Round 2: icon font (Gemini 4 Neon)", View: VariantR2FontNeon },
+  { key: "pack-pixel", label: "Round 3: Pixelarticons (Gemini 4 Neon)", View: VariantPackPixel },
+  { key: "pack-tabler", label: "Round 3: Tabler Icons (Gemini 4 Neon)", View: VariantPackTabler },
+  { key: "pack-lucide", label: "Round 3: Lucide (Gemini 4 Neon)", View: VariantPackLucide },
+  { key: "pack-phosphor", label: "Round 3: Phosphor (Gemini 4 Neon)", View: VariantPackPhosphor },
+  { key: "pack-material-sharp", label: "Round 3: Material Symbols Sharp (Gemini 4 Neon)", View: VariantPackMaterialSharp },
+  { key: "pack-carbon", label: "Round 3: Carbon (Gemini 4 Neon)", View: VariantPackCarbon },
 ] as const;
 
 function initial(): number {
