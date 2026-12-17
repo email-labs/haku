@@ -394,6 +394,18 @@ pub enum RequiredRecordType {
     Mx,
 }
 
+/// What a Required Record is for.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordCheckPurpose {
+    /// Proves the Domain's owner allowed the claim.
+    Ownership,
+    /// Routes the Domain's mail to Edge.
+    Mx,
+    /// Publishes a DKIM selector's public key.
+    Dkim,
+}
+
 /// The result of looking up a Required Record.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -411,6 +423,8 @@ pub enum RecordCheckResult {
 /// The evidence Compute returns for a Required Record.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RecordCheck {
+    /// What the checked Required Record is for.
+    pub purpose: RecordCheckPurpose,
     /// The DNS record type.
     #[serde(rename = "type")]
     pub record_type: RequiredRecordType,

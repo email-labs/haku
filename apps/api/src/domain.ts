@@ -7,9 +7,15 @@ import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { runCommand } from "./command";
-import { controlPlaneConfig, domainName, registryUrl } from "./config";
+import { controlPlaneConfig, registryUrl } from "./config";
 import { Registry, registryLayer } from "./database";
-import { domainClaims, domains, recordCheckResult, recordChecks } from "./schema";
+import {
+  domainClaims,
+  domains,
+  recordCheckPurpose,
+  recordCheckResult,
+  recordChecks,
+} from "./schema";
 
 class InvalidArguments extends Data.TaggedError("InvalidArguments")<{ message: string }> {}
 
@@ -28,21 +34,16 @@ class ComputeRequestFailed extends Data.TaggedError("ComputeRequestFailed")<{
 }> {}
 
 const instanceUuid = Schema.String.check(Schema.isUUID());
-const ownershipLabel = "_haku.";
-// RFC 1035's DNS name limit includes the labels added for the ownership record.
-const claimableDomain = domainName.check(Schema.isMaxLength(253 - ownershipLabel.length));
-
-const recordCheckFields = {
-  name: Schema.String,
-  expected_value: Schema.String,
-  found_value: Schema.NullOr(Schema.String),
-  result: Schema.Literals(recordCheckResult.enumValues),
-};
-const TxtRecordCheck = Schema.Struct({ type: Schema.Literal("TXT"), ...recordCheckFields });
-const MxRecordCheck = Schema.Struct({ type: Schema.Literal("MX"), ...recordCheckFields });
-const RecordChecks = Schema.TupleWithRest(Schema.Tuple([TxtRecordCheck, MxRecordCheck]), [
-  TxtRecordCheck,
-]);
+const RecordChecks = Schema.Array(
+  Schema.Struct({
+    purpose: Schema.Literals(recordCheckPurpose.enumValues),
+    type: Schema.Literals(["TXT", "MX"]),
+    name: Schema.String,
+    expected_value: Schema.String,
+    found_value: Schema.NullOr(Schema.String),
+    result: Schema.Literals(recordCheckResult.enumValues),
+  }),
+);
 
 const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly string[]) {
   const parsed = yield* Effect.try({
@@ -62,15 +63,16 @@ const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly s
   const instanceId = yield* Schema.decodeUnknownEffect(instanceUuid)(parsed.values.instance).pipe(
     Effect.mapError(() => new InvalidArguments({ message: "--instance must be a UUID" })),
   );
-  const domain = yield* Schema.decodeUnknownEffect(claimableDomain)(parsed.values.domain).pipe(
-    Effect.mapError(
-      () =>
-        new InvalidArguments({
-          message: "--domain must be a domain name that fits the ownership TXT name",
-        }),
-    ),
-  );
-  return { action, claim: { instanceId: instanceId.toLowerCase(), domain: domain.toLowerCase() } };
+  const domain = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(
+    parsed.values.domain,
+  ).pipe(Effect.mapError(() => new InvalidArguments({ message: "--domain must be provided" })));
+  return {
+    action,
+    claim: {
+      instanceId: instanceId.toLowerCase(),
+      domain: domain.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+    },
+  };
 });
 
 type Claim = Effect.Success<ReturnType<typeof parseCommand>>["claim"];
@@ -153,6 +155,7 @@ const saveRecordChecks = Effect.fn("saveRecordChecks")(function* (
         yield* transaction.insert(recordChecks).values(
           records.map((record) => ({
             ...claim,
+            purpose: record.purpose,
             recordType: record.type,
             recordName: record.name,
             expectedValue: record.expected_value,
@@ -201,6 +204,12 @@ const checkRecords = Effect.fn("checkRecords")(function* (
       (cause) => new ComputeRequestFailed({ message: "Could not reach the Compute API", cause }),
     ),
   );
+  if (response.status === 400) {
+    return yield* new ComputeRequestFailed({
+      message:
+        "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
+    });
+  }
   if (response.status !== 200) {
     return yield* new ComputeRequestFailed({
       message: `Compute refused the Record Check (HTTP ${response.status})`,
@@ -212,18 +221,19 @@ const checkRecords = Effect.fn("checkRecords")(function* (
       (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
     ),
   );
-  const [ownership, mx] = records;
+  const [ownership, extraOwnership] = records.filter((record) => record.purpose === "ownership");
+  const [mx, extraMx] = records.filter((record) => record.purpose === "mx");
   if (
-    ownership.name !== `${ownershipLabel}${claim.domain}` ||
-    ownership.expected_value !== `haku-verification=${token}` ||
-    (ownership.result === "passes" && ownership.found_value !== ownership.expected_value) ||
-    mx.name !== claim.domain
+    ownership === undefined ||
+    extraOwnership !== undefined ||
+    mx?.name !== claim.domain ||
+    extraMx !== undefined
   ) {
     return yield* new ComputeRequestFailed({
       message: "Invalid Compute API response for this Domain claim",
     });
   }
-  return records;
+  return { records, ownership };
 });
 
 await runCommand(
@@ -242,8 +252,7 @@ await runCommand(
       }
       const token =
         savedToken ?? (yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
-      const records = yield* checkRecords(config, claim, token);
-      const [ownership] = records;
+      const { records, ownership } = yield* checkRecords(config, claim, token);
       yield* saveRecordChecks(
         claim,
         token,

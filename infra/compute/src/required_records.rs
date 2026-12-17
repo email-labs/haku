@@ -17,7 +17,8 @@ use haku_auth::{
     dns::{DnsLookupError, DnsResolver},
 };
 use haku_contract::{
-    CHECK_RECORDS_PATH, CheckRecordsRequest, RecordCheck, RecordCheckResult, RequiredRecordType,
+    CHECK_RECORDS_PATH, CheckRecordsRequest, RecordCheck, RecordCheckPurpose, RecordCheckResult,
+    RequiredRecordType,
 };
 use haku_core::email_address::is_domain_name;
 use haku_storage::InstanceId;
@@ -161,6 +162,7 @@ async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordChe
             check_record(
                 lookup,
                 record_type,
+                RecordCheckPurpose::Ownership,
                 name,
                 expected_value,
                 |records, expected| {
@@ -176,6 +178,7 @@ async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordChe
             check_record(
                 lookup,
                 record_type,
+                RecordCheckPurpose::Mx,
                 name,
                 expected_value,
                 |hosts, expected| {
@@ -196,6 +199,7 @@ async fn check_one<R: DnsResolver>(dns: &R, record: RequiredRecord) -> RecordChe
             check_record(
                 lookup,
                 record_type,
+                RecordCheckPurpose::Dkim,
                 name,
                 expected_value,
                 |records, _expected| {
@@ -264,6 +268,7 @@ fn found_txt(chunks: &[Vec<u8>]) -> String {
 fn check_record<T>(
     lookup: Result<Vec<T>, DnsLookupError>,
     record_type: RequiredRecordType,
+    purpose: RecordCheckPurpose,
     name: String,
     expected_value: String,
     find_match: impl for<'a> FnOnce(&'a [T], &str) -> Option<&'a T>,
@@ -287,6 +292,7 @@ fn check_record<T>(
         },
     };
     RecordCheck {
+        purpose,
         record_type,
         name,
         expected_value,
@@ -492,6 +498,7 @@ mod tests {
                 .iter()
                 .find(|record| record["name"] == dns_name)
                 .expect("the Record Checks include the selector's DNS name");
+            assert_eq!(check["purpose"], "dkim");
             assert_eq!(check["type"], "TXT");
             assert_eq!(check["expected_value"], selector["txt_value"]);
             assert_eq!(check["result"], "missing");
@@ -544,6 +551,7 @@ mod tests {
         assert_eq!(
             records[0],
             json!({
+                "purpose": "ownership",
                 "type": "TXT",
                 "name": OWNERSHIP_NAME,
                 "expected_value": OWNERSHIP_VALUE,
@@ -608,6 +616,7 @@ mod tests {
         assert_eq!(
             records[1],
             json!({
+                "purpose": "mx",
                 "type": "MX",
                 "name": "example.test",
                 "expected_value": "mx.example.test",
