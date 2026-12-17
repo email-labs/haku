@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "haku-www",
+  "name": "www",
   "compatibility_date": "2026-12-15",
   "assets": { "directory": "./dist/client/" },
   // Served from the account's workers.dev address until a permanent domain exists
