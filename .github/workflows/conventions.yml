@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   conventions:
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
