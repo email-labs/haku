@@ -5,11 +5,11 @@ Haku is an email infrastructure platform: organizations create isolated email en
 ## Platform
 
 **Organization**:
-The top-level owner of **Instances**, to which **Users** belong.
+The top-level owner of **Instances**, owned by the **User** it belongs to (the **User** who created it, or the **User** the **Administrator** created it for) and, on **Self-hosted Haku**, the **Administrator**.
 _Avoid_: Team, workspace, tenant
 
 **User**:
-A person who signs in to the console, API or CLI on behalf of an **Organization**.
+A person who signs in to the console, API or CLI to manage the **Organizations** they own.
 _Avoid_: Member, account
 
 **Instance**:
@@ -33,7 +33,7 @@ A deployment of Haku run by an **Administrator** on their own infrastructure, wi
 _Avoid_: On-premise, native deployment
 
 **Administrator**:
-The **User** who administers a **Self-hosted Haku** deployment, across all its **Organizations**.
+The **User** who administers a **Self-hosted Haku** deployment, and an owner of every one of its **Organizations**.
 _Avoid_: Operator, superuser, root
 
 **Transactional Email**:
