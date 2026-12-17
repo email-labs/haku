@@ -6,7 +6,7 @@ import {
   storageBytes,
   storageQuotaApi,
   storageQuotaRequest,
-} from "@haku/sdk/storage-quotas-contract";
+} from "@haku/contract/storage-quotas";
 import { and, eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";

@@ -12,7 +12,7 @@ import {
   storageQuotaApi,
   storageQuotaRequest,
   storageQuotaUpdated,
-} from "./storage-quotas-contract";
+} from "@haku/contract/storage-quotas";
 
 type InstanceUpdate = typeof instanceStorageQuotaUpdate.Type;
 type StorageQuotaRequest = typeof storageQuotaRequest.Type;

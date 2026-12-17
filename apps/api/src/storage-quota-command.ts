@@ -2,7 +2,7 @@
 
 import { parseArgs } from "node:util";
 import { storageQuotaEffects } from "@haku/sdk/storage-quotas-effect";
-import { storageBytes } from "@haku/sdk/storage-quotas-contract";
+import { storageBytes } from "@haku/contract/storage-quotas";
 import { Data, Effect, Schema } from "effect";
 
 import { runCommand } from "./command";

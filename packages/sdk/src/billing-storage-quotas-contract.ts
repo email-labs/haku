@@ -10,7 +10,7 @@ import {
   HttpApiSecurity,
 } from "effect/http-api";
 
-import { instanceId, limitBytes, storageQuotaUpdated } from "./storage-quotas-contract";
+import { instanceId, limitBytes, storageQuotaUpdated } from "@haku/contract/storage-quotas";
 
 /** Billing endpoint shared by the client and server. */
 export const billingStorageQuotasPath = "/v1/billing/storage-quotas";

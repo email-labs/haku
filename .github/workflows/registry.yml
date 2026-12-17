@@ -29,6 +29,10 @@ jobs:
         with:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
+      - run: bun run --filter @haku/contract format:check
+      - run: bun run --filter @haku/contract lint
+      - run: bun run --filter @haku/contract typecheck
+      - run: bun run --filter @haku/contract openapi:check
       - run: bun run --filter @haku/api format:check
       - run: bun run --filter @haku/api lint
       - run: bun run --filter @haku/api typecheck

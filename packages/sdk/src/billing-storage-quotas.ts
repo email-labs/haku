@@ -11,7 +11,7 @@ import {
 import { runAsPromise } from "./errors";
 import { overManagementTransport } from "./management-transport";
 import type { StorageQuotaUpdated } from "./storage-quotas";
-import { storageQuotaUpdated } from "./storage-quotas-contract";
+import { storageQuotaUpdated } from "@haku/contract/storage-quotas";
 
 type BillingRequest = typeof billingStorageQuotaRequest.Type;
 
