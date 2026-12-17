@@ -209,7 +209,7 @@ Each Mail Account and each Instance has a Storage Quota, and either can be unlim
 
 | Path | Over quota |
 | --- | --- |
-| Inbound SMTP | `452 4.2.2` at `RCPT TO` if a Storage Quota is already exceeded or the declared `SIZE` would exceed it. Compute estimates both quotas with one read-only query, treating an omitted `SIZE` as zero and checking the Mail Account first. The guarded write still decides whether delivery fits, with a `452 4.2.2` reply after `DATA` if a recipient fails that check. |
+| Inbound SMTP | `452 4.2.2` at `RCPT TO` if the estimated addition would exceed a Storage Quota. Compute estimates both quotas with one read-only query, using the declared `SIZE` or one byte when it is omitted and checking the Mail Account first. The guarded write still decides whether delivery fits, with a `452 4.2.2` reply after `DATA` if a recipient fails that check. |
 | IMAP `APPEND` | `NO [OVERQUOTA]` |
 | IMAP `COPY` | `NO [OVERQUOTA]`, only when the copy adds a Message. A copy into a Mailbox that does not hold the Message shares it with the source and adds nothing. A copy into the Mailbox that already holds it, or onto itself, adds a Message and its size to Mail Account usage but no Instance bytes. `MOVE` adds nothing and is never refused. |
 | JMAP `Email/import`, `Email/set` and blob upload | `overQuota` |

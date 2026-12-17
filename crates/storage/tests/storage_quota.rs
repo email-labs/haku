@@ -3,14 +3,15 @@
 use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, Uid},
-    storage_quota::StorageLimits,
+    storage_quota::{
+        StorageLimits,
+        StorageQuotaScope::{self, Instance, MailAccount},
+    },
 };
 use haku_storage::{
     AppendMessage, AppendResult, DeliveryFingerprint, EmailImportFailure, ImportEmailInput,
     InstanceDatabases, InstanceId, MailAccountId, NewMessage, NewSubmission, RecordSubmissionError,
-    SendingLimits,
-    StorageQuotaScope::{self, Instance, MailAccount},
-    TransferOutcome,
+    SendingLimits, SubmissionStorageCheck, TransferOutcome, UPLOAD_RETENTION_SECONDS,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -42,10 +43,10 @@ fn message(id: u128, object: u128) -> NewMessage {
 
 #[tokio::test]
 async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> {
-    // Expected refusals are in delivery, APPEND, COPY, upload, import order.
+    // Expected refusals are in delivery, APPEND, COPY, upload, import, Submission order.
     let cases = [
-        ("under", Some(201), Some(201), false, [None; 5]),
-        ("exact", Some(200), Some(200), false, [None; 5]),
+        ("under", Some(201), Some(201), false, [None; 6]),
+        ("exact", Some(200), Some(200), false, [None; 6]),
         (
             "account",
             Some(199),
@@ -56,6 +57,7 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
                 Some(MailAccount),
                 Some(MailAccount),
                 None,
+                Some(MailAccount),
                 Some(MailAccount),
             ],
         ),
@@ -70,6 +72,7 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
                 None,
                 Some(Instance),
                 Some(Instance),
+                Some(Instance),
             ],
         ),
         (
@@ -77,7 +80,7 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
             None,
             Some(99),
             false,
-            [Some(Instance); 5],
+            [Some(Instance); 6],
         ),
         (
             "both",
@@ -90,12 +93,32 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
                 Some(MailAccount),
                 Some(Instance),
                 Some(MailAccount),
+                Some(MailAccount),
             ],
         ),
-        ("unlimited", None, None, false, [None; 5]),
-        ("shared object", Some(200), Some(100), true, [None; 5]),
+        (
+            "lowered account",
+            Some(99),
+            None,
+            false,
+            [
+                Some(MailAccount),
+                Some(MailAccount),
+                Some(MailAccount),
+                None,
+                Some(MailAccount),
+                Some(MailAccount),
+            ],
+        ),
+        ("expired upload", Some(200), Some(200), false, [None; 6]),
+        ("unlimited", None, None, false, [None; 6]),
+        ("shared object", Some(200), Some(100), true, [None; 6]),
     ];
     for (name, mail_account, instance_limit, shared, expected) in cases {
+        let limits = StorageLimits {
+            mail_account,
+            instance: instance_limit,
+        };
         for (write, expected) in [
             Write::Delivery,
             Write::Append,
@@ -106,17 +129,10 @@ async fn writes_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> 
         .into_iter()
         .zip(expected)
         {
-            assert_write(
-                name,
-                write,
-                StorageLimits {
-                    mail_account,
-                    instance: instance_limit,
-                },
-                shared,
-                expected,
-            )
-            .await?;
+            assert_write(name, write, limits, shared, expected).await?;
+        }
+        for check_only in [true, false] {
+            assert_submission(name, limits, shared, check_only, expected[5]).await?;
         }
     }
     Ok(())
@@ -143,6 +159,7 @@ async fn assert_write(
         .deliver_message(instance, &address, &message(1, 1), StorageLimits::default())
         .await?
         .ok_or("seed delivered")?;
+    seed_upload_for_case(name, &db, instance, &account).await?;
     let candidate = message(2, if shared { 1 } else { 2 });
     let outcome = match write {
         Write::Delivery => deliver_and_retry(&db, instance, &address, &candidate, limits).await?,
@@ -152,13 +169,27 @@ async fn assert_write(
         Write::Import => import_one(&db, instance, &account, candidate, limits).await?,
     };
     assert_eq!(outcome, expected, "{name}: {write:?}");
-    let account_usage = db.mail_account_storage_usage(instance, &address).await?;
-    let instance_usage = db.instance_storage_usage(instance, NOW).await?;
-    let (expected_account, expected_instance) = expected_usage(write, shared, expected);
+    assert_usage(
+        &db,
+        instance,
+        &address,
+        expected_usage(write, shared, expected),
+    )
+    .await
+}
+
+async fn assert_usage(
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    address: &EmailAddress,
+    expected: (u64, u64),
+) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
-        (account_usage, instance_usage),
-        (Some(expected_account), expected_instance),
-        "{name}: {write:?}",
+        (
+            db.mail_account_storage_usage(instance, address).await?,
+            db.instance_storage_usage(instance, NOW).await?,
+        ),
+        (Some(expected.0), expected.1),
     );
     Ok(())
 }
@@ -304,29 +335,6 @@ async fn upload(
     }
 }
 
-#[tokio::test]
-async fn submissions_obey_storage_quotas() -> Result<(), Box<dyn std::error::Error>> {
-    // A 100-byte Submission with a 100-byte Sent copy, beside a 100-byte Message.
-    let cases = [
-        ("under", Some(201), Some(201), None),
-        ("exact", Some(200), Some(200), None),
-        ("account over", Some(199), None, Some(MailAccount)),
-        ("instance over", None, Some(199), Some(Instance)),
-        ("both over", Some(199), Some(199), Some(MailAccount)),
-        ("unlimited", None, None, None),
-    ];
-    for (name, mail_account, instance_limit, expected) in cases {
-        let limits = StorageLimits {
-            mail_account,
-            instance: instance_limit,
-        };
-        for check_only in [true, false] {
-            assert_submission(name, limits, check_only, expected).await?;
-        }
-    }
-    Ok(())
-}
-
 async fn import_one(
     db: &InstanceDatabases,
     instance: InstanceId,
@@ -419,6 +427,7 @@ async fn import_charges_shared_objects_once_and_each_message_in_full()
 async fn assert_submission(
     name: &str,
     limits: StorageLimits,
+    shared: bool,
     check_only: bool,
     expected: Option<StorageQuotaScope>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -436,7 +445,8 @@ async fn assert_submission(
         .await?
         .ok_or("seed delivered")?;
     let recipients = ["recipient@example.net".parse()?];
-    let object = message(2, 2).message_object;
+    seed_upload_for_case(name, &db, instance, &account).await?;
+    let object = message(2, if shared { 1 } else { 2 }).message_object;
     let submission = NewSubmission {
         id: uuid::Uuid::from_u128(2).into(),
         mail_account_id: &account,
@@ -453,9 +463,14 @@ async fn assert_submission(
         original_subject: None,
     };
     let result = if check_only {
-        db.check_submission_storage(instance, &submission, 0, false)
+        SubmissionStorageCheck::new(instance, &account, limits, NOW)
+            .check(
+                &db,
+                &object,
+                submission.message_size,
+                submission.sent_copy_size,
+            )
             .await
-            .map(drop)
     } else {
         let sending = SendingLimits {
             mail_account: 10,
@@ -473,7 +488,7 @@ async fn assert_submission(
     let recorded = !check_only && expected.is_none();
     assert_eq!(
         db.instance_storage_usage(instance, NOW).await?,
-        if recorded { 200 } else { 100 },
+        if recorded && !shared { 200 } else { 100 },
         "{name}: check only {check_only}",
     );
     Ok(())
@@ -495,4 +510,64 @@ fn import_input(creation_id: &str, message: NewMessage, mailbox_id: &str) -> Imp
         imap_metadata: message.imap_metadata,
         sent_date: message.sent_date,
     }
+}
+
+async fn seed_upload_for_case(
+    name: &str,
+    db: &InstanceDatabases,
+    instance: InstanceId,
+    account: &MailAccountId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if name != "expired upload" {
+        return Ok(());
+    }
+    db.record_upload(
+        instance,
+        account,
+        &message(3, 3).message_object,
+        100,
+        "message/rfc822",
+        NOW - UPLOAD_RETENTION_SECONDS,
+        StorageLimits::default(),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn submission_preflight_counts_only_admitted_additions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db = InstanceDatabases::new(dir.path().to_owned());
+    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let address = "mail@example.test".parse()?;
+    db.create_mail_account(instance, &address, "hash").await?;
+    let account = db
+        .mail_account_credential(instance, &address)
+        .await?
+        .ok_or("account exists")?
+        .id;
+    let mut batch = SubmissionStorageCheck::new(
+        instance,
+        &account,
+        StorageLimits {
+            mail_account: Some(200),
+            instance: Some(100),
+        },
+        NOW,
+    );
+    let first = message(1, 1).message_object;
+    let other = message(2, 2).message_object;
+
+    batch.check(&db, &first, 100, 100).await?;
+    assert!(matches!(
+        batch.check(&db, &other, 100, 100).await,
+        Err(RecordSubmissionError::OverStorageQuota(Instance))
+    ));
+    batch.check(&db, &first, 100, 100).await?;
+    assert!(matches!(
+        batch.check(&db, &other, 100, 1).await,
+        Err(RecordSubmissionError::OverStorageQuota(MailAccount))
+    ));
+    Ok(())
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     message::{MessageId, ThreadId},
     storage_quota::StorageLimits,
@@ -10,7 +11,7 @@ use haku_core::{
 use sqlx::{Connection, Row, SqliteConnection};
 
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, StorageQuotaScope,
+    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
     delivery::{
         counter_u64, find_thread_by_keys, increment_uid_next_by, insert_mailbox_message,
         insert_message_headers, insert_sent_date, insert_thread_key_list, next_uid_validity,
@@ -341,6 +342,7 @@ impl InstanceDatabases {
             &mut transaction,
             storage_limits,
             uploaded_at,
+            mail_account_id.as_str(),
             StorageAddition::Reference {
                 object: blob_id,
                 size,
@@ -1800,7 +1802,7 @@ async fn plan_email_import<'a>(
         not_created: Vec::new(),
         uid_bumps: HashMap::new(),
     };
-    let mut charge = StorageQuotaCharge::new(storage_limits, now);
+    let mut charge = StorageQuotaCharge::new(storage_limits, now, mail_account_id.as_str());
     // Tracks threads created earlier inside this same import call.
     let mut batch_keys: Vec<(String, String, ThreadId)> = Vec::new();
     let mut batch_threads: HashSet<ThreadId> = HashSet::new();
@@ -1821,7 +1823,6 @@ async fn plan_email_import<'a>(
             .add(
                 connection,
                 StorageAddition::Message {
-                    mail_account_id: mail_account_id.as_str(),
                     object: &item.blob_id,
                     size: item.size,
                 },

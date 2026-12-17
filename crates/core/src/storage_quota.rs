@@ -25,14 +25,12 @@ impl StorageLimits {
 }
 
 /// The scope of a storage quota refusal.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum StorageQuotaScope {
     /// The Mail Account's limit was reached.
     #[error("The mail account's storage is full")]
-    #[serde(rename = "mail_account_over_storage_quota")]
     MailAccount,
     /// The Instance's limit was reached.
     #[error("The organization's storage is full")]
-    #[serde(rename = "instance_over_storage_quota")]
     Instance,
 }

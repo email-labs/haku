@@ -2,15 +2,16 @@
 
 pub(super) mod jmap;
 
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     email_address::EmailAddress, storage_quota::StorageLimits, submission::SubmissionId,
 };
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
-    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, StorageQuotaScope,
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
     delivery::counter_u64,
-    storage_quota_charge::{StorageAddition, charge_growth},
+    storage_quota_charge::{StorageAddition, StorageQuotaCharge},
 };
 
 mod expiry;
@@ -212,30 +213,6 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Checks Storage Quotas before writing the outbound Message Object.
-    ///
-    /// Returns the Instance bytes this candidate adds to the prepared batch.
-    ///
-    /// # Errors
-    ///
-    /// Refuses if the Sent copy or outbound object would exceed a Storage Quota.
-    pub async fn check_submission_storage(
-        &self,
-        instance_id: InstanceId,
-        submission: &NewSubmission<'_>,
-        earlier_growth: u64,
-        already_prepared: bool,
-    ) -> Result<u64, RecordSubmissionError> {
-        if submission.storage_limits.is_unlimited() {
-            return Ok(0);
-        }
-        let mut connection = self.open(instance_id).await?;
-        let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let growth = check_storage(&mut tx, submission, earlier_growth, already_prepared).await?;
-        tx.commit().await?;
-        Ok(growth)
-    }
-
     /// Reads both quota charges for a batch before it prepares Message Objects.
     ///
     /// # Errors
@@ -366,39 +343,85 @@ async fn record_prepared_submission(
         limits,
     )
     .await?;
-    check_storage(tx, submission, 0, false).await?;
+    add_submission_storage(
+        &mut StorageQuotaCharge::new(
+            submission.storage_limits,
+            submission.accepted_at,
+            submission.mail_account_id.as_str(),
+        ),
+        tx,
+        StorageAddition::Submission {
+            sent_copy_size: submission.sent_copy_size,
+            object: submission.message_object,
+            size: counter_u64(submission.message_size)?,
+        },
+    )
+    .await?;
     insert_submission(tx, id, submission, flag_version).await?;
     Ok(())
 }
 
-async fn check_storage(
+/// Storage admission for one Mail Account's batch of outbound Message Objects.
+///
+/// Commit the candidate state to the batch after its Message Object is stored.
+#[derive(Clone, Debug)]
+pub struct SubmissionStorageCheck<'a> {
+    instance_id: InstanceId,
+    charge: Option<StorageQuotaCharge<'a>>,
+}
+
+impl<'a> SubmissionStorageCheck<'a> {
+    /// Starts preflight with no prepared Submissions.
+    #[must_use]
+    pub fn new(
+        instance_id: InstanceId,
+        mail_account_id: &'a MailAccountId,
+        limits: StorageLimits,
+        now: i64,
+    ) -> Self {
+        Self {
+            instance_id,
+            charge: (!limits.is_unlimited())
+                .then(|| StorageQuotaCharge::new(limits, now, mail_account_id.as_str())),
+        }
+    }
+
+    /// Checks and retains this candidate's storage charge before its object is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either quota would be exceeded or the database cannot be read.
+    pub async fn check(
+        &mut self,
+        databases: &InstanceDatabases,
+        object: &MessageObjectKey,
+        size: i64,
+        sent_copy_size: u64,
+    ) -> Result<(), RecordSubmissionError> {
+        let Some(charge) = &mut self.charge else {
+            return Ok(());
+        };
+        let addition = StorageAddition::Submission {
+            sent_copy_size,
+            object,
+            size: counter_u64(size)?,
+        };
+        let mut connection = databases.open(self.instance_id).await?;
+        let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
+        add_submission_storage(charge, &mut tx, addition).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+async fn add_submission_storage(
+    charge: &mut StorageQuotaCharge<'_>,
     tx: &mut SqliteConnection,
-    submission: &NewSubmission<'_>,
-    earlier_growth: u64,
-    already_prepared: bool,
-) -> Result<u64, RecordSubmissionError> {
-    let size = if already_prepared {
-        0
-    } else {
-        counter_u64(submission.message_size)?
-    };
-    let addition = StorageAddition::Submission {
-        mail_account_id: submission.mail_account_id.as_str(),
-        sent_copy_size: submission.sent_copy_size,
-        object: submission.message_object,
-        size,
-        earlier_growth,
-    };
-    match charge_growth(
-        tx,
-        submission.storage_limits,
-        submission.accepted_at,
-        addition,
-    )
-    .await?
-    {
-        Ok(growth) => Ok(growth),
-        Err(scope) => Err(RecordSubmissionError::OverStorageQuota(scope)),
+    addition: StorageAddition<'_>,
+) -> Result<(), RecordSubmissionError> {
+    match charge.add(tx, addition).await? {
+        None => Ok(()),
+        Some(scope) => Err(RecordSubmissionError::OverStorageQuota(scope)),
     }
 }
 

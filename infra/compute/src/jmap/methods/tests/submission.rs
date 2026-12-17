@@ -709,7 +709,7 @@ async fn jmap_reports_over_quota_without_creating_a_submission() -> Result<()> {
     assert_eq!(
         reply[1]["notCreated"]["a"],
         json!({
-            "type":"overQuota", "description":"Organization storage is full",
+            "type":"overQuota", "description":"The organization's storage is full",
         })
     );
     assert_eq!(committed(&fixture, &account).await?, 0);

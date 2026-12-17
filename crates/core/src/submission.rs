@@ -92,17 +92,36 @@ pub enum SubmissionRejection {
     Unavailable,
     /// A storage quota was reached.
     #[serde(untagged)]
-    OverStorageQuota(#[serde(with = "SubmissionStorageQuotaScope")] StorageQuotaScope),
+    OverStorageQuota(#[serde(with = "submission_quota_wire")] StorageQuotaScope),
 }
 
-// Submission uses different wire names from the other Compute outcomes.
-#[derive(Deserialize, Serialize)]
-#[serde(remote = "StorageQuotaScope")]
-enum SubmissionStorageQuotaScope {
-    #[serde(rename = "mail_account_storage_full")]
-    MailAccount,
-    #[serde(rename = "instance_storage_full")]
-    Instance,
+mod submission_quota_wire {
+    use super::StorageQuotaScope;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde passes fields by reference"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        scope: &StorageQuotaScope,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(super::SubmissionRejection::OverStorageQuota(*scope).as_str())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<StorageQuotaScope, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "mail_account_storage_full" => Ok(StorageQuotaScope::MailAccount),
+            "instance_storage_full" => Ok(StorageQuotaScope::Instance),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &["mail_account_storage_full", "instance_storage_full"],
+            )),
+        }
+    }
 }
 
 impl SubmissionRejection {

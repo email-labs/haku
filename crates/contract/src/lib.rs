@@ -331,7 +331,7 @@ pub enum RecipientCheck {
     NotRouted,
     /// A storage quota was reached. Its scope is the legacy wire outcome string.
     #[serde(untagged)]
-    OverStorageQuota(StorageQuotaScope),
+    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
 }
 
 /// The answer to a [`CheckRecipientRequest`].
@@ -1069,7 +1069,7 @@ pub enum TransferOutcome {
     DestinationNotFound,
     /// A storage quota was reached. Its scope is the legacy wire outcome string.
     #[serde(untagged)]
-    OverStorageQuota(StorageQuotaScope),
+    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
 }
 
 /// Expunges `\Deleted` messages from a mailbox.
@@ -1140,7 +1140,7 @@ pub enum AppendOutcome {
     MessageTooLarge,
     /// A storage quota was reached. Its scope is the legacy wire outcome string.
     #[serde(untagged)]
-    OverStorageQuota(StorageQuotaScope),
+    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
 }
 
 /// Metadata and header search criteria sent to [`SEARCH_MAILBOX_PATH`].
@@ -1215,4 +1215,39 @@ pub struct SearchMailboxResponse {
     pub found: bool,
     /// Matching UIDs in ascending UID order.
     pub uids: Vec<Uid>,
+}
+
+mod storage_quota_wire {
+    use super::StorageQuotaScope;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde passes fields by reference"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        scope: &StorageQuotaScope,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match scope {
+            StorageQuotaScope::MailAccount => "mail_account_over_storage_quota",
+            StorageQuotaScope::Instance => "instance_over_storage_quota",
+        })
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<StorageQuotaScope, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "mail_account_over_storage_quota" => Ok(StorageQuotaScope::MailAccount),
+            "instance_over_storage_quota" => Ok(StorageQuotaScope::Instance),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "mail_account_over_storage_quota",
+                    "instance_over_storage_quota",
+                ],
+            )),
+        }
+    }
 }

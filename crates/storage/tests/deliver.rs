@@ -477,7 +477,7 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         .expect_err("the account has no remaining quota");
     assert_eq!(
         error.storage_quota_scope(),
-        Some(haku_storage::StorageQuotaScope::MailAccount)
+        Some(haku_core::storage_quota::StorageQuotaScope::MailAccount)
     );
     databases
         .deliver_message(
@@ -541,7 +541,7 @@ async fn concurrent_deliveries_race_for_the_last_storage_bytes() -> TestResult {
         loser
             .expect_err("only one message fits")
             .storage_quota_scope(),
-        Some(haku_storage::StorageQuotaScope::MailAccount),
+        Some(haku_core::storage_quota::StorageQuotaScope::MailAccount),
     );
     let retry = databases
         .deliver_message(
@@ -609,7 +609,7 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
         loser
             .expect_err("only one object fits")
             .storage_quota_scope(),
-        Some(haku_storage::StorageQuotaScope::Instance),
+        Some(haku_core::storage_quota::StorageQuotaScope::Instance),
     );
     assert_eq!(
         databases
@@ -657,7 +657,7 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
 #[tokio::test]
 async fn a_delivery_that_does_not_fit_is_found_before_its_message_object_is_written() -> TestResult
 {
-    use haku_storage::StorageQuotaScope;
+    use haku_core::storage_quota::StorageQuotaScope;
 
     let (_directory, databases) = seeded().await?;
     let instance = instance(INSTANCE);
