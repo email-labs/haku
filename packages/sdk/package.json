@@ -7,12 +7,12 @@
     "./errors": "./src/errors.ts",
     "./storage-quotas": "./src/storage-quotas.ts",
     "./storage-quotas-effect": "./src/storage-quotas-effect.ts",
-    "./storage-quotas-contract": "./src/storage-quotas-contract.ts"
+    "./management-transport": "./src/management-transport.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "format:check": "oxfmt --check src test package.json tsconfig.json",
-    "lint": "oxlint --type-aware src",
+    "lint": "oxlint --type-aware src test",
     "test": "bun test"
   },
   "dependencies": {

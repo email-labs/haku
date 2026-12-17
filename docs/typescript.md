@@ -64,7 +64,8 @@ An Effect keeps its services, interruption and typed errors only while it stays 
 - the developer CLI's entry point,
 - the Server Commands' runner (which also runs registry migrations and `seed`),
 - the adapter that mounts Better Auth as a request handler,
-- the Promise methods of the SDK's public client.
+- the SDK's public client factory, which builds its endpoint methods synchronously,
+- the Promise methods of the SDK's public client and the API's billing client.
 
 Everywhere else, a function returns an Effect. A callback that must return a Promise is the usual temptation: change the callback's type, or move the work to a boundary. A new boundary is added to this list in the same change that creates it.
 
@@ -74,7 +75,7 @@ Enforced by: `@effect/tsgo` (`runEffectInsideEffect`), and review against this l
 
 `packages/sdk` is used by applications that may know nothing about Effect. Its main export is a client whose methods return Promises and reject with error classes that callers can check with `instanceof`. The Effect client, inferred from the HttpApi declaration in `packages/contract` with `HttpApiClient.make`, is a separate export that the CLI and Effect users import by name. No Effect type appears in the main export's signatures.
 
-The Promise client is derived from the Effect client generically, with one typed wrapper that turns each endpoint into a Promise method and maps its errors to the error classes, never written by hand per resource. Its request and response types are exported as plain type aliases, so an endpoint added to the contract appears in the Promise client with no SDK change, and no type is written twice.
+The Promise client is derived from the Effect client generically, with one typed wrapper that turns each endpoint into a Promise method and maps its errors to the error classes, never written by hand per resource. It preserves the Effect client's groups and contract request objects. Its request and response types are plain data, so an endpoint added to the contract appears in the Promise client with no SDK change.
 
 Enforced by: review, and a type test of the main export.
 

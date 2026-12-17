@@ -30,12 +30,12 @@ type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
 
-type Client = ReturnType<typeof storageQuotaClient>;
+type Client = ReturnType<typeof storageQuotaClient>["storageQuotas"];
 
 /** Every method's type names only plain data and `Promise`, so no Effect type can appear. */
 export type MainExportIsPlain = [
   Assert<Equal<ReturnType<Client["readInstance"]>, Promise<InstanceStorageQuota>>>,
-  Assert<Equal<Parameters<Client["updateInstance"]>[1], InstanceStorageQuotaSettings>>,
+  Assert<Equal<Parameters<Client["updateInstance"]>[0]["payload"], InstanceStorageQuotaSettings>>,
   Assert<Equal<ReturnType<Client["updateInstance"]>, Promise<InstanceStorageQuota>>>,
   Assert<Equal<ReturnType<Client["readMailAccount"]>, Promise<MailAccountStorageQuota>>>,
   Assert<Equal<ReturnType<Client["updateMailAccount"]>, Promise<MailAccountStorageQuota>>>,
@@ -82,11 +82,14 @@ const refusals: [string, number, unknown, new (message: string) => Error][] = [
 ];
 
 for (const [label, status, body, expected] of refusals) {
-  test(`${label} rejects the Promise with ${expected.name}`, async () => {
+  await test(`${label} rejects the Promise with ${expected.name}`, async () => {
     const api = await answering(status, body);
     try {
-      const users = storageQuotaClient(api.origin, "secret");
-      await assert.rejects(users.updateInstance(instance, { limitBytes: "1" }), expected);
+      const users = storageQuotaClient(api.origin, "secret").storageQuotas;
+      await assert.rejects(
+        users.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "1" } }),
+        expected,
+      );
       assert.deepEqual(api.seen, ["Bearer secret"]);
     } finally {
       await api.close();
@@ -94,11 +97,13 @@ for (const [label, status, body, expected] of refusals) {
   });
 }
 
-test("an unreadable answer rejects with ServerError", async () => {
+await test("an unreadable answer rejects with ServerError", async () => {
   const api = await answering(200, { unexpected: true });
   try {
     await assert.rejects(
-      storageQuotaClient(api.origin, "secret").readInstance(instance),
+      storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+        params: { instanceId: instance },
+      }),
       ServerError,
     );
   } finally {
@@ -106,16 +111,18 @@ test("an unreadable answer rejects with ServerError", async () => {
   }
 });
 
-test("an unreachable API rejects with UnavailableError", async () => {
+await test("an unreachable API rejects with UnavailableError", async () => {
   const api = await answering(200, {});
   await api.close();
   await assert.rejects(
-    storageQuotaClient(api.origin, "secret").readInstance(instance),
+    storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+      params: { instanceId: instance },
+    }),
     UnavailableError,
   );
 });
 
-test("a successful answer resolves with plain data", async () => {
+await test("a successful answer resolves with plain data", async () => {
   const usage = {
     limitBytes: "10",
     mailAccountDefaultBytes: null,
@@ -124,14 +131,19 @@ test("a successful answer resolves with plain data", async () => {
   };
   const api = await answering(200, usage);
   try {
-    assert.deepEqual(await storageQuotaClient(api.origin, "secret").readInstance(instance), usage);
+    assert.deepEqual(
+      await storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+        params: { instanceId: instance },
+      }),
+      usage,
+    );
     assert.deepEqual(api.requests, [`GET /v1/instances/${instance}/storage-quota`]);
   } finally {
     await api.close();
   }
 });
 
-test("the Effect client round-trips each declared quota operation", async () => {
+await test("the Effect client round-trips each declared quota operation", async () => {
   const instanceQuota = {
     limitBytes: null,
     mailAccountDefaultBytes: "1000",
@@ -179,15 +191,22 @@ test("the Effect client round-trips each declared quota operation", async () => 
   );
   const server = createServer((request, response) => {
     void (async () => {
-      const chunks: Buffer[] = [];
+      request.setEncoding("utf8");
+      let body = "";
       for await (const chunk of request) {
-        chunks.push(Buffer.from(chunk));
+        assert.ok(typeof chunk === "string");
+        body += chunk;
+      }
+      const headers = new Headers();
+      for (const [name, values] of Object.entries(request.headers)) {
+        if (typeof values === "string") headers.set(name, values);
+        else values?.forEach((value) => headers.append(name, value));
       }
       const result = await app.handler(
         new Request(new URL(request.url ?? "/", "http://localhost"), {
           method: request.method ?? "GET",
-          headers: new Headers(request.headers as Record<string, string>),
-          ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks).toString() }),
+          headers,
+          ...(body.length === 0 ? {} : { body }),
         }),
       );
       response.writeHead(result.status, Object.fromEntries(result.headers));
@@ -198,24 +217,41 @@ test("the Effect client round-trips each declared quota operation", async () => 
   const bound = server.address();
   assert.ok(bound && typeof bound === "object");
   try {
-    const client = storageQuotaEffects(
-      new URL(`http://127.0.0.1:${bound.port}`),
-      Redacted.make("secret"),
+    const { storageQuotas: client } = Effect.runSync(
+      storageQuotaEffects(new URL(`http://127.0.0.1:${bound.port}`), Redacted.make("secret")),
     );
-    assert.deepEqual(await Effect.runPromise(client.readInstance(instance)), instanceQuota);
     assert.deepEqual(
-      await Effect.runPromise(client.updateInstance(instance, { limitBytes: "50" })),
+      await Effect.runPromise(client.readInstance({ params: { instanceId: instance } })),
+      instanceQuota,
+    );
+    assert.deepEqual(
+      await Effect.runPromise(
+        client.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "50" } }),
+      ),
       {
         ...instanceQuota,
         limitBytes: "50",
       },
     );
-    assert.deepEqual(await Effect.runPromise(client.readMailAccount(instance, address)), mailQuota);
-    assert.deepEqual(await Effect.runPromise(client.updateMailAccount(instance, address, "5")), {
-      ...mailQuota,
-      limitBytes: "5",
-      effectiveLimitBytes: "5",
-    });
+    assert.deepEqual(
+      await Effect.runPromise(
+        client.readMailAccount({ params: { instanceId: instance, address } }),
+      ),
+      mailQuota,
+    );
+    assert.deepEqual(
+      await Effect.runPromise(
+        client.updateMailAccount({
+          params: { instanceId: instance, address },
+          payload: { limitBytes: "5" },
+        }),
+      ),
+      {
+        ...mailQuota,
+        limitBytes: "5",
+        effectiveLimitBytes: "5",
+      },
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await app.dispose();
