@@ -1,9 +1,9 @@
-/** Exercises the billing write path through its SDK against the deployed management API. */
+/** Exercises the billing write path through its client against the deployed management API. */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { billingStorageQuotaClient } from "@haku/sdk/billing-storage-quotas";
+import { billingStorageQuotaClient } from "../src/billing-storage-quotas-client";
 import { BillingManagedError } from "@haku/sdk/errors";
 import { storageQuotaClient } from "@haku/sdk/storage-quotas";
 

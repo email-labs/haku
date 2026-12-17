@@ -5,7 +5,6 @@ import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { test } from "node:test";
 
-import { billingStorageQuotaClient } from "../src/billing-storage-quotas";
 import {
   BadRequestError,
   BillingManagedError,
@@ -27,7 +26,6 @@ type Equal<A, B> =
 type Assert<T extends true> = T;
 
 type Client = ReturnType<typeof storageQuotaClient>;
-type BillingClient = ReturnType<typeof billingStorageQuotaClient>;
 
 /** Every method's type names only plain data and `Promise`, so no Effect type can appear. */
 export type MainExportIsPlain = [
@@ -36,8 +34,6 @@ export type MainExportIsPlain = [
   Assert<Equal<ReturnType<Client["updateInstance"]>, Promise<StorageQuotaUpdated>>>,
   Assert<Equal<ReturnType<Client["readMailAccount"]>, Promise<MailAccountStorageQuota>>>,
   Assert<Equal<ReturnType<Client["updateMailAccount"]>, Promise<StorageQuotaUpdated>>>,
-  Assert<Equal<ReturnType<BillingClient["setPlanLimit"]>, Promise<StorageQuotaUpdated>>>,
-  Assert<Equal<ReturnType<BillingClient["releasePlanLimit"]>, Promise<StorageQuotaUpdated>>>,
 ];
 
 const instance = "ddd38c02-be36-4a2e-a537-b104ddebeea0";
@@ -58,34 +54,27 @@ async function answering(status: number, body: unknown) {
   return { origin, seen, close };
 }
 
-/** The billing endpoint declares neither the billing-managed refusal nor unavailability. */
-const refusals: [string, number, unknown, new (message: string) => Error, boolean][] = [
-  ["a malformed request", 400, { _tag: "BadRequest" }, BadRequestError, true],
-  ["a refused token", 401, { _tag: "Unauthorized" }, UnauthorizedError, true],
+const refusals: [string, number, unknown, new (message: string) => Error][] = [
+  ["a malformed request", 400, { _tag: "BadRequest" }, BadRequestError],
+  ["a refused token", 401, { _tag: "Unauthorized" }, UnauthorizedError],
   [
     "a billing-managed limit",
     403,
     { _tag: "BillingManaged", message: "billing" },
     BillingManagedError,
-    false,
   ],
-  ["an unknown Instance", 404, { _tag: "NotFound" }, NotFoundError, true],
-  ["a failing API", 500, { _tag: "InternalServerError" }, ServerError, true],
-  ["an unavailable dependency", 503, { _tag: "ServiceUnavailable" }, UnavailableError, false],
+  ["an unknown Instance", 404, { _tag: "NotFound" }, NotFoundError],
+  ["a failing API", 500, { _tag: "InternalServerError" }, ServerError],
+  ["an unavailable dependency", 503, { _tag: "ServiceUnavailable" }, UnavailableError],
 ];
 
-for (const [label, status, body, expected, billed] of refusals) {
+for (const [label, status, body, expected] of refusals) {
   test(`${label} rejects the Promise with ${expected.name}`, async () => {
     const api = await answering(status, body);
     try {
       const users = storageQuotaClient(api.origin, "secret");
       await assert.rejects(users.readInstance(instance), expected);
       assert.deepEqual(api.seen, ["Bearer secret"]);
-      if (billed) {
-        const billing = billingStorageQuotaClient(api.origin, "secret");
-        await assert.rejects(billing.releasePlanLimit(instance), expected);
-        assert.deepEqual(api.seen, ["Bearer secret", "Bearer secret"]);
-      }
     } finally {
       await api.close();
     }

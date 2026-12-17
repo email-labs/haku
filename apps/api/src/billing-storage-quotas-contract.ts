@@ -1,4 +1,4 @@
-/** Shared wire schemas for the privileged billing write path of Storage Quotas. */
+/** Haku Cloud billing API: its own HttpApi, secret and OpenAPI document, outside `hakuManagement`. */
 
 import { Schema } from "effect";
 import {
@@ -33,7 +33,7 @@ export class BillingAuthorization extends HttpApiMiddleware.Service<BillingAutho
   },
 ) {}
 
-/** Schema-driven billing API used by the billing integration and the SDK. */
+/** Billing API served by apps/api and called by the billing integration. */
 export const billingStorageQuotaApi = HttpApi.make("hakuBilling").add(
   HttpApiGroup.make("billingStorageQuotas").add(
     HttpApiEndpoint.post("manage", billingStorageQuotasPath, {

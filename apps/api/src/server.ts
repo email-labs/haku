@@ -1,7 +1,7 @@
 /** Hosts the administrator management API on a private listener. */
 
 import { serve } from "bun";
-import { billingStorageQuotaApi } from "@haku/sdk/billing-storage-quotas-contract";
+import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
 import { StorageQuotaAuthorization, storageQuotaApi } from "@haku/contract/storage-quotas";
 import { Data, Effect, Layer, Option, Redacted } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
