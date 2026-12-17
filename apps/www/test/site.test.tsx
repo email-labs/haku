@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -392,12 +392,44 @@ describe("example pages", () => {
   );
 });
 
-/** Every page of the site: the home page, the components index and each page of the design nav. */
-const sitePaths = [
-  "/",
-  "/design/components",
-  ...designNav.flatMap((g) => g.items.map((i) => i.to)),
+/** The expected document title for each page, with design topics named as in the sidebar. */
+const pageTitles = [
+  { to: "/", title: "Haku — The Serverless Email Platform" },
+  { to: "/design/components", title: "Haku :: Components" },
+  ...designNav.flatMap((group) =>
+    group.items.map(({ to, title }) => ({
+      to,
+      title: `Haku :: ${to === "/design" ? "Design Guidelines" : title}`,
+    })),
+  ),
 ];
+
+describe("page metadata", () => {
+  it("updates the document title during client navigation", async () => {
+    const router = await renderAt("/");
+    expect(document.title).toBe("Haku — The Serverless Email Platform");
+
+    for (const { to, title } of [
+      { to: "/design", title: "Haku :: Design Guidelines" },
+      { to: "/design/colors", title: "Haku :: Colors" },
+      { to: "/", title: "Haku — The Serverless Email Platform" },
+    ] as const) {
+      await act(() => router.navigate({ to }));
+      expect(document.title).toBe(title);
+    }
+  });
+
+  it.each(pageTitles)("sets the document title and favicon on $to", async ({ to, title }) => {
+    await renderAt(to);
+    expect(document.title).toBe(title);
+    const icons = document.head.querySelectorAll('link[rel="icon"]');
+    expect(icons).toHaveLength(1);
+    expect(icons[0]?.getAttribute("href")).toBe("/favicon.svg");
+    expect(icons[0]?.getAttribute("type")).toBe("image/svg+xml");
+  });
+});
+
+const sitePaths = pageTitles.map(({ to }) => to);
 
 /**
  * Pages whose demo renders a PageHeaderTitle of its own. The page title and the demo's title are
