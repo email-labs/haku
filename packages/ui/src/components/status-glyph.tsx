@@ -1,10 +1,12 @@
 /** Shared status vocabulary and its bracketed presentation. */
 import { textVariants } from "@haku/ui/components/text";
 import { cn } from "cn";
+import { Glyph } from "@haku/ui/components/glyph";
 import { Spinner } from "@haku/ui/components/spinner";
 
 const states = {
-  success: { tone: "success", mark: "✓" },
+  // Ioskeley Mono has no ✓, so the check is the Carbon icon at text height.
+  success: { tone: "success", mark: <Glyph name="check" /> },
   error: { tone: "destructive", mark: "×" },
   warning: { tone: "warning", mark: "!" },
   info: { tone: "info", mark: "i" },
@@ -35,12 +37,12 @@ export function StatusGlyph({
       className={cn(
         textVariants({ size: "xs" }),
         statusColorClasses(state),
-        "inline-flex shrink-0 items-center font-mono leading-none whitespace-nowrap",
+        "inline-flex shrink-0 items-center font-mono leading-none whitespace-nowrap svg-icon-text",
         className,
       )}
       {...props}
     >
-      [{mark === null ? <Spinner aria-hidden aria-label={undefined} role={undefined} /> : mark}]
+      [{mark ?? <Spinner aria-hidden aria-label={undefined} role={undefined} />}]
     </span>
   );
 }

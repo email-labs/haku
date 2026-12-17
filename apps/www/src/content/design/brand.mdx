@@ -1,4 +1,4 @@
-import { buttonVariants } from "@haku/ui/components/button";
+import { Button } from "@haku/ui/components/button";
 import { Logo } from "@haku/ui/components/logo";
 import { Text } from "@haku/ui/components/text";
 
@@ -27,9 +27,14 @@ Put the mark beside the word `HAKU.` in bold. On these design pages the word bec
 
 Grab the mark as an SVG file.
 
-<a className={buttonVariants({ variant: "outline" })} href="/brand/logo.svg" download>
+<Button
+  variant="outline"
+  render={<a href="/brand/logo.svg" download />}
+  nativeButton={false}
+  role="link"
+>
   {"Download logo.svg"}
-</a>
+</Button>
 
 ## Space around it
 

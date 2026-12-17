@@ -130,7 +130,7 @@ const Attachments = ({ items }: { items: readonly MessageAttachment[] }) => (
             <a
               href={item.href}
               download={item.name}
-              className="min-w-0 truncate underline decoration-dotted underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="min-w-0 truncate link outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               <Text render={<span />} size="xs">
                 {item.name}

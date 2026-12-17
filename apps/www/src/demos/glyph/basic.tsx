@@ -9,8 +9,8 @@ export function GlyphBasic() {
         Search
       </Text>
       <Text render={<span className="inline-flex items-center gap-2" />}>
-        <Glyph name="check" />
-        Copied
+        <Glyph name="plus" />
+        Add domain
       </Text>
     </div>
   );

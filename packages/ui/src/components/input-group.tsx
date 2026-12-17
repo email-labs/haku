@@ -103,7 +103,7 @@ const inputGroupButtonVariants = cva([textVariants({ size: "xs" }), "flex items-
 function InputGroupButton({
   className,
   type = "button",
-  variant = "outline",
+  variant = "ghost",
   size = "xs",
   ...props
 }: Omit<React.ComponentProps<typeof Button>, "size" | "type"> &
