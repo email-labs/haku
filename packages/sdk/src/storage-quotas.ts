@@ -5,7 +5,7 @@ import type {
   instanceStorageQuotaUpdate,
   mailAccountStorageQuota,
 } from "@haku/contract/storage-quotas";
-import { Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 
 import { promiseClient } from "./promise-client";
 import { storageQuotaEffects } from "./storage-quotas-effect";
@@ -21,5 +21,5 @@ export type MailAccountStorageQuota = typeof mailAccountStorageQuota.Type;
 
 /** Creates a client for an administrator's Storage Quota management endpoint. */
 export function storageQuotaClient(origin: URL, token: string) {
-  return promiseClient(storageQuotaEffects(origin, Redacted.make(token)));
+  return promiseClient(Effect.runSync(storageQuotaEffects(origin, Redacted.make(token))));
 }

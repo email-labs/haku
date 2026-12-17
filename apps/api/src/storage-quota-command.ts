@@ -1,12 +1,14 @@
-/** Reads and updates Storage Quota settings through the management API SDK. */
+/** Reads and updates Storage Quota settings using the Registry and Compute. */
 
 import { parseArgs } from "node:util";
-import { storageQuotaEffects } from "@haku/sdk/storage-quotas-effect";
-import { storageBytes } from "@haku/contract/storage-quotas";
+import { instanceId, storageBytes } from "@haku/contract/storage-quotas";
 import { Data, Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 
 import { runCommand } from "./command";
-import { controlPlaneSecretSetting, storageApiUrl } from "./config";
+import { controlPlaneConfig, registryUrl } from "./config";
+import { registryLayer } from "./database";
+import { storageQuotas } from "./storage-quotas";
 
 class InvalidArguments extends Data.TaggedError("InvalidArguments")<{ message: string }> {}
 
@@ -45,6 +47,9 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
   ) {
     return yield* new InvalidArguments({ message: "Use read or set with --instance <uuid>" });
   }
+  const id = yield* Schema.decodeUnknownEffect(instanceId)(instance).pipe(
+    Effect.mapError(() => new InvalidArguments({ message: "--instance must be a UUID" })),
+  );
   const limitBytes = yield* limit(values.limit);
   const mailAccountDefaultBytes = yield* limit(values["mail-account-default"]);
   if (action === "read" && (limitBytes !== undefined || mailAccountDefaultBytes !== undefined)) {
@@ -55,7 +60,7 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
       message: "--mail-account-default applies to the Instance",
     });
   }
-  return { action, instance, address, limitBytes, mailAccountDefaultBytes };
+  return { action, instance: id, address, limitBytes, mailAccountDefaultBytes };
 });
 
 await runCommand(
@@ -63,18 +68,17 @@ await runCommand(
     const { action, instance, address, limitBytes, mailAccountDefaultBytes } = yield* parseCommand(
       process.argv.slice(2),
     );
-    const url = yield* storageApiUrl;
-    const secret = yield* controlPlaneSecretSetting;
-    const sdk = storageQuotaEffects(url, secret);
+    const url = yield* registryUrl;
+    const quotas = storageQuotas(yield* controlPlaneConfig);
 
     const operation = Effect.gen(function* () {
       if (action === "read") {
         return yield* address === undefined
-          ? sdk.readInstance(instance)
-          : sdk.readMailAccount(instance, address);
+          ? quotas.readInstance(instance)
+          : quotas.readMailAccount(instance, address);
       }
       if (address === undefined) {
-        return yield* sdk.updateInstance(instance, {
+        return yield* quotas.updateInstance(instance, {
           ...(limitBytes === undefined ? {} : { limitBytes }),
           ...(mailAccountDefaultBytes === undefined ? {} : { mailAccountDefaultBytes }),
         });
@@ -82,9 +86,9 @@ await runCommand(
       if (limitBytes === undefined) {
         return yield* new InvalidArguments({ message: "Mail Account updates require --limit" });
       }
-      return yield* sdk.updateMailAccount(instance, address, limitBytes);
+      return yield* quotas.updateMailAccount(instance, address, limitBytes);
     });
-    const result = yield* operation;
+    const result = yield* operation.pipe(Effect.provide(registryLayer(url)));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  }),
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
 );

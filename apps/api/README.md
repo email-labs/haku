@@ -170,8 +170,8 @@ read and update Instance settings and Mail Account overrides,
 HAKU_STORAGE_API_BIND=http://127.0.0.1:8082 bun run --filter @haku/api serve
 ```
 
-Set `HAKU_STORAGE_API_URL` to the API origin and use the same
-`HAKU_CONTROL_PLANE_SECRET` for the CLI.
+The `storage-quota` Server Command uses `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`
+and `HAKU_CONTROL_PLANE_SECRET`. It can run with the management API listener down.
 
 ```sh
 bun run --filter @haku/api storage-quota read --instance <uuid>
@@ -185,8 +185,18 @@ bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@ex
 override restores its Instance default. A billing-managed Instance still
 allows users to set its Mail Account default and overrides.
 
-The `@haku/sdk/storage-quotas` client exposes `readInstance`, `updateInstance`,
-`readMailAccount` and `updateMailAccount`. Limits and usage are decimal byte
+The `@haku/sdk/storage-quotas` client exposes these methods under `client.storageQuotas`.
+
+| Method | Result |
+| --- | --- |
+| `readInstance` | Instance usage, its limit and the Mail Account default |
+| `updateInstance` | Instance quota after applying the supplied settings |
+| `readMailAccount` | Mail Account usage, its override and its effective limit |
+| `updateMailAccount` | Mail Account quota after setting or clearing the override |
+
+Each method takes a request with `params` and, for updates, a `payload`.
+For example, `client.storageQuotas.readInstance({ params: { instanceId } })`
+reads an Instance quota. Limits and usage are decimal byte
 strings, and `null` clears a limit. Its methods return Promises and reject with
 the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
 `UnauthorizedError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`

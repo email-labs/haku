@@ -8,9 +8,13 @@ import { OpenApi } from "effect/http-api";
 
 import { billingStorageQuotaApi } from "../src/billing-storage-quotas-contract";
 
-test("billing has its own OpenAPI document, absent from the management snapshot", () => {
+await test("billing has its own OpenAPI document, absent from the management snapshot", () => {
   const billing = OpenApi.fromApi(billingStorageQuotaApi);
   assert.deepEqual(Object.keys(billing.paths), ["/v1/billing/storage-quotas"]);
+
+  const errors = billing.paths["/v1/billing/storage-quotas"]?.post?.responses;
+  assert.equal(errors?.[500]?.description, "ServerError");
+  assert.equal(errors?.[503]?.description, "Unavailable");
 
   const management = readFileSync(
     new URL("../../../packages/contract/openapi.json", import.meta.url),

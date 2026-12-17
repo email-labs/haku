@@ -124,7 +124,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Reports Instance usage, its limit and the Mail Account default."
       },
       "patch": {
         "tags": [
@@ -255,6 +256,7 @@
             }
           }
         },
+        "description": "Updates the supplied Instance settings. Null clears a limit.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -413,7 +415,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Reports Mail Account usage, its override and its effective limit."
       },
       "patch": {
         "tags": [
@@ -538,6 +541,7 @@
             }
           }
         },
+        "description": "Sets a Mail Account override. Null restores the Instance default.",
         "requestBody": {
           "content": {
             "application/json": {

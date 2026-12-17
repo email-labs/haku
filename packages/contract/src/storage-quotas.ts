@@ -8,6 +8,7 @@ import {
   HttpApiGroup,
   HttpApiMiddleware,
   HttpApiSecurity,
+  OpenApi,
 } from "effect/http-api";
 
 /** Nonnegative signed 64-bit byte count encoded as a decimal string. */
@@ -41,9 +42,6 @@ export const mailAccountStorageQuota = Schema.Struct({
   effectiveLimitBytes: limitBytes,
   usageBytes: storageBytes,
 });
-
-/** Confirmation of a committed settings update. */
-export const storageQuotaUpdated = Schema.Struct({ updated: Schema.Literal(true) });
 
 /** Refusal when an administrator attempts to replace a billing-managed limit. */
 export class BillingManaged extends Schema.Error<BillingManaged>("BillingManaged")(
@@ -85,7 +83,7 @@ const errors = [
   ServerError,
 ];
 
-/** Schema-driven management API used by Compute operators and the SDK. */
+/** Schema-driven management API used by deployment administrators and the SDK. */
 export const storageQuotaApi = HttpApi.make("hakuManagement").add(
   HttpApiGroup.make("storageQuotas")
     .add(
@@ -93,24 +91,36 @@ export const storageQuotaApi = HttpApi.make("hakuManagement").add(
         params: instanceParams,
         success: instanceStorageQuota,
         error: errors,
-      }),
+      }).annotate(
+        OpenApi.Description,
+        "Reports Instance usage, its limit and the Mail Account default.",
+      ),
       HttpApiEndpoint.patch("updateInstance", instancePath, {
         params: instanceParams,
         payload: instanceStorageQuotaUpdate,
         success: instanceStorageQuota,
         error: [...errors, BillingManaged],
-      }),
+      }).annotate(
+        OpenApi.Description,
+        "Updates the supplied Instance settings. Null clears a limit.",
+      ),
       HttpApiEndpoint.get("readMailAccount", mailAccountPath, {
         params: mailAccountParams,
         success: mailAccountStorageQuota,
         error: errors,
-      }),
+      }).annotate(
+        OpenApi.Description,
+        "Reports Mail Account usage, its override and its effective limit.",
+      ),
       HttpApiEndpoint.patch("updateMailAccount", mailAccountPath, {
         params: mailAccountParams,
         payload: Schema.Struct({ limitBytes }),
         success: mailAccountStorageQuota,
         error: errors,
-      }),
+      }).annotate(
+        OpenApi.Description,
+        "Sets a Mail Account override. Null restores the Instance default.",
+      ),
     )
     .middleware(StorageQuotaAuthorization),
 );

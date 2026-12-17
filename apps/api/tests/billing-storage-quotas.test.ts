@@ -33,23 +33,23 @@ const clients = () => {
   );
   const origin = new URL(HAKU_STORAGE_API_URL);
   return {
-    users: storageQuotaClient(origin, HAKU_CONTROL_PLANE_SECRET),
+    users: storageQuotaClient(origin, HAKU_CONTROL_PLANE_SECRET).storageQuotas,
     billing: billingStorageQuotaClient(origin, HAKU_BILLING_SECRET),
     wrongBilling: billingStorageQuotaClient(origin, HAKU_CONTROL_PLANE_SECRET),
-    wrongUsers: storageQuotaClient(origin, HAKU_BILLING_SECRET),
+    wrongUsers: storageQuotaClient(origin, HAKU_BILLING_SECRET).storageQuotas,
     instance: HAKU_SEED_INSTANCE_ID,
     address: HAKU_SEED_MAIL_ADDRESS,
   };
 };
 
-test(
+await test(
   "the billing plan sets the Instance limit, which Users can no longer change",
   { skip },
   async () => {
     const { users, billing, instance, address } = clients();
     try {
       await billing.setPlanLimit(instance, "5000");
-      assert.deepEqual(await users.readInstance(instance), {
+      assert.deepEqual(await users.readInstance({ params: { instanceId: instance } }), {
         limitBytes: "5000",
         mailAccountDefaultBytes: null,
         usageBytes: HAKU_TEST_STORAGE_USAGE,
@@ -57,70 +57,113 @@ test(
       });
 
       await assert.rejects(
-        users.updateInstance(instance, { limitBytes: "9000" }),
+        users.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "9000" } }),
         BillingManagedError,
       );
       await assert.rejects(
-        users.updateInstance(instance, { limitBytes: null, mailAccountDefaultBytes: "1000" }),
+        users.updateInstance({
+          params: { instanceId: instance },
+          payload: { limitBytes: null, mailAccountDefaultBytes: "1000" },
+        }),
         BillingManagedError,
       );
-      assert.deepEqual(await users.readInstance(instance), {
+      assert.deepEqual(await users.readInstance({ params: { instanceId: instance } }), {
         limitBytes: "5000",
         mailAccountDefaultBytes: null,
         usageBytes: HAKU_TEST_STORAGE_USAGE,
         billingManaged: true,
       });
 
-      await users.updateInstance(instance, { mailAccountDefaultBytes: "1000" });
-      await users.updateMailAccount(instance, address, "200");
-      assert.equal((await users.readInstance(instance)).mailAccountDefaultBytes, "1000");
-      assert.equal((await users.readMailAccount(instance, address)).limitBytes, "200");
+      await users.updateInstance({
+        params: { instanceId: instance },
+        payload: { mailAccountDefaultBytes: "1000" },
+      });
+      await users.updateMailAccount({
+        params: { instanceId: instance, address },
+        payload: { limitBytes: "200" },
+      });
+      assert.equal(
+        (await users.readInstance({ params: { instanceId: instance } })).mailAccountDefaultBytes,
+        "1000",
+      );
+      assert.equal(
+        (await users.readMailAccount({ params: { instanceId: instance, address } })).limitBytes,
+        "200",
+      );
 
       await billing.setPlanLimit(instance, "8000");
-      assert.equal((await users.readInstance(instance)).limitBytes, "8000");
+      assert.equal(
+        (await users.readInstance({ params: { instanceId: instance } })).limitBytes,
+        "8000",
+      );
     } finally {
       await billing.releasePlanLimit(instance);
-      await users.updateMailAccount(instance, address, null);
-      await users.updateInstance(instance, { limitBytes: null, mailAccountDefaultBytes: null });
+      await users.updateMailAccount({
+        params: { instanceId: instance, address },
+        payload: { limitBytes: null },
+      });
+      await users.updateInstance({
+        params: { instanceId: instance },
+        payload: { limitBytes: null, mailAccountDefaultBytes: null },
+      });
     }
   },
 );
 
-test("a plan with unlimited storage still protects the Instance limit", { skip }, async () => {
-  const { users, billing, instance } = clients();
-  try {
-    await users.updateInstance(instance, { limitBytes: "7000" });
-    await billing.setPlanLimit(instance, null);
-    const settings = await users.readInstance(instance);
-    assert.equal(settings.limitBytes, null);
-    assert.equal(settings.billingManaged, true);
-    await assert.rejects(users.updateInstance(instance, { limitBytes: "1" }), BillingManagedError);
-  } finally {
-    await billing.releasePlanLimit(instance);
-    await users.updateInstance(instance, { limitBytes: null });
-  }
-});
+await test(
+  "a plan with unlimited storage still protects the Instance limit",
+  { skip },
+  async () => {
+    const { users, billing, instance } = clients();
+    try {
+      await users.updateInstance({
+        params: { instanceId: instance },
+        payload: { limitBytes: "7000" },
+      });
+      await billing.setPlanLimit(instance, null);
+      const settings = await users.readInstance({ params: { instanceId: instance } });
+      assert.equal(settings.limitBytes, null);
+      assert.equal(settings.billingManaged, true);
+      await assert.rejects(
+        users.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "1" } }),
+        BillingManagedError,
+      );
+    } finally {
+      await billing.releasePlanLimit(instance);
+      await users.updateInstance({
+        params: { instanceId: instance },
+        payload: { limitBytes: null },
+      });
+    }
+  },
+);
 
-test("releasing the plan returns the Instance limit to Users", { skip }, async () => {
+await test("releasing the plan returns the Instance limit to Users", { skip }, async () => {
   const { users, billing, instance } = clients();
   try {
     await billing.setPlanLimit(instance, "5000");
     await billing.releasePlanLimit(instance);
-    assert.deepEqual(await users.readInstance(instance), {
+    assert.deepEqual(await users.readInstance({ params: { instanceId: instance } }), {
       limitBytes: "5000",
       mailAccountDefaultBytes: null,
       usageBytes: HAKU_TEST_STORAGE_USAGE,
       billingManaged: false,
     });
-    await users.updateInstance(instance, { limitBytes: "6000" });
-    assert.equal((await users.readInstance(instance)).limitBytes, "6000");
+    await users.updateInstance({
+      params: { instanceId: instance },
+      payload: { limitBytes: "6000" },
+    });
+    assert.equal(
+      (await users.readInstance({ params: { instanceId: instance } })).limitBytes,
+      "6000",
+    );
   } finally {
     await billing.releasePlanLimit(instance);
-    await users.updateInstance(instance, { limitBytes: null });
+    await users.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: null } });
   }
 });
 
-test("billing refuses unknown Instances and invalid limits", { skip }, async () => {
+await test("billing refuses unknown Instances and invalid limits", { skip }, async () => {
   const { billing } = clients();
   await assert.rejects(
     billing.setPlanLimit("00000000-0000-4000-8000-000000000000", "5000"),
@@ -133,11 +176,14 @@ test("billing refuses unknown Instances and invalid limits", { skip }, async () 
   await assert.rejects(billing.setPlanLimit(clients().instance, "-1"));
 });
 
-test("each interface accepts only its own secret", { skip }, async () => {
+await test("each interface accepts only its own secret", { skip }, async () => {
   const { users, billing, wrongBilling, wrongUsers, instance } = clients();
   await assert.rejects(wrongBilling.setPlanLimit(instance, "1"), /Unauthorized/);
-  await assert.rejects(wrongUsers.updateInstance(instance, { limitBytes: "1" }), /Unauthorized/);
-  const settings = await users.readInstance(instance);
+  await assert.rejects(
+    wrongUsers.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "1" } }),
+    /Unauthorized/,
+  );
+  const settings = await users.readInstance({ params: { instanceId: instance } });
   assert.equal(settings.billingManaged, false);
   assert.equal(settings.limitBytes, null);
   await billing.releasePlanLimit(instance);

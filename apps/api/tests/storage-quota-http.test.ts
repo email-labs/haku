@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { storageQuotaApi, StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { eq, inArray } from "drizzle-orm";
-import { Effect, Layer, ManagedRuntime, Option, Redacted } from "effect";
+import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -15,15 +15,17 @@ import { storageQuotaHandlers } from "../src/storage-quotas";
 
 const instance = crypto.randomUUID();
 const billingInstance = crypto.randomUUID();
-const secret = Redacted.make("test-storage-secret");
+const secret = Redacted.make("a".repeat(64));
 const registry = registryLayer(await Effect.runPromise(registryUrl));
 const database = ManagedRuntime.make(registry);
 const address = "box+test@example.test";
+const computeRequest = Schema.Struct({ address: Schema.optionalKey(Schema.String) });
 const compute = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(request) {
-    const { address: requested } = await request.json();
+    const body: unknown = await request.json();
+    const { address: requested } = Schema.decodeUnknownSync(computeRequest)(body);
     return requested === undefined || requested === address
       ? Response.json({ usage_bytes: "17" })
       : new Response(null, { status: 404 });
@@ -76,8 +78,8 @@ afterAll(async () => {
 });
 
 const instancePath = (id: string) => `/v1/instances/${id}/storage-quota`;
-const mailPath = (mailbox: string) =>
-  `/v1/instances/${instance}/mail-accounts/${encodeURIComponent(mailbox)}/storage-quota`;
+const mailPath = (mailAccountAddress: string) =>
+  `/v1/instances/${instance}/mail-accounts/${encodeURIComponent(mailAccountAddress)}/storage-quota`;
 const request = (path: string, payload?: object, authorized = true) =>
   app.handler(
     new Request(`http://localhost${path}`, {
@@ -137,4 +139,33 @@ test("quota operations report authorization, validation and missing resources", 
     _tag: "BillingManaged",
     message: "The billing plan manages this Instance storage limit",
   });
+});
+
+test("the Server Command reads quotas with the management listener down", async () => {
+  const command = Bun.spawn(
+    [
+      process.execPath,
+      new URL("../src/storage-quota-command.ts", import.meta.url).pathname,
+      "read",
+      "--instance",
+      instance,
+    ],
+    {
+      env: {
+        ...process.env,
+        HAKU_COMPUTE_URL: compute.url.href,
+        HAKU_CONTROL_PLANE_SECRET: Redacted.value(secret),
+        HAKU_STORAGE_API_URL: "http://127.0.0.1:0",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [status, output, errors] = await Promise.all([
+    command.exited,
+    new Response(command.stdout).text(),
+    new Response(command.stderr).text(),
+  ]);
+  expect(status, errors || output).toBe(0);
+  expect(output).toContain('"usageBytes": "17"');
 });

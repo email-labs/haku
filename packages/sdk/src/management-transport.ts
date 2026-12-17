@@ -1,23 +1,28 @@
-/** Transport shared by every management API client: authorization, redirects, timeout. */
+/** HTTP transport policy shared by the management and billing clients. */
 
-import { Effect, Layer } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { Effect } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
 
 /** How long one management request may take before the client gives up. */
-const requestTimeout = "30 seconds";
+export const requestTimeout = "30 seconds";
 
-/**
- * Runs a management API call with the given authorization layer.
- * Redirects are refused, so a bearer token is never replayed to another origin.
- */
-export function overManagementTransport<A, E, R, Authorization>(
-  call: Effect.Effect<A, E, R>,
-  authorize: Layer.Layer<Authorization>,
-) {
-  return call.pipe(
-    Effect.timeout(requestTimeout),
-    Effect.provide(authorize),
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.provide(FetchHttpClient.layer),
+/** Applies the request deadline and prevents redirects from replaying a bearer token. */
+export function managementTransport(client: HttpClient.HttpClient): HttpClient.HttpClient {
+  return HttpClient.transform(client, (response, request) =>
+    response.pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeoutOrElse({
+        duration: requestTimeout,
+        orElse: () =>
+          Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                description: "The API did not answer in time",
+              }),
+            }),
+          ),
+      }),
+    ),
   );
 }

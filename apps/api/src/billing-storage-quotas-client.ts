@@ -1,6 +1,7 @@
 /** Promise client for the billing integration to set an Instance's plan limit. */
 
 import { runAsPromise } from "@haku/sdk/errors";
+import { managementTransport } from "@haku/sdk/management-transport";
 import { Effect, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
@@ -24,15 +25,12 @@ export function billingStorageQuotaClient(origin: URL, token: string) {
   function send(payload: BillingRequest) {
     return runAsPromise(
       Effect.gen(function* () {
-        const client = yield* HttpApiClient.make(billingStorageQuotaApi, { baseUrl: origin });
+        const client = yield* HttpApiClient.make(billingStorageQuotaApi, {
+          baseUrl: origin,
+          transformClient: managementTransport,
+        });
         return yield* client.billingStorageQuotas.manage({ payload });
-      }).pipe(
-        Effect.timeout("30 seconds"),
-        Effect.provide(authorize),
-        // Refusing redirects keeps the bearer token from being replayed to another origin.
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.provide(FetchHttpClient.layer),
-      ),
+      }).pipe(Effect.provide(authorize), Effect.provide(FetchHttpClient.layer)),
     );
   }
 

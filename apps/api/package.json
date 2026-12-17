@@ -12,7 +12,7 @@
     "domain": "bun src/domain.ts",
     "typecheck": "tsc --noEmit",
     "format:check": "oxfmt --check src drizzle.config.ts package.json tsconfig.json",
-    "lint": "oxlint --type-aware src drizzle.config.ts",
+    "lint": "oxlint --type-aware src tests drizzle.config.ts",
     "serve": "bun src/server.ts",
     "storage-quota": "bun src/storage-quota-command.ts"
   },

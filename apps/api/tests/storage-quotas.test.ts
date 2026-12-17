@@ -13,7 +13,7 @@ const {
   HAKU_TEST_STORAGE_USAGE = "0",
 } = process.env;
 
-test(
+await test(
   "storage limit updates and clears round-trip through the SDK with Compute usage",
   {
     skip:
@@ -29,37 +29,59 @@ test(
         HAKU_SEED_INSTANCE_ID &&
         HAKU_SEED_MAIL_ADDRESS,
     );
-    const sdk = storageQuotaClient(new URL(HAKU_STORAGE_API_URL), HAKU_CONTROL_PLANE_SECRET);
+    const sdk = storageQuotaClient(
+      new URL(HAKU_STORAGE_API_URL),
+      HAKU_CONTROL_PLANE_SECRET,
+    ).storageQuotas;
     const instance = HAKU_SEED_INSTANCE_ID;
     const address = HAKU_SEED_MAIL_ADDRESS;
     try {
-      await sdk.updateInstance(instance, {
-        limitBytes: "9007199254740993",
-        mailAccountDefaultBytes: "1000",
+      await sdk.updateInstance({
+        params: { instanceId: instance },
+        payload: {
+          limitBytes: "9007199254740993",
+          mailAccountDefaultBytes: "1000",
+        },
       });
-      assert.deepEqual(await sdk.readInstance(instance), {
+      assert.deepEqual(await sdk.readInstance({ params: { instanceId: instance } }), {
         limitBytes: "9007199254740993",
         mailAccountDefaultBytes: "1000",
         usageBytes: HAKU_TEST_STORAGE_USAGE,
         billingManaged: false,
       });
-      await sdk.updateMailAccount(instance, address, "0");
-      assert.deepEqual(await sdk.readMailAccount(instance, address), {
+      await sdk.updateMailAccount({
+        params: { instanceId: instance, address },
+        payload: { limitBytes: "0" },
+      });
+      assert.deepEqual(await sdk.readMailAccount({ params: { instanceId: instance, address } }), {
         limitBytes: "0",
         effectiveLimitBytes: "0",
         usageBytes: HAKU_TEST_STORAGE_USAGE,
       });
-      await sdk.updateMailAccount(instance, address, null);
-      assert.deepEqual(await sdk.readMailAccount(instance, address), {
+      await sdk.updateMailAccount({
+        params: { instanceId: instance, address },
+        payload: { limitBytes: null },
+      });
+      assert.deepEqual(await sdk.readMailAccount({ params: { instanceId: instance, address } }), {
         limitBytes: null,
         effectiveLimitBytes: "1000",
         usageBytes: HAKU_TEST_STORAGE_USAGE,
       });
     } finally {
-      await sdk.updateMailAccount(instance, address, null);
-      await sdk.updateInstance(instance, { limitBytes: null, mailAccountDefaultBytes: null });
+      await sdk.updateMailAccount({
+        params: { instanceId: instance, address },
+        payload: { limitBytes: null },
+      });
+      await sdk.updateInstance({
+        params: { instanceId: instance },
+        payload: { limitBytes: null, mailAccountDefaultBytes: null },
+      });
     }
-    assert.equal((await sdk.readInstance(instance)).limitBytes, null);
-    assert.equal((await sdk.readMailAccount(instance, address)).effectiveLimitBytes, null);
+    assert.equal((await sdk.readInstance({ params: { instanceId: instance } })).limitBytes, null);
+    assert.equal(
+      (await sdk.readMailAccount({ params: { instanceId: instance, address } }))
+        .effectiveLimitBytes,
+      null,
+    );
   },
 );

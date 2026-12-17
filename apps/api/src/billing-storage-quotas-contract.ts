@@ -10,10 +10,12 @@ import {
   HttpApiSecurity,
 } from "effect/http-api";
 
-import { instanceId, limitBytes, storageQuotaUpdated } from "@haku/contract/storage-quotas";
+import { instanceId, limitBytes, ServerError, Unavailable } from "@haku/contract/storage-quotas";
 
 /** Billing endpoint shared by the client and server. */
 export const billingStorageQuotasPath = "/v1/billing/storage-quotas";
+
+const storageQuotaUpdated = Schema.Struct({ updated: Schema.Literal(true) });
 
 /** Operations the billing integration can perform on an Instance. */
 export const billingStorageQuotaRequest = Schema.Union([
@@ -39,7 +41,7 @@ export const billingStorageQuotaApi = HttpApi.make("hakuBilling").add(
     HttpApiEndpoint.post("manage", billingStorageQuotasPath, {
       payload: billingStorageQuotaRequest,
       success: storageQuotaUpdated,
-      error: [HttpApiError.BadRequest, HttpApiError.NotFound, HttpApiError.InternalServerError],
+      error: [HttpApiError.BadRequest, HttpApiError.NotFound, ServerError, Unavailable],
     }).middleware(BillingAuthorization),
   ),
 );

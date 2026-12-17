@@ -1,5 +1,6 @@
 /** First-startup Storage Quota setup: flags, prompt answers and unattended runs. */
 
+import assert from "node:assert/strict";
 import { expect, test } from "bun:test";
 import { ConfigProvider, Effect } from "effect";
 
@@ -77,17 +78,21 @@ test("a flag skips only its own question", async () => {
 test("an unattended first startup without limits fails and says how to set them", async () => {
   const { terminal, questions } = scripted([], false);
   const failure = resolve({ flags: {}, firstStartup: true, terminal });
-  await expect(failure).rejects.toThrow("--limit (HAKU_SEED_STORAGE_LIMIT)");
-  await expect(failure).rejects.toThrow("--mail-account-default");
-  await expect(failure).rejects.toThrow("unlimited");
+  await assert.rejects(failure, /--limit \(HAKU_SEED_STORAGE_LIMIT\)/);
+  await assert.rejects(failure, /--mail-account-default/);
+  await assert.rejects(failure, /unlimited/);
   expect(questions).toEqual([]);
 });
 
 test("an unattended first startup names only the limit it was not given", async () => {
   const { terminal } = scripted([], false);
   const failure = resolve({ flags: { limit: "10GiB" }, firstStartup: true, terminal });
-  await expect(failure).rejects.toThrow("--mail-account-default");
-  await expect(failure).rejects.not.toThrow("--limit (");
+  await assert.rejects(failure, /--mail-account-default/);
+  await assert.rejects(failure, (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.doesNotMatch(error.message, /--limit \(/);
+    return true;
+  });
 });
 
 test("an unattended first startup succeeds when both limits are given, even as unlimited", async () => {
@@ -122,12 +127,14 @@ test("flags still apply when the Instance already exists", async () => {
 
 test("a malformed flag fails instead of prompting", async () => {
   const { terminal, questions } = scripted([]);
-  await expect(
+  await assert.rejects(
     resolve({ flags: { limit: "plenty" }, firstStartup: true, terminal }),
-  ).rejects.toThrow("--limit must be a size");
-  await expect(
+    /--limit must be a size/,
+  );
+  await assert.rejects(
     resolve({ flags: { limit: "9223372036854775808" }, firstStartup: true, terminal }),
-  ).rejects.toThrow("--limit");
+    /--limit/,
+  );
   expect(questions).toEqual([]);
 });
 
@@ -138,8 +145,9 @@ test("seed flags are read with the Storage Quota CLI's option names", async () =
     ),
   ).toEqual({ limit: "unlimited", mailAccountDefault: "1GiB" });
   expect(await Effect.runPromise(parseStorageFlags([]))).toEqual({});
-  await expect(Effect.runPromise(parseStorageFlags(["--limits", "1"]))).rejects.toThrow(
-    "Unknown or malformed option",
+  await assert.rejects(
+    Effect.runPromise(parseStorageFlags(["--limits", "1"])),
+    /Unknown or malformed option/,
   );
 });
 

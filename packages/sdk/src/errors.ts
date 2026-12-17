@@ -2,6 +2,8 @@
 
 import { Effect } from "effect";
 
+import { requestTimeout } from "./management-transport";
+
 /** The request was malformed or named a value the API refuses. */
 export class BadRequestError extends Error {
   override readonly name = "BadRequestError";
@@ -32,8 +34,23 @@ export class ServerError extends Error {
   override readonly name = "ServerError";
 }
 
+/** Failure tags understood at the SDK's Promise boundary. */
+export type ClientFailure = {
+  readonly _tag:
+    | "BadRequest"
+    | "Unauthorized"
+    | "BillingManaged"
+    | "NotFound"
+    | "Unavailable"
+    | "TimeoutError"
+    | "HttpClientError"
+    | "ServerError"
+    | "SchemaError";
+  readonly message?: unknown;
+};
+
 /** Turns the failure of an Effect operation into the error a Promise client rejects with. */
-function rejection(failure: { readonly _tag: string; readonly message?: unknown }): Error {
+function rejection(failure: ClientFailure): Error {
   switch (failure._tag) {
     case "BadRequest":
       return new BadRequestError("The request was refused as malformed");
@@ -51,14 +68,17 @@ function rejection(failure: { readonly _tag: string; readonly message?: unknown 
       return new UnavailableError("The management API did not answer in time");
     case "HttpClientError":
       return new UnavailableError("The management API could not be reached");
-    default:
+    case "SchemaError":
+    case "ServerError":
       return new ServerError("The management API failed or answered unreadably");
   }
 }
 
 /** Runs an Effect operation as a Promise that rejects only with this module's errors. */
-export function runAsPromise<A, E extends { readonly _tag: string; readonly message?: unknown }>(
+export function runAsPromise<A, E extends ClientFailure>(
   operation: Effect.Effect<A, E>,
 ): Promise<A> {
-  return Effect.runPromise(Effect.mapError(operation, rejection));
+  return Effect.runPromise(
+    operation.pipe(Effect.timeout(requestTimeout), Effect.mapError(rejection)),
+  );
 }
