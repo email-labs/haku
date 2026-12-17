@@ -471,13 +471,14 @@ async fn advertise_starttls<S: AsyncBufRead + AsyncWrite + Unpin>(
 #[tokio::test]
 async fn starttls_accepts_an_untrusted_certificate_and_uses_encrypted_capabilities()
 -> anyhow::Result<()> {
-    use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+    use rustls::{ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer};
     use tokio_rustls::TlsAcceptor;
 
     let (relay, receiver, _fallback) = two_candidates().await?;
     let identity = rcgen::generate_simple_self_signed(vec!["other-host.test".to_owned()])?;
     let tls = TlsAcceptor::from(Arc::new(
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(
                 vec![identity.cert.der().clone()],

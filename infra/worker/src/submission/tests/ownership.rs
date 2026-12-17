@@ -16,7 +16,7 @@ use haku_jobs::{
     test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use haku_telemetry::redact::ReplyStage;
-use rustls::{RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer};
+use rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer};
 use serde_json::json;
 use sqlx::types::Json;
 use tokio::{
@@ -363,7 +363,8 @@ fn smtp_tls() -> Result<(TlsAcceptor, RootCertStore)> {
     let certificate = identity.cert.der().clone();
     let mut roots = RootCertStore::empty();
     roots.add(certificate.clone())?;
-    let server = ServerConfig::builder()
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate],
