@@ -21,14 +21,11 @@ use haku_contract::{
     RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RecipientCheck, STORAGE_QUOTA_SCOPE_HEADER,
     parse_recipients,
 };
-use haku_core::{
-    email_address::EmailAddress,
-    message::MessageId,
-    storage_quota::{StorageLimits, exceeds_storage_limit},
-};
+use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
 use haku_storage::{
-    DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, StorageQuotaScope,
+    DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, RecipientStorageEstimate,
+    StorageQuotaScope,
 };
 use mail_parser::MessageParser;
 
@@ -49,47 +46,39 @@ pub(crate) async fn check_recipient(
             storage_limits: StorageLimits::default(),
         }));
     };
-    let used = compute
-        .databases
-        .mail_account_storage_usage(instance_id, &request.address)
-        .await
-        .map_err(|cause| internal_error_caused_by("cannot look up a recipient", cause))?;
-    let Some(used) = used else {
-        return Ok(Json(CheckRecipientResponse {
-            recipient: RecipientCheck::UnknownMailAccount,
-            instance_id: Some(instance_id.into()),
-            storage_limits: StorageLimits::default(),
-        }));
-    };
     let limits = storage_limits(&compute.registry, instance_id, &request.address).await?;
-    let recipient = if request
-        .declared_size
-        .zip(limits.mail_account)
-        .is_some_and(|(size, limit)| exceeds_storage_limit(used, size, limit))
-    {
-        RecipientCheck::MailAccountOverStorageQuota
-    } else if let Some((size, limit)) = request.declared_size.zip(limits.instance) {
-        let now =
-            received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
-        let used = compute
-            .databases
-            .instance_storage_usage(instance_id, now)
-            .await
-            .map_err(|cause| {
-                internal_error_caused_by("cannot read instance storage usage", cause)
-            })?;
-        if exceeds_storage_limit(used, size, limit) {
-            RecipientCheck::InstanceOverStorageQuota
-        } else {
-            RecipientCheck::Accepted
+    let now =
+        received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
+    let estimate = compute
+        .databases
+        .estimate_recipient_storage(
+            instance_id,
+            &request.address,
+            limits,
+            request.declared_size,
+            now,
+        )
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot estimate recipient storage", cause))?;
+    let recipient = match estimate {
+        RecipientStorageEstimate::UnknownMailAccount => RecipientCheck::UnknownMailAccount,
+        RecipientStorageEstimate::Fits => RecipientCheck::Accepted,
+        RecipientStorageEstimate::Exceeds(StorageQuotaScope::MailAccount) => {
+            RecipientCheck::MailAccountOverStorageQuota
         }
+        RecipientStorageEstimate::Exceeds(StorageQuotaScope::Instance) => {
+            RecipientCheck::InstanceOverStorageQuota
+        }
+    };
+    let storage_limits = if recipient == RecipientCheck::UnknownMailAccount {
+        StorageLimits::default()
     } else {
-        RecipientCheck::Accepted
+        limits
     };
     Ok(Json(CheckRecipientResponse {
         recipient,
         instance_id: Some(instance_id.into()),
-        storage_limits: limits,
+        storage_limits,
     }))
 }
 
@@ -1031,5 +1020,181 @@ pub(crate) mod tests {
             "{stored_text}"
         );
         Ok(())
+    }
+
+    /// Storage Quota refusals Compute gives the edge before and during delivery.
+    mod recipient_storage {
+        use std::{net::SocketAddr, sync::Arc};
+
+        use haku_auth::dns::testing::FakeDns;
+        use haku_storage::InstanceId;
+        use secrecy::SecretString;
+        use sqlx::postgres::PgPoolOptions;
+        use uuid::Uuid;
+
+        use crate::{
+            Compute, router,
+            tests::{EDGE_HOSTNAME, post},
+        };
+
+        const DOMAIN: &str = "example.test";
+        const INSTANCE: Uuid = Uuid::from_u128(1);
+
+        /// A Compute whose registry is a test PostgreSQL with an empty routing table, or `None`
+        /// when no test registry is configured.
+        async fn registry_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
+            let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+                return Ok(None);
+            };
+            let (directory, compute) = super::test_compute(1024).await?;
+            let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
+            compute.registry = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&url)
+                .await?;
+            sqlx::raw_sql(
+                "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
+                 CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
+            )
+            .execute(&compute.registry)
+            .await?;
+            Ok(Some((directory, compute)))
+        }
+
+        async fn serve(compute: Arc<Compute>) -> anyhow::Result<SocketAddr> {
+            let application = router(
+                compute,
+                FakeDns::default(),
+                EDGE_HOSTNAME.to_owned(),
+                SecretString::from("c".repeat(64)),
+                SecretString::from("e".repeat(64)),
+                SecretString::from("a".repeat(64)),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            tokio::spawn(async move { axum::serve(listener, application).await });
+            Ok(address)
+        }
+
+        async fn seed_recipient_storage(
+            compute: &Compute,
+            address: &haku_core::email_address::EmailAddress,
+        ) -> anyhow::Result<i64> {
+            use haku_core::storage_quota::StorageLimits;
+
+            let instance = InstanceId::from(INSTANCE);
+            compute
+                .databases
+                .create_mail_account(instance, address, "hash")
+                .await?;
+            let bytes = b"Subject: quota test\r\n\r\nBody\r\n";
+            let message = crate::delivery::new_message(
+                uuid::Uuid::from_u128(2).into(),
+                haku_storage::MessageObjectKey::of(bytes),
+                haku_storage::DeliveryFingerprint::of(bytes),
+                bytes,
+                1_796_589_121,
+            );
+            compute
+                .databases
+                .deliver_message(instance, address, &message, StorageLimits::default())
+                .await?;
+
+            let account = compute
+                .databases
+                .mail_account_credential(instance, address)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("mail account exists"))?;
+            // Only the upload with no other reference should stop counting at expiry.
+            for uploaded in [bytes.as_slice(), b"expired upload"] {
+                compute
+                    .databases
+                    .record_upload(
+                        instance,
+                        &account.id,
+                        &haku_storage::MessageObjectKey::of(uploaded),
+                        u64::try_from(uploaded.len())?,
+                        "application/octet-stream",
+                        1,
+                        StorageLimits::default(),
+                    )
+                    .await?;
+            }
+
+            Ok(i64::try_from(bytes.len())?)
+        }
+
+        #[tokio::test]
+        async fn recipient_check_applies_configured_storage_limits() -> anyhow::Result<()> {
+            use haku_contract::RecipientCheck::{
+                Accepted, InstanceOverStorageQuota, MailAccountOverStorageQuota,
+            };
+
+            let Some((_directory, compute)) = registry_compute().await? else {
+                return Ok(());
+            };
+            sqlx::raw_sql(
+                "CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL);
+                 CREATE TEMP TABLE mail_account_storage_limits
+                   (LIKE public.mail_account_storage_limits INCLUDING ALL);",
+            )
+            .execute(&compute.registry)
+            .await?;
+            sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
+                .bind(DOMAIN)
+                .bind(INSTANCE)
+                .execute(&compute.registry)
+                .await?;
+            sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+                .bind(INSTANCE)
+                .execute(&compute.registry)
+                .await?;
+
+            let address = "full@example.test".parse()?;
+            let size = seed_recipient_storage(&compute, &address).await?;
+            let registry = compute.registry.clone();
+            let server = serve(Arc::new(compute)).await?;
+            for (account_limit, instance_limit, declared_size, expected) in [
+                (Some(size - 1), None, None, MailAccountOverStorageQuota),
+                (Some(size), None, Some(1), MailAccountOverStorageQuota),
+                (None, Some(size - 1), None, InstanceOverStorageQuota),
+                (None, Some(size), Some(1), InstanceOverStorageQuota),
+                (
+                    Some(size - 1),
+                    Some(size - 1),
+                    None,
+                    MailAccountOverStorageQuota,
+                ),
+                (Some(size), Some(size), None, Accepted),
+                (Some(size + 1), Some(size + 1), Some(1), Accepted),
+                (None, None, Some(u64::MAX), Accepted),
+            ] {
+                sqlx::query(
+                    "UPDATE instances SET mail_account_storage_default_bytes = $1, storage_limit = $2",
+                )
+                .bind(account_limit)
+                .bind(instance_limit)
+                .execute(&registry)
+                .await?;
+                let request = haku_contract::CheckRecipientRequest {
+                    address: address.clone(),
+                    declared_size,
+                };
+                let response = post(
+                    server,
+                    haku_contract::CHECK_RECIPIENT_PATH,
+                    Some(&"e".repeat(64)),
+                    Some(&serde_json::to_string(&request)?),
+                )
+                .await?;
+                assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+                let (_, body) = response
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| anyhow::anyhow!("Compute returned no body"))?;
+                let response: haku_contract::CheckRecipientResponse = serde_json::from_str(body)?;
+                assert_eq!(response.recipient, expected, "{request:?}");
+            }
+            Ok(())
+        }
     }
 }

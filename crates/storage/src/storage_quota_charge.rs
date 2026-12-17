@@ -1,10 +1,14 @@
-//! Storage Quota decisions for additions made by guarded writes.
+//! Storage Quota estimates and decisions for additions made by guarded writes.
 
-use haku_core::storage_quota::{StorageLimits, exceeds_storage_limit};
+use haku_core::{
+    email_address::EmailAddress,
+    storage_quota::{StorageLimits, exceeds_storage_limit},
+};
 use sqlx::SqliteConnection;
 
 use crate::{
-    MessageObjectKey, StorageQuotaScope,
+    InstanceDatabases, InstanceId, MessageObjectKey, ReadStorageUsageError, StorageQuotaScope,
+    delivery::counter_u64,
     storage_usage::{
         live_instance_storage_usage, mail_account_exceeded, message_object_storage_growth,
     },
@@ -107,4 +111,75 @@ pub(crate) async fn charge_growth(
         return Ok(Err(StorageQuotaScope::Instance));
     }
     Ok(Ok(added))
+}
+
+/// The outcome of estimating a recipient's Storage Quotas.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecipientStorageEstimate {
+    /// The Mail Account does not exist in the Instance.
+    UnknownMailAccount,
+    /// The estimated addition fits both Storage Quotas.
+    Fits,
+    /// The estimated addition would exceed a Storage Quota.
+    Exceeds(StorageQuotaScope),
+}
+
+impl InstanceDatabases {
+    /// Estimates whether a recipient can store the declared message size.
+    ///
+    /// An absent size counts as zero. The estimate assumes a new Message Object
+    /// and gives the Mail Account limit precedence. The guarded write checks again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or read.
+    pub async fn estimate_recipient_storage(
+        &self,
+        instance_id: InstanceId,
+        address: &EmailAddress,
+        limits: StorageLimits,
+        declared_size: Option<u64>,
+        now: i64,
+    ) -> Result<RecipientStorageEstimate, ReadStorageUsageError> {
+        let mut connection = self.open(instance_id).await?;
+        // Subtract an object's bytes only if expiring uploads would drop every reference.
+        let usage = sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT storage_usage, CASE WHEN ? THEN (
+                SELECT bytes - COALESCE((
+                    SELECT SUM(size) FROM message_object_references AS objects
+                    JOIN (
+                        SELECT blob_id, COUNT(*) AS expired_count
+                        FROM uploads WHERE expires_at <= ? GROUP BY blob_id
+                    ) AS expired ON expired.blob_id = objects.message_object
+                    WHERE objects.reference_count = expired.expired_count
+                ), 0) FROM instance_storage_usage
+             ) END FROM mail_accounts WHERE address = ?",
+        )
+        .bind(limits.instance.is_some())
+        .bind(now)
+        .bind(address.as_str())
+        .fetch_optional(&mut connection)
+        .await?;
+        let Some((account_used, instance_used)) = usage else {
+            return Ok(RecipientStorageEstimate::UnknownMailAccount);
+        };
+
+        let added = declared_size.unwrap_or(0);
+        if let Some(limit) = limits.mail_account
+            && exceeds_storage_limit(counter_u64(account_used)?, added, limit)
+        {
+            return Ok(RecipientStorageEstimate::Exceeds(
+                StorageQuotaScope::MailAccount,
+            ));
+        }
+        if let Some(limit) = limits.instance {
+            let used = instance_used.ok_or(sqlx::Error::RowNotFound)?;
+            if exceeds_storage_limit(counter_u64(used)?, added, limit) {
+                return Ok(RecipientStorageEstimate::Exceeds(
+                    StorageQuotaScope::Instance,
+                ));
+            }
+        }
+        Ok(RecipientStorageEstimate::Fits)
+    }
 }
