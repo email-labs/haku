@@ -61,8 +61,8 @@ An Effect keeps its services, interruption and typed errors only while it stays 
 
 - the management API's HttpApi handlers,
 - the management API server's `error` callback, which logs a failure that escaped the handlers,
-- the CLI's entry point,
-- the control plane's seed, registry migration and sending command runner,
+- the developer CLI's entry point,
+- the Server Commands' runner (which also runs registry migrations and `seed`),
 - the adapter that mounts Better Auth as a request handler,
 - the Promise methods of the SDK's public client.
 
@@ -72,7 +72,9 @@ Enforced by: `@effect/tsgo` (`runEffectInsideEffect`), and review against this l
 
 ## Effect does not leak into the SDK's public API
 
-`packages/sdk` is used by applications that may know nothing about Effect. Its main export is a client whose methods return Promises and reject with error classes that callers can check with `instanceof`. The Effect client, derived from the same HttpApi declaration, is a separate export that the CLI and Effect users import by name. No Effect type appears in the main export's signatures.
+`packages/sdk` is used by applications that may know nothing about Effect. Its main export is a client whose methods return Promises and reject with error classes that callers can check with `instanceof`. The Effect client, inferred from the HttpApi declaration in `packages/contract` with `HttpApiClient.make`, is a separate export that the CLI and Effect users import by name. No Effect type appears in the main export's signatures.
+
+The Promise client is derived from the Effect client generically, with one typed wrapper that turns each endpoint into a Promise method and maps its errors to the error classes, never written by hand per resource. Its request and response types are exported as plain type aliases, so an endpoint added to the contract appears in the Promise client with no SDK change, and no type is written twice.
 
 Enforced by: review, and a type test of the main export.
 
