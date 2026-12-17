@@ -9,7 +9,7 @@ The top-level owner of **Instances**, owned by the **User** it belongs to (the *
 _Avoid_: Team, workspace, tenant
 
 **User**:
-A person who signs in to the console, API or CLI to manage the **Organizations** they own.
+A person who signs in to the console, API or **CLI** to manage the **Organizations** they own.
 _Avoid_: Member, account
 
 **Instance**:
@@ -17,7 +17,7 @@ An independent email environment owned by an **Organization**, with its own **Do
 _Avoid_: Server, tenant, environment
 
 **Control Plane**:
-The console, management API, CLI and SDK, through which **Users** manage **Organizations**, **Instances**, **Domains** and **Mail Accounts**.
+The console, management API, **CLI** and SDK, through which **Users** manage **Organizations**, **Instances**, **Domains** and **Mail Accounts**.
 _Avoid_: Product layer, management layer, dashboard
 
 **Platform Registry**:
@@ -43,6 +43,14 @@ _Avoid_: Notification email, system mail
 **Sign-in Link**:
 A single-use, expiring URL that signs a **User** in once they confirm it, either emailed to them or issued by an **Administrator**.
 _Avoid_: Magic link, login link
+
+**CLI**:
+The command-line program a **User** runs on their own machine to call the management API through `@haku/sdk`.
+_Avoid_: Server Command, operator CLI
+
+**Server Command**:
+A `haku` command run inside the `api` image, in-process, with no HTTP request; shell access to the container authorizes it.
+_Avoid_: Operator command, CLI
 
 ## Mail
 

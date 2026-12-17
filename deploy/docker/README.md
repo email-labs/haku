@@ -92,8 +92,8 @@ Organization creation and default Storage Quotas need no restart: the
 Administrator changes them on the console's Settings page.
 
 Before setup, each start of `api` logs a new setup link, replacing the previous
-one; find it with `docker compose logs api`. Run the `haku` commands in the
-`api` image for headless setup, fresh setup links and lockout recovery:
+one; find it with `docker compose logs api`. Run the Server Commands (`haku`) in
+the `api` image for headless setup, fresh setup links and lockout recovery:
 
 ```sh
 docker compose exec api haku setup
