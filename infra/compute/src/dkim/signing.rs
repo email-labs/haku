@@ -4,17 +4,11 @@ use haku_auth::dkim::{
     KeyBinding, SealedPrivateKey, SelectorName, open_private_key, signature_header,
 };
 use haku_core::submission::{PREPARED_MESSAGE_OVERHEAD, SubmissionRejection};
+use haku_jobs::activation::ConnectionKind;
 use haku_protocol::submission::PreparedMessage;
 use haku_storage::{ActiveSelector, DkimMode, InstanceId};
 
 use crate::Compute;
-
-/// The connection kind used to decide whether Compute must sign.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConnectionKind {
-    ExternalSmtp,
-    HakuRelay,
-}
 
 /// The exact bytes and delivery metadata stored for an outbound Message.
 pub(crate) struct PreparedOutbound {

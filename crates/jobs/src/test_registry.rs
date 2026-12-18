@@ -1,4 +1,4 @@
-//! A private `jobs` queue on the test Registry, shared by the claim tests.
+//! A private Job queue on the test Registry, shared by the publication and claim tests.
 
 use std::future::Future;
 
@@ -13,8 +13,8 @@ pub(crate) const WINDOW_SECONDS: u32 = 3600;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Runs `test` against an empty `jobs` table that no other test can see, and drops it afterwards
-/// even when the test fails or panics. Does nothing without `HAKU_TEST_REGISTRY_URL`.
+/// Runs `test` against private Job tables and drops them even when the test fails or panics.
+/// Does nothing without `HAKU_TEST_REGISTRY_URL`.
 pub(crate) async fn with_private_jobs<F, Fut>(test: F) -> Result<()>
 where
     F: FnOnce(PgPool) -> Fut,
@@ -33,9 +33,12 @@ where
         PgPool::connect_with(options.options([("search_path", format!("{schema},public"))]))
             .await?;
     // A spawned task turns a panic into an error, so the cleanup below always runs.
-    let result = match sqlx::query("CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL)")
-        .execute(&registry)
-        .await
+    let result = match sqlx::raw_sql(
+        "CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL);
+         CREATE TABLE completed_jobs (LIKE public.completed_jobs INCLUDING ALL);",
+    )
+    .execute(&registry)
+    .await
     {
         Ok(_) => tokio::spawn(test(registry.clone()))
             .await

@@ -4,6 +4,7 @@ pub mod activation;
 pub mod authority;
 mod claims;
 
+pub mod outbox;
 pub mod progress;
 pub mod retry;
 pub mod submission;

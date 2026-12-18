@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{claims::owns_domain, progress::Diagnostic};
 
 mod claims;
+pub mod producer;
 
 /// Default live claim duration in seconds.
 pub const CLAIM_SECONDS: u64 = 120;

@@ -154,11 +154,18 @@ pub(crate) async fn owns_domain(
     domain: &str,
     instance: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let owner: Option<Uuid> = sqlx::query_scalar("SELECT lock_sending_domain($1)")
+    Ok(lock_domain(tx, domain).await? == Some(instance))
+}
+
+/// Locks the Domain's current owner without requiring write access to Domain routes.
+pub(crate) async fn lock_domain(
+    tx: &mut Transaction<'_, Postgres>,
+    domain: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT lock_sending_domain($1)")
         .bind(domain)
         .fetch_one(&mut **tx)
-        .await?;
-    Ok(owner == Some(instance))
+        .await
 }
 
 #[cfg(test)]

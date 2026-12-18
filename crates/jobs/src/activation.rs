@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use haku_core::submission::SubmissionRejection;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use sqlx::{PgPool, types::Json};
@@ -15,6 +16,27 @@ type ActivationRow = (String, Uuid, i64, String, Json<Value>, String, String);
 #[derive(Debug, thiserror::Error)]
 #[error("Sending Activation registry operation failed")]
 pub struct ActivationRegistryError(#[from] sqlx::Error);
+
+/// A Sending Connection kind stored in the Platform Registry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectionKind {
+    /// Authenticated external SMTP.
+    ExternalSmtp,
+    /// Haku's direct-to-MX Relay.
+    HakuRelay,
+}
+
+impl ConnectionKind {
+    pub(crate) fn from_registry(kind: &str) -> Result<Self, sqlx::Error> {
+        match kind {
+            "external_smtp" => Ok(Self::ExternalSmtp),
+            "haku_relay" => Ok(Self::HakuRelay),
+            _ => Err(sqlx::Error::Protocol(
+                "unknown Sending Connection kind".to_owned(),
+            )),
+        }
+    }
+}
 
 /// What Worker found when it compared a stored Sending Activation with its loaded connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,7 +123,7 @@ impl From<Verification> for Readiness {
 
 /// Reads one Domain's readiness under the Instance that owns it.
 ///
-/// This is the decision Compute makes before it accepts a Submission, and `sending status` shows.
+/// `sending status` shows this decision. [`submission_connection`] applies it to a Submission.
 ///
 /// # Errors
 ///
@@ -120,12 +142,51 @@ pub async fn readiness(
     .await?;
     match view {
         None => Ok(Readiness::NoActivation),
-        Some(text) => Readiness::from_view(&text).ok_or_else(|| {
-            ActivationRegistryError(sqlx::Error::Protocol(
-                "unknown Sending Activation readiness".to_owned(),
-            ))
-        }),
+        Some(text) => Readiness::from_view(&text).ok_or_else(unknown_readiness),
     }
+}
+
+/// Reads a Domain's Submission readiness and verified connection kind from one snapshot.
+///
+/// A Domain that is not ready gives the rejection that names its [`Readiness`].
+///
+/// # Errors
+///
+/// Returns an error when the registry query fails or its values cannot be decoded.
+pub async fn submission_connection(
+    registry: &PgPool,
+    domain: &str,
+    instance_id: Uuid,
+) -> Result<Result<ConnectionKind, SubmissionRejection>, ActivationRegistryError> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT v.readiness, a.connection_kind::text
+         FROM sending_readiness v
+         JOIN sending_activations a USING (domain, instance_id)
+         JOIN domain_routes r USING (domain, instance_id)
+         WHERE v.domain = $1 AND v.instance_id = $2",
+    )
+    .bind(domain)
+    .bind(instance_id)
+    .fetch_optional(registry)
+    .await?;
+    let Some((text, kind)) = row else {
+        return Ok(Err(SubmissionRejection::NoActivation));
+    };
+    let rejection = match Readiness::from_view(&text).ok_or_else(unknown_readiness)? {
+        Readiness::Ready => return Ok(Ok(ConnectionKind::from_registry(&kind)?)),
+        Readiness::NoActivation => SubmissionRejection::NoActivation,
+        Readiness::NotVerified => SubmissionRejection::NotVerified,
+        Readiness::MissingConnection => SubmissionRejection::MissingConnection,
+        Readiness::SettingsMismatch => SubmissionRejection::SettingsMismatch,
+        Readiness::SecretMismatch => SubmissionRejection::SecretMismatch,
+    };
+    Ok(Err(rejection))
+}
+
+fn unknown_readiness() -> ActivationRegistryError {
+    ActivationRegistryError(sqlx::Error::Protocol(
+        "unknown Sending Activation readiness".to_owned(),
+    ))
 }
 
 /// A Sending Connection as Worker loaded it at startup.
