@@ -13,8 +13,9 @@ await test("billing has its own OpenAPI document, absent from the management sna
   assert.deepEqual(Object.keys(billing.paths), ["/v1/billing/storage-quotas"]);
 
   const errors = billing.paths["/v1/billing/storage-quotas"]?.post?.responses;
-  assert.equal(errors?.[500]?.description, "ServerError");
-  assert.equal(errors?.[503]?.description, "Unavailable");
+  for (const status of [400, 401, 404, 500, 503]) {
+    assert.deepEqual(Object.keys(errors?.[status]?.content ?? {}), ["application/problem+json"]);
+  }
 
   const management = readFileSync(
     new URL("../../../packages/contract/openapi.json", import.meta.url),

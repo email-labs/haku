@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { NotFound } from "@haku/contract/problems";
 import { Effect } from "effect";
-import { HttpApiError } from "effect/http-api";
 
 import { NotFoundError, UnavailableError } from "../src/errors";
 import { promiseClient } from "../src/promise-client";
@@ -11,7 +11,7 @@ import { promiseClient } from "../src/promise-client";
 const effects = {
   example: {
     echo: (value: string) => Effect.succeed({ value }),
-    missing: () => Effect.fail(new HttpApiError.NotFound()),
+    missing: () => Effect.fail(new NotFound()),
     timeout: () => Effect.never.pipe(Effect.timeout(0)),
   },
 };

@@ -227,7 +227,7 @@ The hosts that make the final outbound SMTP connections for **Worker**.
 _Avoid_: Mail transfer agent, smart host
 
 **Request ID**:
-The ID **Edge** gives each call it makes to **Compute**, which **Compute** logs so one request can be followed across both services.
+The ID of one HTTP request, logged so the request can be followed. **Edge** gives one to each call it makes to **Compute**, and the **Management API** gives one to each request it receives and returns it in `X-Request-Id`.
 
 **Event name**:
 The stable dot-delimited name in the `event` field of an operational log line, such as `job.claimed`.

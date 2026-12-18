@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { storageQuotaApi, StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 
 import { storageQuotaEffects } from "../src/storage-quotas-effect";
 
@@ -50,13 +50,10 @@ async function answering(status: number, body: unknown) {
   const server: Server = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
     seen.push(request.headers.authorization);
-    if (body === undefined) {
-      response.writeHead(status);
-      response.end();
-    } else {
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(body));
-    }
+    response.writeHead(status, {
+      "content-type": status < 400 ? "application/json" : "application/problem+json",
+    });
+    response.end(JSON.stringify(body));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -66,19 +63,35 @@ async function answering(status: number, body: unknown) {
   return { origin, seen, requests, close };
 }
 
+const problem = (name: string, status: number) => ({
+  type: `https://haku.example/problems/${name}`,
+  status,
+  title: "A title the client does not rely on",
+});
+
 const refusals: [string, number, unknown, new (message: string) => Error][] = [
-  ["a malformed request", 400, { _tag: "BadRequest" }, BadRequestError],
-  ["an empty validation error", 400, undefined, BadRequestError],
-  ["a refused token", 401, { _tag: "Unauthorized" }, UnauthorizedError],
   [
-    "a billing-managed limit",
-    403,
-    { _tag: "BillingManaged", message: "billing" },
-    BillingManagedError,
+    "a malformed request",
+    400,
+    {
+      type: "about:blank",
+      status: 400,
+      title: "Bad Request",
+      errors: [{ path: ["payload", "limitBytes"], message: "Expected a byte count" }],
+    },
+    BadRequestError,
   ],
-  ["an unknown Instance", 404, { _tag: "NotFound" }, NotFoundError],
-  ["a failing API", 500, { _tag: "ServerError" }, ServerError],
-  ["an unavailable dependency", 503, { _tag: "Unavailable" }, UnavailableError],
+  ["a refused token", 401, problem("unauthorized", 401), UnauthorizedError],
+  ["a billing-managed limit", 403, problem("billing-managed", 403), BillingManagedError],
+  ["an unknown Instance", 404, problem("not-found", 404), NotFoundError],
+  ["a failing API", 500, problem("server-error", 500), ServerError],
+  [
+    "an answer the API could not encode",
+    500,
+    { type: "about:blank", status: 500, title: "Internal Server Error" },
+    ServerError,
+  ],
+  ["an unavailable dependency", 503, problem("unavailable", 503), UnavailableError],
 ];
 
 for (const [label, status, body, expected] of refusals) {
@@ -176,8 +189,9 @@ await test("the Effect client round-trips each declared quota operation", async 
     HttpApiBuilder.layer(storageQuotaApi).pipe(
       Layer.provide(handlers),
       Layer.provideMerge(
-        Layer.merge(
+        Layer.mergeAll(
           HttpServer.layerServices,
+          HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
           Layer.succeed(StorageQuotaAuthorization, {
             bearer: (response, { credential }) => {
               assert.equal(Redacted.value(credential), "secret");

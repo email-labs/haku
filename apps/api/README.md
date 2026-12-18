@@ -203,6 +203,11 @@ the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
 and `ServerError`), which callers check with `instanceof`. The Effect client is
 `@haku/sdk/storage-quotas-effect`.
 
+Every error is an `application/problem+json` body, and callers tell errors apart
+by its `type`. A malformed request answers `400` with each invalid field under
+`errors`. Every response has an `X-Request-Id` header, which the API's log lines
+repeat as `request_id`.
+
 ### Billing-managed Instance limits
 
 On Haku Cloud the billing plan sets the Instance limit. Set
@@ -222,5 +227,5 @@ token. Its schema is at `/billing/openapi.json`.
 | `releasePlanLimit` with `instanceId` | Clears the marker and keeps the limit, so Users can change it |
 
 While the marker is set, `updateInstance` with a `limitBytes`, even beside a
-Mail Account default, fails with `BillingManaged` (HTTP 403), which the SDK rejects as `BillingManagedError`. Registry triggers
+Mail Account default, fails with the `billing-managed` problem (HTTP 403), which the SDK rejects as `BillingManagedError`. Registry triggers
 on `instances` tell Edge about the new limit.
