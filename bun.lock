@@ -74,6 +74,19 @@
         "typescript": "^6.0.0",
       },
     },
+    "packages/id": {
+      "name": "@haku/id",
+      "dependencies": {
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/node": "^24.0.0",
+        "oxfmt": "0.82.0",
+        "oxlint": "1.97.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "^6.0.0",
+      },
+    },
     "packages/sdk": {
       "name": "@haku/sdk",
       "dependencies": {
@@ -331,6 +344,8 @@
     "@haku/api": ["@haku/api@workspace:apps/api"],
 
     "@haku/contract": ["@haku/contract@workspace:packages/contract"],
+
+    "@haku/id": ["@haku/id@workspace:packages/id"],
 
     "@haku/sdk": ["@haku/sdk@workspace:packages/sdk"],
 

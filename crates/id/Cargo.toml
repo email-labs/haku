@@ -1,0 +1,26 @@
+[package]
+name = "haku-id"
+version = "0.1.0"
+description = "Haku's prefixed TypeID identifiers and the registry of their prefixes"
+edition.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["generate"]
+# Minting new IDs reads the clock and the system's random source, which the
+# portable crates leave to their hosts (ADR 0004).
+generate = ["uuid/v7"]
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

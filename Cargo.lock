@@ -827,6 +827,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "haku-id"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "haku-jobs"
 version = "0.1.0"
 dependencies = [
