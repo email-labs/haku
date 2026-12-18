@@ -37,7 +37,7 @@ export class ServerError extends Error {
 /** Failure tags understood at the SDK's Promise boundary. */
 export type ClientFailure = {
   readonly _tag:
-    | "BadRequest"
+    | "BadRequestProblem"
     | "Unauthorized"
     | "BillingManaged"
     | "NotFound"
@@ -45,6 +45,7 @@ export type ClientFailure = {
     | "TimeoutError"
     | "HttpClientError"
     | "ServerError"
+    | "InternalServerErrorProblem"
     | "SchemaError";
   readonly message?: unknown;
 };
@@ -52,7 +53,7 @@ export type ClientFailure = {
 /** Turns the failure of an Effect operation into the error a Promise client rejects with. */
 function rejection(failure: ClientFailure): Error {
   switch (failure._tag) {
-    case "BadRequest":
+    case "BadRequestProblem":
       return new BadRequestError("The request was refused as malformed");
     case "Unauthorized":
       return new UnauthorizedError("The bearer token was not accepted");
@@ -70,6 +71,7 @@ function rejection(failure: ClientFailure): Error {
       return new UnavailableError("The management API could not be reached");
     case "SchemaError":
     case "ServerError":
+    case "InternalServerErrorProblem":
       return new ServerError("The management API failed or answered unreadably");
   }
 }

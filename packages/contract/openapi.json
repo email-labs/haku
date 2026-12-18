@@ -75,49 +75,56 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "Bad Request",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_BadRequestEncoded"
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The credentials are missing or were not accepted",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_UnauthorizedEncoded"
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
                 }
               }
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource was not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_NotFoundEncoded"
+                  "$ref": "#/components/schemas/NotFoundEncoded"
                 }
               }
             }
           },
           "500": {
-            "description": "ServerError",
+            "description": "The management API failed unexpectedly | Internal Server Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServerErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
                 }
               }
             }
           },
           "503": {
-            "description": "Unavailable",
+            "description": "The management API is temporarily unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnavailableEncoded"
                 }
@@ -196,29 +203,29 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "Bad Request",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_BadRequestEncoded"
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The credentials are missing or were not accepted",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_UnauthorizedEncoded"
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
                 }
               }
             }
           },
           "403": {
-            "description": "BillingManaged",
+            "description": "The billing plan manages this Instance storage limit",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/BillingManagedEncoded"
                 }
@@ -226,29 +233,36 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource was not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_NotFoundEncoded"
+                  "$ref": "#/components/schemas/NotFoundEncoded"
                 }
               }
             }
           },
           "500": {
-            "description": "ServerError",
+            "description": "The management API failed unexpectedly | Internal Server Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServerErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
                 }
               }
             }
           },
           "503": {
-            "description": "Unavailable",
+            "description": "The management API is temporarily unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnavailableEncoded"
                 }
@@ -366,49 +380,56 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "Bad Request",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_BadRequestEncoded"
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The credentials are missing or were not accepted",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_UnauthorizedEncoded"
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
                 }
               }
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource was not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_NotFoundEncoded"
+                  "$ref": "#/components/schemas/NotFoundEncoded"
                 }
               }
             }
           },
           "500": {
-            "description": "ServerError",
+            "description": "The management API failed unexpectedly | Internal Server Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServerErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
                 }
               }
             }
           },
           "503": {
-            "description": "Unavailable",
+            "description": "The management API is temporarily unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnavailableEncoded"
                 }
@@ -491,49 +512,56 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "Bad Request",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_BadRequestEncoded"
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The credentials are missing or were not accepted",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_UnauthorizedEncoded"
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
                 }
               }
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource was not found",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/effect_HttpApiError_NotFoundEncoded"
+                  "$ref": "#/components/schemas/NotFoundEncoded"
                 }
               }
             }
           },
           "500": {
-            "description": "ServerError",
+            "description": "The management API failed unexpectedly | Internal Server Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServerErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
                 }
               }
             }
           },
           "503": {
-            "description": "Unavailable",
+            "description": "The management API is temporarily unavailable",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnavailableEncoded"
                 }
@@ -573,97 +601,271 @@
   },
   "components": {
     "schemas": {
-      "effect_HttpApiError_UnauthorizedEncoded": {
+      "UnauthorizedEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "Unauthorized"
+              "https://haku.example/problems/unauthorized"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              401
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The credentials are missing or were not accepted"
             ]
           }
         },
         "required": [
-          "_tag"
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "InternalServerErrorProblemEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "about:blank"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              500
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Internal Server Error"
+            ]
+          }
+        },
+        "required": [
+          "type"
         ],
         "additionalProperties": false
       },
       "ServerErrorEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "ServerError"
+              "https://haku.example/problems/server-error"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              500
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The management API failed unexpectedly"
             ]
           }
         },
         "required": [
-          "_tag"
+          "type"
         ],
         "additionalProperties": false
       },
       "UnavailableEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "Unavailable"
+              "https://haku.example/problems/unavailable"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              503
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The management API is temporarily unavailable"
             ]
           }
         },
         "required": [
-          "_tag"
+          "type"
         ],
         "additionalProperties": false
       },
-      "effect_HttpApiError_NotFoundEncoded": {
+      "NotFoundEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "NotFound"
+              "https://haku.example/problems/not-found"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              404
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The resource was not found"
             ]
           }
         },
         "required": [
-          "_tag"
+          "type"
         ],
         "additionalProperties": false
       },
-      "effect_HttpApiError_BadRequestEncoded": {
+      "BadRequestProblemEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "Infinity",
+                          "-Infinity",
+                          "NaN"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "BadRequest"
+              "about:blank"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              400
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Bad Request"
             ]
           }
         },
         "required": [
-          "_tag"
+          "type"
         ],
         "additionalProperties": false
       },
       "BillingManagedEncoded": {
         "type": "object",
         "properties": {
-          "_tag": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
             "type": "string",
             "enum": [
-              "BillingManaged"
+              "https://haku.example/problems/billing-managed"
             ]
           },
-          "message": {
-            "type": "string"
+          "status": {
+            "type": "number",
+            "enum": [
+              403
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The billing plan manages this Instance storage limit"
+            ]
           }
         },
         "required": [
-          "_tag",
-          "message"
+          "type"
         ],
         "additionalProperties": false
       }

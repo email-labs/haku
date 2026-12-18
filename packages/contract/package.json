@@ -4,6 +4,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./problems": "./src/problems.ts",
     "./storage-quotas": "./src/storage-quotas.ts"
   },
   "scripts": {

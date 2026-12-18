@@ -1,0 +1,41 @@
+/** RFC 9457 problems shared by every management API resource. */
+
+import { HttpApiError } from "effect/http-api";
+
+/**
+ * Base address of every Haku problem `type`. The `.example` host is a placeholder: the final
+ * domain is chosen before the SDK is published (https://github.com/email-labs/haku/issues/279).
+ */
+const problemTypeBase = "https://haku.example/problems/";
+
+/** The permanent `type` of the problem with this name, by which callers tell problems apart. */
+export const problemType = <const Name extends string>(name: Name) =>
+  `${problemTypeBase}${name}` as const;
+
+/** The request carried no credentials, or ones the API does not accept. */
+export class Unauthorized extends HttpApiError.Problem<Unauthorized>()("Unauthorized", {
+  type: problemType("unauthorized"),
+  status: 401,
+  title: "The credentials are missing or were not accepted",
+}) {}
+
+/** The resource does not exist, or the caller may not know that it does. */
+export class NotFound extends HttpApiError.Problem<NotFound>()("NotFound", {
+  type: problemType("not-found"),
+  status: 404,
+  title: "The resource was not found",
+}) {}
+
+/** An unexpected management API failure. */
+export class ServerError extends HttpApiError.Problem<ServerError>()("ServerError", {
+  type: problemType("server-error"),
+  status: 500,
+  title: "The management API failed unexpectedly",
+}) {}
+
+/** The management API could not reach something it depends on, such as Compute. */
+export class Unavailable extends HttpApiError.Problem<Unavailable>()("Unavailable", {
+  type: problemType("unavailable"),
+  status: 503,
+  title: "The management API is temporarily unavailable",
+}) {}

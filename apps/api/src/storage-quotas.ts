@@ -1,12 +1,11 @@
 /** Manages registry Storage Quota settings and reports usage from Compute. */
 
+import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
 import {
   BillingManaged,
   instanceStorageQuotaUpdate,
   storageBytes,
   storageQuotaApi,
-  ServerError,
-  Unavailable,
 } from "@haku/contract/storage-quotas";
 import { and, eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -18,6 +17,13 @@ import { Registry } from "./database";
 import { instances, mailAccountStorageLimits } from "./schema";
 
 type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
+
+/** A refusal in the form the `ProblemDetails` middleware gives a request that fails decoding. */
+const invalidRequest = (path: readonly string[], message: string) =>
+  new HttpApiError.BadRequestProblem({
+    detail: "Request validation failed",
+    errors: [{ path, message }],
+  });
 
 const readUsage = Effect.fn("readStorageUsage")(function* (
   config: ComputeConfig,
@@ -38,7 +44,7 @@ const readUsage = Effect.fn("readStorageUsage")(function* (
       Effect.timeout("30 seconds"),
     );
   if (response.status === 404) {
-    return yield* new HttpApiError.NotFound();
+    return yield* new NotFound();
   }
   if (response.status !== 200) {
     yield* Effect.logWarning("Compute refused to report Storage Quota usage").pipe(
@@ -59,7 +65,7 @@ const readSettings = Effect.fn("readStorageQuotaSettings")(function* (instanceId
   const registry = yield* Registry;
   const [settings] = yield* registry.select().from(instances).where(eq(instances.id, instanceId));
   if (settings === undefined) {
-    return yield* new HttpApiError.NotFound();
+    return yield* new NotFound();
   }
   return settings;
 });
@@ -88,11 +94,11 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
   const registry = yield* Registry;
   const { limitBytes, mailAccountDefaultBytes } = settings;
   if (limitBytes === undefined && mailAccountDefaultBytes === undefined) {
-    return yield* HttpApiError.BadRequest.singleton;
+    return yield* invalidRequest(["payload"], "Expected limitBytes or mailAccountDefaultBytes");
   }
   const current = yield* readSettings(instanceId);
   if (limitBytes !== undefined && current.storageLimitBillingManaged) {
-    return yield* billingManaged();
+    return yield* new BillingManaged();
   }
   const usageBytes = yield* readUsage(config, instanceId);
   const owner = eq(instances.id, instanceId);
@@ -115,13 +121,10 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
     .returning();
   if (updated === undefined) {
     yield* readSettings(instanceId);
-    return yield* billingManaged();
+    return yield* new BillingManaged();
   }
   return instanceQuota(updated, usageBytes);
 });
-
-const billingManaged = () =>
-  new BillingManaged({ message: "The billing plan manages this Instance storage limit" });
 
 const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
   config: ComputeConfig,
@@ -130,7 +133,7 @@ const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
 ) {
   const registry = yield* Registry;
   const validated = yield* Schema.decodeUnknownEffect(emailAddress)(requestedAddress).pipe(
-    Effect.mapError(() => HttpApiError.BadRequest.singleton),
+    Effect.mapError(() => invalidRequest(["params", "address"], "Expected an email address")),
   );
   const separator = validated.lastIndexOf("@") + 1;
   const address = validated.slice(0, separator) + validated.slice(separator).toLowerCase();
@@ -151,7 +154,7 @@ const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
     )
     .where(eq(instances.id, instanceId));
   if (settings === undefined) {
-    return yield* new HttpApiError.NotFound();
+    return yield* new NotFound();
   }
   return { address, usageBytes, settings };
 });

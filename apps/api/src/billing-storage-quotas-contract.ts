@@ -10,7 +10,8 @@ import {
   HttpApiSecurity,
 } from "effect/http-api";
 
-import { instanceId, limitBytes, ServerError, Unavailable } from "@haku/contract/storage-quotas";
+import { NotFound, ServerError, Unauthorized, Unavailable } from "@haku/contract/problems";
+import { instanceId, limitBytes } from "@haku/contract/storage-quotas";
 
 /** Billing endpoint shared by the client and server. */
 export const billingStorageQuotasPath = "/v1/billing/storage-quotas";
@@ -29,19 +30,22 @@ export const billingStorageQuotaRequest = Schema.Union([
 export class BillingAuthorization extends HttpApiMiddleware.Service<BillingAuthorization>()(
   "haku/BillingAuthorization",
   {
-    error: HttpApiError.Unauthorized,
+    error: Unauthorized,
     security: { bearer: HttpApiSecurity.bearer },
     requiredForClient: true,
   },
 ) {}
 
 /** Billing API served by apps/api and called by the billing integration. */
-export const billingStorageQuotaApi = HttpApi.make("hakuBilling").add(
-  HttpApiGroup.make("billingStorageQuotas").add(
-    HttpApiEndpoint.post("manage", billingStorageQuotasPath, {
-      payload: billingStorageQuotaRequest,
-      success: storageQuotaUpdated,
-      error: [HttpApiError.BadRequest, HttpApiError.NotFound, ServerError, Unavailable],
-    }).middleware(BillingAuthorization),
-  ),
-);
+export const billingStorageQuotaApi = HttpApi.make("hakuBilling")
+  .add(
+    HttpApiGroup.make("billingStorageQuotas").add(
+      HttpApiEndpoint.post("manage", billingStorageQuotasPath, {
+        payload: billingStorageQuotaRequest,
+        success: storageQuotaUpdated,
+        error: [HttpApiError.BadRequestProblem, NotFound, ServerError, Unavailable],
+      }).middleware(BillingAuthorization),
+    ),
+  )
+  .middleware(HttpApiMiddleware.ProblemDetails)
+  .annotate(HttpApi.ParseOptions, { errors: "all" });

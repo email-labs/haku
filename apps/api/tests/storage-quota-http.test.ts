@@ -1,17 +1,13 @@
 /** Exercises the management HttpApi against a disposable migrated Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { storageQuotaApi, StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { eq, inArray } from "drizzle-orm";
-import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, ManagedRuntime, Option, Redacted, Schema } from "effect";
 
-import { bearerCheck } from "../src/authorization";
 import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
+import { managementApi } from "../src/management-api";
 import { instances, mailAccountStorageLimits } from "../src/schema";
-import { storageQuotaHandlers } from "../src/storage-quotas";
 
 const instance = crypto.randomUUID();
 const billingInstance = crypto.randomUUID();
@@ -26,25 +22,25 @@ const compute = Bun.serve({
   async fetch(request) {
     const body: unknown = await request.json();
     const { address: requested } = Schema.decodeUnknownSync(computeRequest)(body);
-    return requested === undefined || requested === address
-      ? Response.json({ usage_bytes: "17" })
-      : new Response(null, { status: 404 });
+    switch (requested) {
+      case undefined:
+      case address:
+        return Response.json({ usage_bytes: "17" });
+      case "busy@example.test":
+        return new Response(null, { status: 503 });
+      case "garbled@example.test":
+        return Response.json({ usage_bytes: "many" });
+      default:
+        return new Response(null, { status: 404 });
+    }
   },
 });
-const app = HttpRouter.toWebHandler(
-  HttpApiBuilder.layer(storageQuotaApi).pipe(
-    Layer.provide(storageQuotaHandlers({ computeUrl: compute.url, secret })),
-    Layer.provideMerge(
-      Layer.mergeAll(
-        registry,
-        FetchHttpClient.layer,
-        Layer.succeed(StorageQuotaAuthorization, { bearer: bearerCheck(Option.some(secret)) }),
-        HttpServer.layerServices,
-      ),
-    ),
-  ),
-  { disableLogger: true },
-);
+const billingSecret = Redacted.make("b".repeat(64));
+const app = managementApi({
+  compute: { computeUrl: compute.url, secret },
+  registry,
+  billingSecret: Option.some(billingSecret),
+});
 
 beforeAll(async () => {
   await database.runPromise(
@@ -92,10 +88,25 @@ const request = (path: string, payload?: object, authorized = true) =>
     }),
   );
 
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 async function expectResponse(response: Response, status: number, body: object) {
   expect(response.status).toBe(status);
+  expect(response.headers.get("x-request-id")).toMatch(uuid);
   expect(await response.json()).toEqual(body);
 }
+
+async function expectProblem(response: Response, status: number, problem: object) {
+  expect(response.headers.get("content-type")).toBe("application/problem+json");
+  await expectResponse(response, status, { status, ...problem });
+}
+
+const problemType = (name: string) => `https://haku.example/problems/${name}`;
+const notFound = { type: problemType("not-found"), title: "The resource was not found" };
+const unauthorized = {
+  type: problemType("unauthorized"),
+  title: "The credentials are missing or were not accepted",
+};
 
 test("Instance PATCH returns the updated quota and preserves omitted settings", async () => {
   const path = instancePath(instance);
@@ -126,19 +137,99 @@ test("Instance PATCH returns the updated quota and preserves omitted settings", 
   await expectResponse(await request(mail), 200, inherited);
 });
 
-test("quota operations report authorization, validation and missing resources", async () => {
-  await expectResponse(await request(instancePath(instance), undefined, false), 401, {
-    _tag: "Unauthorized",
+test("quota operations refuse with the problem that names the reason", async () => {
+  await expectProblem(await request(instancePath(instance), undefined, false), 401, unauthorized);
+  await expectProblem(await request(instancePath(crypto.randomUUID())), 404, notFound);
+  await expectProblem(await request(mailPath("unknown@example.test")), 404, notFound);
+  await expectProblem(await request(instancePath(billingInstance), { limitBytes: "1000" }), 403, {
+    type: problemType("billing-managed"),
+    title: "The billing plan manages this Instance storage limit",
   });
-  const invalid = await request(instancePath(instance), { limitBytes: "-1" });
-  expect(invalid.status).toBe(400);
-  expect(await invalid.text()).toBe("");
-  await expectResponse(await request(instancePath(crypto.randomUUID())), 404, { _tag: "NotFound" });
-  await expectResponse(await request(mailPath("unknown@example.test")), 404, { _tag: "NotFound" });
-  await expectResponse(await request(instancePath(billingInstance), { limitBytes: "1000" }), 403, {
-    _tag: "BillingManaged",
-    message: "The billing plan manages this Instance storage limit",
+  await expectProblem(await request(mailPath("busy@example.test")), 503, {
+    type: problemType("unavailable"),
+    title: "The management API is temporarily unavailable",
   });
+  await expectProblem(await request(mailPath("garbled@example.test")), 500, {
+    type: problemType("server-error"),
+    title: "The management API failed unexpectedly",
+  });
+});
+
+const badRequest = async (response: Response) => {
+  expect(response.headers.get("content-type")).toBe("application/problem+json");
+  expect(response.headers.get("x-request-id")).toMatch(uuid);
+  expect(response.status).toBe(400);
+  const problem = Schema.decodeUnknownSync(
+    Schema.Struct({
+      type: Schema.Literal("about:blank"),
+      title: Schema.Literal("Bad Request"),
+      status: Schema.Literal(400),
+      errors: Schema.Array(Schema.Struct({ path: Schema.Array(Schema.String) })),
+    }),
+  )(await response.json());
+  return problem.errors.map(({ path }) => path.join("."));
+};
+
+test("a malformed request lists every invalid field", async () => {
+  expect(
+    await badRequest(
+      await request(instancePath(instance), { limitBytes: "-1", mailAccountDefaultBytes: 5 }),
+    ),
+  ).toEqual(["payload.limitBytes", "payload.mailAccountDefaultBytes"]);
+  expect(await badRequest(await request(instancePath("not-a-uuid")))).toEqual([
+    "params.instanceId",
+  ]);
+  expect(await badRequest(await request(instancePath(instance), {}))).toEqual(["payload"]);
+  expect(await badRequest(await request(mailPath("not an address")))).toEqual(["params.address"]);
+});
+
+test("failures outside the handlers are problems with a Request ID too", async () => {
+  await expectProblem(await request("/v1/nothing-here"), 404, notFound);
+  const patch = (contentType: string, body: string) =>
+    app.handler(
+      new Request(`http://localhost${instancePath(instance)}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": contentType,
+          authorization: `Bearer ${Redacted.value(secret)}`,
+        },
+        body,
+      }),
+    );
+  await expectProblem(await patch("text/csv", "limitBytes"), 415, {
+    type: "about:blank",
+    title: "Unsupported Media Type",
+  });
+  await expectProblem(await patch("application/json", `"${"a".repeat(5000)}"`), 413, {
+    type: "about:blank",
+    title: "Payload Too Large",
+  });
+});
+
+test("every response has its own Request ID, including the OpenAPI document", async () => {
+  const ids = await Promise.all(
+    ["/openapi.json", "/openapi.json", instancePath(instance)].map(async (path) =>
+      (await request(path)).headers.get("x-request-id"),
+    ),
+  );
+  expect(ids.every((id) => id !== null && uuid.test(id))).toBe(true);
+  expect(new Set(ids).size).toBe(3);
+});
+
+test("the billing API refuses with the same problems", async () => {
+  const release = (token: Redacted.Redacted<string>) =>
+    app.handler(
+      new Request("http://localhost/v1/billing/storage-quotas", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${Redacted.value(token)}`,
+        },
+        body: JSON.stringify({ action: "releasePlanLimit", instanceId: crypto.randomUUID() }),
+      }),
+    );
+  await expectProblem(await release(secret), 401, unauthorized);
+  await expectProblem(await release(billingSecret), 404, notFound);
 });
 
 test("the Server Command reads quotas with the management listener down", async () => {
