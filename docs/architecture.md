@@ -184,7 +184,7 @@ The platform registry knows where each instance's data lives; the mail engine do
 
 - Every instance database uses the same SQLite-compatible schema and migrations. Storage operations sit behind a small interface of domain operations and atomic writes, limited to what every backend supports ([ADR 0002](adr/0002-provider-agnostic-instance-metadata.md)).
 - A writable SQLite database is never mounted across networked hosts, and object storage is never used as a SQLite filesystem.
-- Raw RFC 5322 messages are stored apart from their metadata, behind one object interface for the filesystem and S3-compatible storage. On the filesystem a message object lives at `messages/<instance>/<SHA-256 of its bytes>` under Compute's data directory, and is flushed with its directory entry before its metadata is committed.
+- Raw RFC 5322 messages are stored apart from their metadata, behind one object interface for the filesystem and S3-compatible storage. On the filesystem a message object lives at `messages/<instance>/<SHA-256 of its bytes>` under Compute's data directory, and is flushed with its directory entry before its metadata is committed. Removing it flushes the directory too, and an object that is already missing counts as removed.
 - Instance-specific keys organize message storage, but isolation is enforced by authorization and scoped access, not by naming.
 
 ## Instance data
