@@ -65,6 +65,7 @@ pub(crate) struct Reader<'a> {
     pub(crate) databases: &'a InstanceDatabases,
     pub(crate) compute: Option<&'a crate::Compute>,
     pub(crate) message_storage: &'a MessageStorage,
+    pub(crate) storage_quotas: &'a crate::storage_quotas::StorageQuotaLookup,
     pub(crate) registry: Option<&'a sqlx::PgPool>,
     pub(crate) instance_id: InstanceId,
     pub(crate) mail_account_id: &'a MailAccountId,

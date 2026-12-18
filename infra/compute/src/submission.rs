@@ -31,7 +31,7 @@ use tracing::Instrument as _;
 use crate::{
     Compute,
     access::parse_access,
-    delivery::{MessageMetadata, received_at, storage_limits},
+    delivery::{MessageMetadata, received_at},
     dkim::signing::PreparedOutbound,
 };
 
@@ -254,8 +254,10 @@ impl Compute {
             sender: &mail_account,
             now,
             storage_limits: self
-                .submission_storage_limits(instance_id, &mail_account)
-                .await?,
+                .storage_quotas
+                .limits(instance_id, &mail_account)
+                .await
+                .map_err(|_status| SubmissionRejection::Unavailable)?,
         };
         let stored = self
             .prepare_and_store(&account, id, distinct, source, trace.as_bytes(), None)
@@ -266,17 +268,6 @@ impl Compute {
                 .record_submission(instance_id, &submission, version, self.sending_limits)
         })
         .await
-    }
-
-    /// Reads the Storage Quotas for an authenticated Submission.
-    pub(crate) async fn submission_storage_limits(
-        &self,
-        instance_id: InstanceId,
-        sender: &EmailAddress,
-    ) -> Result<StorageLimits, SubmissionRejection> {
-        storage_limits(&self.registry, instance_id, sender)
-            .await
-            .map_err(|_status| SubmissionRejection::Unavailable)
     }
 
     /// Checks readiness and quota, then stores the final outbound copy of a Message.

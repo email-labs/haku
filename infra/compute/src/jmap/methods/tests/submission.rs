@@ -35,6 +35,7 @@ pub(super) async fn request(
         compute: Some(&fixture.compute),
         databases: &fixture.compute.databases,
         message_storage: &fixture.compute.message_storage,
+        storage_quotas: &fixture.compute.storage_quotas,
         registry: Some(&fixture.compute.registry),
         instance_id: fixture.instance,
         mail_account_id: account,

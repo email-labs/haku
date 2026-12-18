@@ -445,7 +445,8 @@ impl Reader<'_> {
             sender: &sender,
             now: received_at().ok_or_else(|| unavailable("read_clock"))?,
             storage_limits: compute
-                .submission_storage_limits(self.instance_id, &sender)
+                .storage_quotas
+                .limits(self.instance_id, &sender)
                 .await
                 .map_err(|_reason| unavailable("read_submission_storage_limits"))?,
         };

@@ -17,7 +17,7 @@ struct Fixture {
     databases: InstanceDatabases,
     message_storage: MessageStorage,
     mail_account_id: MailAccountId,
-    registry: Option<sqlx::PgPool>,
+    storage_quotas: crate::storage_quotas::StorageQuotaLookup,
 }
 
 const INSTANCE: u128 = 7;
@@ -49,7 +49,7 @@ impl Fixture {
             databases,
             message_storage,
             mail_account_id,
-            registry: None,
+            storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
         })
     }
 
@@ -102,7 +102,8 @@ impl Fixture {
             compute: None,
             databases: &self.databases,
             message_storage: &self.message_storage,
-            registry: self.registry.as_ref(),
+            storage_quotas: &self.storage_quotas,
+            registry: None,
             instance_id: instance(),
             mail_account_id: &self.mail_account_id,
             limits: &Limits::DEFAULT,
@@ -642,6 +643,7 @@ async fn submission_batch_charges_each_create_and_follows_up_only_accepted_sends
         compute: Some(&fixture.compute),
         databases: &fixture.compute.databases,
         message_storage: &fixture.compute.message_storage,
+        storage_quotas: &fixture.compute.storage_quotas,
         registry: Some(&fixture.compute.registry),
         instance_id: fixture.instance,
         mail_account_id: &account,
