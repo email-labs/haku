@@ -1,9 +1,7 @@
 //! Shared rules and outcomes for accepting outbound mail.
 
-use std::{fmt, str::FromStr};
-
+use haku_id::SubmissionId;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     email_address::{EmailAddress, InvalidEmailAddress},
@@ -16,37 +14,6 @@ pub const PREPARED_MESSAGE_OVERHEAD: u64 = 8 * 1024;
 
 /// Maximum distinct envelope recipients per Submission (RFC 5321 §4.5.3.1.8).
 pub const MAX_SUBMISSION_RECIPIENTS: usize = 100;
-
-/// Stable identity of an accepted Submission across SMTP, JMAP and delivery.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct SubmissionId(Uuid);
-
-impl From<Uuid> for SubmissionId {
-    fn from(id: Uuid) -> Self {
-        Self(id)
-    }
-}
-
-impl From<SubmissionId> for Uuid {
-    fn from(id: SubmissionId) -> Self {
-        id.0
-    }
-}
-
-impl FromStr for SubmissionId {
-    type Err = uuid::Error;
-
-    fn from_str(id: &str) -> Result<Self, Self::Err> {
-        id.parse().map(Self)
-    }
-}
-
-impl fmt::Display for SubmissionId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
 
 /// Why a Submission could not be accepted.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

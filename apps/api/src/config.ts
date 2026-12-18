@@ -1,5 +1,6 @@
 /** Validated deployment settings for the control-plane commands. */
 
+import { InstanceId } from "@haku/id";
 import { Config, Data, Effect, Schema } from "effect";
 
 class InvalidSetting extends Data.TaggedError("InvalidSetting")<{
@@ -76,7 +77,7 @@ export const testSendConfig = Effect.all({
 
 /** All seed inputs, decoded before the registry transaction starts. */
 export const seedConfig = Effect.all({
-  instanceId: setting("HAKU_SEED_INSTANCE_ID", Schema.String.check(Schema.isUUID())),
+  instanceId: setting("HAKU_SEED_INSTANCE_ID", InstanceId.schema),
   address: setting("HAKU_SEED_MAIL_ADDRESS", emailAddress),
   password: setting(
     "HAKU_SEED_MAIL_PASSWORD",

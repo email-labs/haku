@@ -22,9 +22,11 @@ use haku_contract::{
     parse_recipients,
 };
 use haku_core::storage_quota::StorageQuotaScope;
-use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+use haku_id::{InstanceId, MessageId};
+
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
-use haku_storage::{DeliveryFingerprint, InstanceId, MessageDelivery, RecipientStorageEstimate};
+use haku_storage::{DeliveryFingerprint, MessageDelivery, RecipientStorageEstimate};
 
 use crate::{
     Compute, internal_error, internal_error_caused_by, message_index::index_message,
@@ -75,7 +77,7 @@ pub(crate) async fn check_recipient(
     };
     Ok(Json(CheckRecipientResponse {
         recipient,
-        instance_id: Some(instance_id.into()),
+        instance_id: Some(instance_id),
         storage_limits,
     }))
 }
@@ -147,7 +149,7 @@ async fn deliver_at(
     );
     let message = build_message(received, &authentication_results, &message);
     let mut delivery = MessageDelivery {
-        message: index_message(new_message_id()?, &message, received_at),
+        message: index_message(MessageId::generate(), &message, received_at),
         fingerprint,
     };
     let mut stored_in: HashSet<InstanceId> = HashSet::new();
@@ -161,9 +163,9 @@ async fn deliver_at(
         },
     ) in recipients.iter().enumerate()
     {
-        let instance_id = InstanceId::from(*instance_id);
+        let instance_id = *instance_id;
         if index != 0 {
-            delivery.message.id = new_message_id()?;
+            delivery.message.id = MessageId::generate();
         }
         // A refusal is found before the Message Object is written, so a delivery refused for
         // every recipient leaves nothing behind. The guarded write below checks again.
@@ -268,17 +270,6 @@ async fn store(
     Ok(())
 }
 
-pub(crate) fn new_uuid() -> Result<uuid::Uuid, StatusCode> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|cause| internal_error_caused_by("cannot generate a random identifier", cause))?;
-    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
-}
-
-pub(crate) fn new_message_id() -> Result<MessageId, StatusCode> {
-    Ok(MessageId::from(new_uuid()?))
-}
-
 /// The SMTP details Edge sends with a message.
 #[derive(Debug, Eq, PartialEq)]
 struct SmtpDetails {
@@ -338,8 +329,9 @@ pub(crate) mod tests {
         email_address::EmailAddress,
         storage_quota::{StorageLimits, StorageQuotaScope},
     };
+    use haku_id::InstanceId;
     use haku_protocol::smtp::TransmissionProtocol;
-    use haku_storage::{InstanceDatabases, InstanceId, MessageObjectKey, MessageStorage};
+    use haku_storage::{InstanceDatabases, MessageObjectKey, MessageStorage};
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::broadcast;
 
@@ -349,7 +341,7 @@ pub(crate) mod tests {
     const INSTANCE: u128 = 7;
 
     fn instance() -> InstanceId {
-        InstanceId::from(uuid::Uuid::from_u128(INSTANCE))
+        InstanceId::from_u128(INSTANCE)
     }
 
     pub(crate) async fn test_compute(
@@ -399,8 +391,8 @@ pub(crate) mod tests {
             .await?
             .ok_or_else(|| anyhow::anyhow!("mail account exists"))?;
         Ok(MailAccountAccess {
-            instance_id: instance().to_string(),
-            mail_account_id: credential.id.as_str().to_owned(),
+            instance_id: instance(),
+            mail_account_id: credential.id,
         })
     }
 
@@ -414,7 +406,7 @@ pub(crate) mod tests {
             .iter()
             .map(|address| {
                 Ok(DeliveryRecipient {
-                    instance_id: instance().into(),
+                    instance_id: instance(),
                     storage_limits: StorageLimits::default(),
                     address: address.parse()?,
                 })
@@ -443,7 +435,7 @@ pub(crate) mod tests {
         compute: &Arc<Compute>,
         access: &MailAccountAccess,
     ) -> anyhow::Result<Vec<(MessageObjectKey, Vec<u8>)>> {
-        let account_id = access.mail_account_id.parse()?;
+        let account_id = access.mail_account_id;
         let mailbox = compute
             .databases
             .mailbox_contents(instance(), &account_id, "INBOX")
@@ -453,14 +445,14 @@ pub(crate) mod tests {
         for entry in mailbox.messages {
             let key = compute
                 .databases
-                .mailbox_message(instance(), &account_id, &mailbox.id, entry.uid)
+                .mailbox_message(instance(), &account_id, mailbox.id, entry.uid)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("message exists"))?;
             let raw = access::read_message(
                 State(Arc::clone(compute)),
                 Ok(Json(ReadMessageRequest {
-                    mail_account: access.clone(),
-                    mailbox_id: mailbox.id.clone(),
+                    mail_account: *access,
+                    mailbox_id: mailbox.id,
                     uid: entry.uid,
                 })),
             )
@@ -507,8 +499,8 @@ pub(crate) mod tests {
         headers.insert(
             RECIPIENTS_HEADER,
             HeaderValue::from_static(
-                "00000000-0000-0000-0000-000000000001:a@example.test,\
-                 00000000-0000-0000-0000-000000000001:b@example.test",
+                "inst_00000000000000000000000001:a@example.test,\
+                 inst_00000000000000000000000001:b@example.test",
             ),
         );
         assert_eq!(recipients(&headers).map(|list| list.len()), Some(2));
@@ -781,7 +773,7 @@ pub(crate) mod tests {
         assert_eq!(alice_messages.len(), 1);
         assert_eq!(bob_messages.len(), 1);
         assert_eq!(carol_messages.len(), 1);
-        let account_id = bob.mail_account_id.parse()?;
+        let account_id = bob.mail_account_id;
         let mailbox = compute
             .databases
             .mailbox_contents(instance(), &account_id, "INBOX")
@@ -910,10 +902,9 @@ pub(crate) mod tests {
         use std::{net::SocketAddr, sync::Arc};
 
         use haku_auth::dns::testing::FakeDns;
-        use haku_storage::InstanceId;
+        use haku_id::InstanceId;
         use secrecy::SecretString;
-        use sqlx::postgres::PgPoolOptions;
-        use uuid::Uuid;
+        use sqlx::{postgres::PgPoolOptions, types::Text};
 
         use crate::{
             Compute, router,
@@ -921,7 +912,7 @@ pub(crate) mod tests {
         };
 
         const DOMAIN: &str = "example.test";
-        const INSTANCE: Uuid = Uuid::from_u128(1);
+        const INSTANCE: InstanceId = InstanceId::from_u128(1);
 
         /// A Compute whose registry is a test PostgreSQL with an empty routing table, or `None`
         /// when no test registry is configured.
@@ -967,7 +958,7 @@ pub(crate) mod tests {
         ) -> anyhow::Result<i64> {
             use haku_core::storage_quota::StorageLimits;
 
-            let instance = InstanceId::from(INSTANCE);
+            let instance = INSTANCE;
             compute
                 .databases
                 .create_mail_account(instance, address, "hash")
@@ -975,7 +966,7 @@ pub(crate) mod tests {
             let bytes = b"Subject: quota test\r\n\r\nBody\r\n";
             let message = haku_storage::MessageDelivery {
                 message: crate::message_index::index_message(
-                    uuid::Uuid::from_u128(2).into(),
+                    haku_id::MessageId::from_u128(2),
                     bytes,
                     1_796_589_121,
                 ),
@@ -1077,11 +1068,11 @@ pub(crate) mod tests {
             .await?;
             sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
                 .bind(DOMAIN)
-                .bind(INSTANCE)
+                .bind(Text(INSTANCE))
                 .execute(&compute.registry)
                 .await?;
             sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-                .bind(INSTANCE)
+                .bind(Text(INSTANCE))
                 .execute(&compute.registry)
                 .await?;
 

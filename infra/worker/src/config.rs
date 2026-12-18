@@ -14,6 +14,7 @@ use haku_contract::{
     DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_DELAY_SECONDS_LIMIT, MAX_RETRY_WINDOW_DAYS_LIMIT,
 };
 use haku_delivery::relay::RelayClient;
+use haku_id::InstanceId;
 use haku_jobs::{
     activation::LoadedConnection, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
@@ -21,7 +22,6 @@ use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgConnectOptions;
-use uuid::Uuid;
 
 /// A service secret is 32 random bytes written as hex, like Compute's and Edge's.
 const SERVICE_SECRET_HEX_LENGTH: usize = 64;
@@ -203,7 +203,7 @@ fn retry_policy(setting: impl Fn(&str) -> Result<Option<String>>) -> Result<Retr
 #[derive(Default)]
 pub(crate) struct SendingConfig {
     connections: BTreeMap<String, SendingConnection>,
-    pub(crate) assignments: BTreeMap<Uuid, Assignment>,
+    pub(crate) assignments: BTreeMap<InstanceId, Assignment>,
 }
 
 #[derive(Deserialize)]
@@ -212,7 +212,7 @@ struct SendingConfigFile {
     #[serde(default)]
     connections: BTreeMap<String, ConnectionConfig>,
     #[serde(default)]
-    assignments: BTreeMap<Uuid, Assignment>,
+    assignments: BTreeMap<InstanceId, Assignment>,
 }
 
 #[derive(Deserialize)]

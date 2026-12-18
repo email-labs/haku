@@ -2,7 +2,9 @@
 
 use haku_core::email_address::EmailAddress;
 
-use crate::{InstanceDatabases, InstanceId, MailAccountId, mail_account_write::counter_u64};
+use crate::{InstanceDatabases, mail_account_write::counter_u64};
+use haku_id::{InstanceId, MailAccountId};
+use sqlx::types::Text;
 
 /// A Mail Account's storage usage and the Change Counter at which it was read.
 #[derive(Debug)]
@@ -33,7 +35,7 @@ impl InstanceDatabases {
     ) -> Result<EmailAddress, ReadStorageUsageError> {
         let mut connection = self.open(instance_id).await?;
         let address: String = sqlx::query_scalar("SELECT address FROM mail_accounts WHERE id = ?")
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .fetch_one(&mut connection)
             .await?;
         Ok(address
@@ -55,7 +57,7 @@ impl InstanceDatabases {
         let (address, used, change_counter): (String, i64, i64) = sqlx::query_as(
             "SELECT address, storage_usage, change_counter FROM mail_accounts WHERE id = ?",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_one(&mut connection)
         .await?;
         Ok(MailAccountStorageSnapshot {
@@ -102,7 +104,7 @@ impl InstanceDatabases {
         Ok(sqlx::query_as::<_, (String, i64)>(
             "SELECT address, storage_usage FROM mail_accounts WHERE id = ?",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_optional(&mut connection)
         .await?
         .map(|(address, bytes)| {

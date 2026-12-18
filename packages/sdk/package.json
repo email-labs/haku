@@ -20,6 +20,7 @@
     "effect": "4.2.0"
   },
   "devDependencies": {
+    "@haku/id": "workspace:*",
     "@types/node": "^24.0.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",

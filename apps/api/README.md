@@ -40,9 +40,17 @@ additional variables before running the seed.
 | --- | --- |
 | `HAKU_COMPUTE_URL` | Private HTTP origin or HTTPS origin terminating TLS for Compute |
 | `HAKU_CONTROL_PLANE_SECRET` | Same token as Compute |
-| `HAKU_SEED_INSTANCE_ID` | UUID for the instance, reused on retries |
+| `HAKU_SEED_INSTANCE_ID` | Instance ID, reused on retries |
 | `HAKU_SEED_MAIL_ADDRESS` | Mail account address on a domain the operator controls |
 | `HAKU_SEED_MAIL_PASSWORD` | Initial mail password, up to 1024 UTF-8 bytes |
+
+Generate the Instance ID once, from `packages/id`:
+
+```sh
+bun -e 'import { InstanceId } from "./src/index.ts"; console.log(InstanceId.make())'
+```
+
+Then run the seed:
 
 ```sh
 bun run --filter @haku/api seed
@@ -146,8 +154,8 @@ instance named with `--instance`.
 | `HAKU_CONTROL_PLANE_SECRET` | Same token as Compute |
 
 ```sh
-bun run --filter @haku/api dkim stage --instance <uuid> --domain example.com
-bun run --filter @haku/api dkim activate --instance <uuid> --domain example.com --selector <name>
+bun run --filter @haku/api dkim stage --instance <instance-id> --domain example.com
+bun run --filter @haku/api dkim activate --instance <instance-id> --domain example.com --selector <name>
 ```
 
 Actions are `status`, `stage` (optionally with `--selector` for your own name),
@@ -174,11 +182,11 @@ The `storage-quota` Server Command uses `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`
 and `HAKU_CONTROL_PLANE_SECRET`. It can run with the management API listener down.
 
 ```sh
-bun run --filter @haku/api storage-quota read --instance <uuid>
-bun run --filter @haku/api storage-quota set --instance <uuid> --limit 10737418240 --mail-account-default 1073741824
-bun run --filter @haku/api storage-quota read --instance <uuid> --address mail@example.com
-bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit 2147483648
-bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit unlimited
+bun run --filter @haku/api storage-quota read --instance <instance-id>
+bun run --filter @haku/api storage-quota set --instance <instance-id> --limit 10737418240 --mail-account-default 1073741824
+bun run --filter @haku/api storage-quota read --instance <instance-id> --address mail@example.com
+bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit 2147483648
+bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit unlimited
 ```
 
 `unlimited` clears an Instance limit or default. Clearing a Mail Account

@@ -3,58 +3,13 @@
 //! Each read runs in one transaction, so the change counter it returns
 //! describes exactly the rows it returns.
 
-use std::{collections::HashMap, fmt, str::FromStr};
+use std::collections::HashMap;
 
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId},
-};
-use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteRow};
-use uuid::Uuid;
+use haku_core::email_address::EmailAddress;
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
+use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteRow, types::Text};
 
-use crate::{InstanceDatabases, InstanceId, MessageObjectKey};
-
-/// Length of a mail account ID: 16 random bytes in lowercase hex.
-const MAIL_ACCOUNT_ID_LENGTH: usize = 32;
-
-/// The stable ID of a mail account in its instance database.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct MailAccountId(String);
-
-/// The text is not a mail account ID.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid mail account ID")]
-pub struct InvalidMailAccountId;
-
-impl MailAccountId {
-    /// The ID as stored.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for MailAccountId {
-    type Err = InvalidMailAccountId;
-
-    fn from_str(id: &str) -> Result<Self, Self::Err> {
-        if id.len() == MAIL_ACCOUNT_ID_LENGTH
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            Ok(Self(id.to_owned()))
-        } else {
-            Err(InvalidMailAccountId)
-        }
-    }
-}
-
-impl fmt::Display for MailAccountId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
+use crate::{InstanceDatabases, MessageObjectKey};
 
 /// What signing in as a mail account checks against.
 #[derive(Clone, Debug)]
@@ -95,11 +50,11 @@ impl DataType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MailboxRow {
     /// The mailbox's ID.
-    pub id: String,
+    pub id: MailboxId,
     /// The mailbox's name.
     pub name: String,
     /// The parent mailbox's ID, if nested.
-    pub parent_id: Option<String>,
+    pub parent_id: Option<MailboxId>,
     /// The special-use role (RFC 8457), lowercase, such as `inbox`.
     pub role: Option<String>,
     /// Client display sort order.
@@ -139,7 +94,7 @@ pub struct EmailRow {
     /// When it was received, in seconds since the Unix epoch.
     pub received_at: i64,
     /// The mailboxes holding it.
-    pub mailbox_ids: Vec<String>,
+    pub mailbox_ids: Vec<MailboxId>,
     /// The keywords set on it.
     pub keywords: Vec<String>,
 }
@@ -278,19 +233,13 @@ impl InstanceDatabases {
         address: &EmailAddress,
     ) -> Result<Option<MailAccountCredential>, ReadMailError> {
         let mut connection = self.open(instance_id).await?;
-        let row = sqlx::query_as::<_, (String, String)>(
+        let row = sqlx::query_as::<_, (Text<MailAccountId>, String)>(
             "SELECT id, password_hash FROM mail_accounts WHERE address = ?",
         )
         .bind(address.as_str())
         .fetch_optional(&mut connection)
         .await?;
-        row.map(|(id, password_hash)| {
-            Ok(MailAccountCredential {
-                id: id.parse().map_err(decode_error)?,
-                password_hash,
-            })
-        })
-        .transpose()
+        Ok(row.map(|(Text(id), password_hash)| MailAccountCredential { id, password_hash }))
     }
 
     /// Returns the mail account's mailboxes with their counts.
@@ -309,9 +258,9 @@ impl InstanceDatabases {
         let rows = sqlx::query_as::<
             _,
             (
+                Text<MailboxId>,
                 String,
-                String,
-                Option<String>,
+                Option<Text<MailboxId>>,
                 Option<String>,
                 i64,
                 bool,
@@ -338,7 +287,7 @@ impl InstanceDatabases {
              WHERE b.mail_account_id = ?
              GROUP BY b.id ORDER BY b.sort_order, b.name",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_all(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -346,7 +295,7 @@ impl InstanceDatabases {
             .into_iter()
             .map(
                 |(
-                    id,
+                    Text(id),
                     name,
                     parent_id,
                     role,
@@ -360,7 +309,7 @@ impl InstanceDatabases {
                     Ok(MailboxRow {
                         id,
                         name,
-                        parent_id,
+                        parent_id: parent_id.map(|Text(id)| id),
                         role,
                         sort_order,
                         is_subscribed,
@@ -398,7 +347,7 @@ impl InstanceDatabases {
             "SELECT id, thread_id, message_object, size, received_at FROM messages
              WHERE mail_account_id = ? AND id IN ({list})"
         )))
-        .bind(mail_account_id.as_str());
+        .bind(Text(mail_account_id));
         for id in &ids {
             query = query.bind(id);
         }
@@ -409,16 +358,16 @@ impl InstanceDatabases {
              WHERE b.mail_account_id = ? AND mm.message_id IN ({list})
              ORDER BY mm.mailbox_id"
         )))
-        .bind(mail_account_id.as_str());
+        .bind(Text(mail_account_id));
         for id in &ids {
             mailboxes = mailboxes.bind(id);
         }
-        let mut mailbox_ids: HashMap<String, Vec<String>> = HashMap::new();
+        let mut mailbox_ids: HashMap<String, Vec<MailboxId>> = HashMap::new();
         for row in mailboxes.fetch_all(&mut *transaction).await? {
             mailbox_ids
                 .entry(row.try_get(0)?)
                 .or_default()
-                .push(row.try_get(1)?);
+                .push(row.try_get::<Text<_>, _>(1)?.0);
         }
         let mut keywords_query = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT mk.message_id, mk.keyword FROM message_keywords mk
@@ -426,7 +375,7 @@ impl InstanceDatabases {
              WHERE m.mail_account_id = ? AND mk.message_id IN ({list})
              ORDER BY mk.keyword"
         )))
-        .bind(mail_account_id.as_str());
+        .bind(Text(mail_account_id));
         for id in &ids {
             keywords_query = keywords_query.bind(id);
         }
@@ -471,21 +420,18 @@ impl InstanceDatabases {
         let change_counter = change_counter(&mut transaction, mail_account_id).await?;
         let mut threads = Vec::new();
         for thread_id in ids {
-            let messages = sqlx::query_scalar::<_, String>(
+            let messages = sqlx::query_scalar::<_, Text<MessageId>>(
                 "SELECT id FROM messages WHERE mail_account_id = ? AND thread_id = ?
                  ORDER BY received_at, rowid",
             )
-            .bind(mail_account_id.as_str())
-            .bind(thread_id.to_string())
+            .bind(Text(mail_account_id))
+            .bind(Text(thread_id))
             .fetch_all(&mut *transaction)
             .await?;
             if messages.is_empty() {
                 continue;
             }
-            let messages = messages
-                .iter()
-                .map(|id| uuid(id).map(MessageId::from))
-                .collect::<Result<_, _>>()?;
+            let messages = messages.into_iter().map(|Text(id)| id).collect();
             threads.push((*thread_id, messages));
         }
         transaction.commit().await?;
@@ -522,7 +468,7 @@ impl InstanceDatabases {
              WHERE c.mail_account_id = ? AND c.data_type = ? AND c.change > ?
              ORDER BY c.change, c.entity_id",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(data_type.as_str())
         .bind(since)
         .fetch_all(&mut *transaction)
@@ -566,7 +512,7 @@ impl InstanceDatabases {
             sqlx::query_scalar(
                 "SELECT DISTINCT data_type FROM changes WHERE mail_account_id = ? AND change > ?",
             )
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .bind(since)
             .fetch_all(&mut *transaction)
             .await?
@@ -590,7 +536,7 @@ impl InstanceDatabases {
     ) -> Result<EmailQueryResult, ReadMailError> {
         let mut sql =
             String::from("SELECT m.id, m.thread_id FROM messages m WHERE m.mail_account_id = ?");
-        let mut binds = vec![Bind::Text(mail_account_id.as_str().to_owned())];
+        let mut binds = vec![Bind::Text(mail_account_id.to_string())];
         if let Some(filter) = &email_query.filter {
             sql.push_str(" AND ");
             push_filter(filter, &mut sql, &mut binds);
@@ -624,8 +570,8 @@ impl InstanceDatabases {
         let mut emails = Vec::with_capacity(rows.len());
         let mut seen_threads = std::collections::HashSet::new();
         for row in rows {
-            let id = MessageId::from(uuid(&row.try_get::<String, _>(0)?)?);
-            let thread_id = ThreadId::from(uuid(&row.try_get::<String, _>(1)?)?);
+            let Text(id) = row.try_get(0)?;
+            let Text(thread_id) = row.try_get(1)?;
             if email_query.collapse_threads && !seen_threads.insert(thread_id) {
                 continue;
             }
@@ -652,7 +598,7 @@ impl InstanceDatabases {
         let exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE mail_account_id = ? AND message_object = ?)",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(key.as_str())
         .fetch_one(&mut connection)
         .await?;
@@ -666,7 +612,7 @@ async fn change_counter(
 ) -> Result<u64, sqlx::Error> {
     let counter =
         sqlx::query_scalar::<_, i64>("SELECT change_counter FROM mail_accounts WHERE id = ?")
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .fetch_optional(connection)
             .await?
             .unwrap_or_default();
@@ -675,12 +621,12 @@ async fn change_counter(
 
 fn email_row(
     row: &SqliteRow,
-    mailbox_ids: Vec<String>,
+    mailbox_ids: Vec<MailboxId>,
     keywords: Vec<String>,
 ) -> Result<EmailRow, sqlx::Error> {
     Ok(EmailRow {
-        id: MessageId::from(uuid(&row.try_get::<String, _>(0)?)?),
-        thread_id: ThreadId::from(uuid(&row.try_get::<String, _>(1)?)?),
+        id: row.try_get::<Text<_>, _>(0)?.0,
+        thread_id: row.try_get::<Text<_>, _>(1)?.0,
         message_object: row.try_get::<String, _>(2)?.parse().map_err(decode_error)?,
         size: count(row.try_get(3)?)?,
         received_at: row.try_get(4)?,
@@ -765,10 +711,6 @@ fn placeholders(count: usize) -> String {
 
 fn count(value: i64) -> Result<u64, sqlx::Error> {
     u64::try_from(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
-}
-
-fn uuid(text: &str) -> Result<Uuid, sqlx::Error> {
-    Uuid::parse_str(text).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
 
 fn decode_error(error: impl std::error::Error + Send + Sync + 'static) -> sqlx::Error {

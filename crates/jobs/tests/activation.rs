@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 
 use argon2::{Argon2, PasswordHasher};
+use haku_id::{InstanceId, WorkerId};
 use haku_jobs::activation::{
     ActivationVerifier, BatchActivation, LoadedConnection, Readiness, Verdict, Verification,
     readiness,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
+use sqlx::types::Text;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
@@ -63,16 +65,16 @@ async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()>
     let registry = PgPool::connect(&url).await?;
     // Use the migrated Registry's trigger. The fixture stays invisible to other Workers.
     let mut tx = registry.begin().await?;
-    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let (first, second) = (InstanceId::generate(), InstanceId::generate());
     let domain = format!("move-{}.example.test", Uuid::new_v4().simple());
     sqlx::query("INSERT INTO instances (id) VALUES ($1), ($2)")
-        .bind(first)
-        .bind(second)
+        .bind(Text(first))
+        .bind(Text(second))
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
         .bind(&domain)
-        .bind(first)
+        .bind(Text(first))
         .execute(&mut *tx)
         .await?;
     let (digest, salt) = credential(PASSWORD)?;
@@ -83,7 +85,7 @@ async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()>
          VALUES ($1, $2, 'provider', 'external_smtp', $3, $4, $5, 1, 1, 'ready')",
     )
     .bind(&domain)
-    .bind(first)
+    .bind(Text(first))
     .bind(sqlx::types::Json(settings()))
     .bind(digest)
     .bind(salt)
@@ -92,7 +94,7 @@ async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()>
 
     for (owner, expected) in [(first, Some("ready")), (second, None), (first, None)] {
         sqlx::query("UPDATE domains SET instance_id = $1 WHERE name = $2")
-            .bind(owner)
+            .bind(Text(owner))
             .bind(&domain)
             .execute(&mut *tx)
             .await?;
@@ -345,8 +347,8 @@ async fn a_new_generation_is_verified_once_and_older_verdicts_are_dropped() -> R
 
 struct Fixture {
     registry: PgPool,
-    instance: Uuid,
-    worker: Uuid,
+    instance: InstanceId,
+    worker: WorkerId,
 }
 
 impl Fixture {
@@ -382,16 +384,16 @@ impl Fixture {
         .await?;
         let fixture = Self {
             registry: scoped,
-            instance: Uuid::new_v4(),
-            worker: Uuid::new_v4(),
+            instance: InstanceId::generate(),
+            worker: WorkerId::generate(),
         };
         sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-            .bind(fixture.instance)
+            .bind(Text(fixture.instance))
             .execute(&fixture.registry)
             .await?;
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
             .bind(DOMAIN)
-            .bind(fixture.instance)
+            .bind(Text(fixture.instance))
             .execute(&fixture.registry)
             .await?;
         Ok(Some(fixture))
@@ -420,7 +422,7 @@ impl Fixture {
              VALUES ($1, $2, 'provider', 'external_smtp', $3, $4, $5, $6)",
         )
         .bind(DOMAIN)
-        .bind(self.instance)
+        .bind(Text(self.instance))
         .bind(sqlx::types::Json(settings()))
         .bind(digest)
         .bind(salt)
@@ -468,7 +470,7 @@ impl Fixture {
         .bind(generation)
         .bind(status)
         .bind(age_seconds)
-        .bind(self.worker)
+        .bind(Text(self.worker))
         .execute(&self.registry)
         .await?;
         Ok(())

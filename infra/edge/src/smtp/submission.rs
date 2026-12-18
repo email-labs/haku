@@ -8,12 +8,12 @@ use haku_core::{
     email_address::EmailAddress,
     submission::{SubmissionOutcome, SubmissionRejection},
 };
+use haku_id::SubmissionId;
 use haku_protocol::{
     imap::Credentials,
     smtp::{AuthPayload, EnvelopeRefusal, SubmissionAuthentication, TransmissionProtocol},
 };
 use secrecy::SecretString;
-use uuid::Uuid;
 
 use crate::{
     compute::{Compute, SubmissionUpload},
@@ -83,8 +83,8 @@ impl Connection<'_> {
             .and_then(|access| {
                 self.compute.submit_message(
                     &SmtpSubmission {
-                        submission_id: Uuid::new_v4().into(),
-                        mail_account: access.clone(),
+                        submission_id: SubmissionId::generate(),
+                        mail_account: *access,
                         sender,
                         recipients,
                         client_ip,

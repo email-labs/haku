@@ -17,6 +17,7 @@ mod storage_quotas;
 mod submission;
 mod test_send;
 
+use sqlx::types::Text;
 use std::{fmt::Display, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -36,7 +37,8 @@ use haku_contract::{
     LIST_MAILBOXES_PATH, READ_MAILBOX_PATH, READ_MESSAGE_PATH, REMOVE_MAIL_ACCOUNT_PATH,
     REQUEST_ID_HEADER, ROUTING_CHANGES_PATH, RemoveMailAccountRequest,
 };
-use haku_storage::{InstanceDatabases, InstanceId, MessageStorage};
+use haku_id::{InstanceId, RequestId};
+use haku_storage::{InstanceDatabases, MessageStorage};
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgPoolOptions;
 use subtle::ConstantTimeEq;
@@ -273,18 +275,20 @@ async fn authenticate_service(
 /// `request_id`.
 async fn request_span(request: Request, next: Next) -> Response {
     let request_id = request_id(request.headers());
-    let span = tracing::info_span!("request", request_id = request_id.as_deref());
+    let span = tracing::info_span!(
+        "request",
+        request_id = request_id.map(tracing::field::display)
+    );
     next.run(request).instrument(span).await
 }
 
-/// Reads Edge's request ID. A value that is not a UUID is dropped, so a client cannot write
+/// Reads Edge's request ID. Any other value is dropped, so a client cannot write
 /// arbitrary text into the logs.
-fn request_id(headers: &HeaderMap) -> Option<String> {
+fn request_id(headers: &HeaderMap) -> Option<RequestId> {
     headers
         .get(REQUEST_ID_HEADER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<uuid::Uuid>().ok())
-        .map(|id| id.to_string())
+        .and_then(|value| value.parse::<RequestId>().ok())
 }
 
 fn authorized(headers: &HeaderMap, secret: &SecretString) -> bool {
@@ -309,7 +313,7 @@ async fn create_mail_account(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let instance_id = compute
-        .authorized_route(request.address.domain(), request.instance_id.into())
+        .authorized_route(request.address.domain(), request.instance_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
 
@@ -343,7 +347,7 @@ async fn remove_mail_account(
     Json(request): Json<RemoveMailAccountRequest>,
 ) -> Result<StatusCode, StatusCode> {
     let Some(instance_id) = compute
-        .authorized_route(request.address.domain(), request.instance_id.into())
+        .authorized_route(request.address.domain(), request.instance_id)
         .await?
     else {
         return Ok(StatusCode::NO_CONTENT);
@@ -362,13 +366,13 @@ async fn remove_mail_account(
 impl Compute {
     /// Resolves the instance a domain is routed to in the platform registry.
     async fn route(&self, domain: &str) -> Result<Option<InstanceId>, StatusCode> {
-        sqlx::query_scalar::<_, uuid::Uuid>(
+        sqlx::query_scalar::<_, Text<InstanceId>>(
             "SELECT instance_id FROM domain_routes WHERE domain = $1",
         )
         .bind(domain)
         .fetch_optional(&self.registry)
         .await
-        .map(|instance| instance.map(InstanceId::from))
+        .map(|instance| instance.map(Text::into_inner))
         .map_err(|cause| internal_error_caused_by("cannot resolve a domain route", cause))
     }
 
@@ -561,21 +565,24 @@ pub(crate) mod tests {
     pub(crate) const EDGE_HOSTNAME: &str = "mx.example.test";
 
     #[test]
-    fn request_id_keeps_a_uuid_and_drops_anything_else() {
+    fn request_id_keeps_a_request_id_and_drops_anything_else() {
         let mut headers = HeaderMap::new();
         headers.insert(
             REQUEST_ID_HEADER,
-            HeaderValue::from_static("0f8fad5b-d9cb-469f-a165-70867728950e"),
+            HeaderValue::from_static("req_01jcap8t00efzr8r4w2zj6m7qk"),
         );
         assert_eq!(
-            request_id(&headers).as_deref(),
-            Some("0f8fad5b-d9cb-469f-a165-70867728950e")
+            request_id(&headers).map(|id| id.to_string()).as_deref(),
+            Some("req_01jcap8t00efzr8r4w2zj6m7qk")
         );
-        headers.insert(
-            REQUEST_ID_HEADER,
-            HeaderValue::from_static("forged event=job.claimed"),
-        );
-        assert_eq!(request_id(&headers), None);
+        for other in [
+            "forged event=job.claimed",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "inst_01jcap8t00efzr8r4w2zj6m7qk",
+        ] {
+            headers.insert(REQUEST_ID_HEADER, HeaderValue::from_static(other));
+            assert_eq!(request_id(&headers), None, "{other}");
+        }
         assert_eq!(request_id(&HeaderMap::new()), None);
     }
 

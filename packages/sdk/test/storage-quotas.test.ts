@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { InstanceId } from "@haku/id";
 import { storageQuotaApi, StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -41,7 +42,7 @@ export type MainExportIsPlain = [
   Assert<Equal<ReturnType<Client["updateMailAccount"]>, Promise<MailAccountStorageQuota>>>,
 ];
 
-const instance = "ddd38c02-be36-4a2e-a537-b104ddebeea0";
+const instance = InstanceId.make();
 
 /** Answers every request with one status and body, and records the Authorization header. */
 async function answering(status: number, body: unknown) {

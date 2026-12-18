@@ -7,7 +7,8 @@ use haku_contract::{
     RECEIVED_WITH_HEADER, REQUEST_ID_HEADER, SUBMISSION_ENVELOPE_HEADER, SUBMIT_MESSAGE_PATH,
     SmtpSubmission,
 };
-use haku_core::submission::{SubmissionId, SubmissionOutcome, SubmissionRejection};
+use haku_core::submission::{SubmissionOutcome, SubmissionRejection};
+use haku_id::SubmissionId;
 use haku_protocol::smtp::TransmissionProtocol;
 use reqwest::{
     Body,

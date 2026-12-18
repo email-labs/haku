@@ -5,6 +5,7 @@ COPY package.json bun.lock ./
 COPY apps/api apps/api
 COPY packages/sdk packages/sdk
 COPY packages/contract packages/contract
+COPY packages/id packages/id
 RUN bun install --frozen-lockfile --ignore-scripts
 WORKDIR /app/apps/api
 USER bun

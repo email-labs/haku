@@ -1,5 +1,6 @@
 //! Message objects on the local filesystem.
 
+use haku_id::InstanceId;
 use std::{
     fmt,
     io::ErrorKind,
@@ -10,8 +11,6 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use tokio::{fs, io::AsyncWriteExt};
-
-use crate::InstanceId;
 
 /// Length of a hex-encoded SHA-256 digest.
 const KEY_LENGTH: usize = 64;

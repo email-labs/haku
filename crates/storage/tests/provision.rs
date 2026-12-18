@@ -1,6 +1,7 @@
 //! Exercise provisioning against real SQLite files.
 
-use haku_storage::{InstanceDatabases, InstanceId};
+use haku_id::InstanceId;
+use haku_storage::InstanceDatabases;
 use sqlx::SqlitePool;
 
 #[tokio::test]
@@ -8,7 +9,7 @@ async fn concurrent_first_writes_migrate_once_and_keep_the_first_credential()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
-    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let address = "mail@example.test".parse()?;
 
     let (first, second) = tokio::join!(
@@ -31,7 +32,7 @@ async fn concurrent_first_writes_migrate_once_and_keep_the_first_credential()
         .await?;
     assert_eq!(hashes, [if first { "first" } else { "second" }]);
 
-    let other_instance = InstanceId::from(uuid::Uuid::from_u128(2));
+    let other_instance = InstanceId::from_u128(2);
     assert!(
         databases
             .create_mail_account(other_instance, &address, "other")

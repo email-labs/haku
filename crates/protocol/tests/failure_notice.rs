@@ -3,14 +3,15 @@
 use haku_core::{
     delivery::{Outcome, RecipientDelivery, TerminalReason},
     email_address::EmailAddress,
-    submission::SubmissionId,
 };
+use haku_id::SubmissionId;
+
 use haku_protocol::notice::{FailureNotice, failure_notice};
 use mail_parser::{Message, MessageParser};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SUBMISSION: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const SUBMISSION: &str = "sub_0fhypn3pd8dtfk38cgswv8j58g";
 
 fn rejected() -> RecipientDelivery {
     RecipientDelivery {

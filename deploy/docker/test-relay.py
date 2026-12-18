@@ -85,17 +85,17 @@ def submit(subject, *recipients, expected=250):
         assert code == expected, (code, reply)
         if expected != 250:
             return reply
-        match = re.fullmatch(rb"2\.0\.0 OK queued as ([a-f0-9-]{36})", reply)
+        match = re.fullmatch(rb"2\.0\.0 OK queued as (sub_[0-7][0-9a-hjkmnp-tv-z]{25})", reply)
         assert match, reply
         return match[1].decode()
 
 
-def wait_outcomes(job, *outcomes):
+def wait_outcomes(submission, *outcomes):
     progress = "jsonb_path_query_array(recipients, '$.progress[*].outcome')"
     until(
-        lambda: query(f"SELECT {progress} FROM jobs WHERE job_id = '{job}'"
+        lambda: query(f"SELECT {progress} FROM jobs WHERE submission_id = '{submission}'"
                       " AND completed_at IS NOT NULL") == json.dumps(list(outcomes)),
-        f"{job} outcomes {outcomes}",
+        f"{submission} outcomes {outcomes}",
     )
 
 
@@ -120,7 +120,7 @@ def check_saturation():
     script(final_gate="submission-final")
     first = submit("Relay exact bytes", "first@relay.test")
     gate_waiting("submission-final")
-    key = query(f"SELECT message_object FROM jobs WHERE job_id = '{first}' AND haku_dkim_signed")
+    key = query(f"SELECT message_object FROM jobs WHERE submission_id = '{first}' AND haku_dkim_signed")
     captured = (FIXTURES / "relay.eml").read_bytes()
     assert captured == prepared(key)
     assert captured.startswith(b"DKIM-Signature: ") and b"\r\nBcc:" not in captured
@@ -131,7 +131,7 @@ def check_saturation():
     until(
         lambda: query(f"""
             SELECT possible_handoff IS NULL AND (recipients->'progress'->0->>'delivery_uncertain')::bool IS NOT TRUE
-            FROM jobs WHERE job_id = '{other}'
+            FROM jobs WHERE submission_id = '{other}'
               AND recipients->'progress'->0->>'outcome' = 'relay_saturated'
         """) == "t",
         "saturation without a handoff or uncertainty",
@@ -171,11 +171,11 @@ def check_retries():
     ]
 
     lost, gone = "lost@relay.test", "gone@relay.test"
-    job = submit("Relay lost reply", lost, gone)
-    wait_outcomes(job, "accepted_by_remote", "unconfirmed")
+    submission = submit("Relay lost reply", lost, gone)
+    wait_outcomes(submission, "accepted_by_remote", "unconfirmed")
     assert attempts("Relay lost reply") == [([lost, gone], [lost, gone]), ([lost, gone], [lost])]
     logs = subprocess.check_output(COMPOSE + ["logs", "--no-color", "relay"], text=True, timeout=10)
-    event = next(line for line in logs.splitlines() if job in line and '"outcome":"unconfirmed"' in line)
+    event = next(line for line in logs.splitlines() if submission in line and '"outcome":"unconfirmed"' in line)
     assert '"destination_domain":"relay.test"' in event, event
     assert '"instance_id"' not in event and '"mail_account_id"' not in event, event
     print("Relay delivered by destination and retried temporary and unconfirmed recipients", flush=True)

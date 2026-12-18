@@ -125,7 +125,7 @@ private keys cannot be opened without it. Compute starts without the key, and
 refuses DKIM changes until it is set.
 
 The `dkim` service runs the selector commands against Compute, with
-`docker compose --profile tools run --rm dkim <action> --instance <uuid> --domain <domain>`.
+`docker compose --profile tools run --rm dkim <action> --instance <instance-id> --domain <domain>`.
 `status` shows a domain's selectors and key readiness. `stage` creates a pending
 selector and prints the key record to publish, as `<selector>._domainkey.<domain>`.
 `activate` promotes it after a fresh DNS lookup finds exactly that record, and
@@ -222,7 +222,7 @@ provider for the Instance and a different provider for one Domain:
     }
   },
   "assignments": {
-    "ddd38c02-be36-4a2e-a537-b104ddebeea0": {
+    "inst_6xte605fhp98qaadxh0keyqvn0": {
       "default": "primary",
       "domains": {"example.org": "secondary"}
     }

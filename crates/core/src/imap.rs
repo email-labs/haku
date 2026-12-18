@@ -3,6 +3,7 @@
 //! Edge and Compute exchange these types as JSON and can be upgraded separately, so a change
 //! must keep their serialized form compatible.
 
+use haku_id::MailboxId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -119,7 +120,7 @@ pub enum MailboxSearch {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MailboxContents {
     /// The stable Mailbox ID used to read its Messages.
-    pub id: String,
+    pub id: MailboxId,
     /// The IMAP UIDVALIDITY.
     pub uid_validity: UidValidity,
     /// The UID the next message will get.
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn mailbox_contents_keeps_its_json_and_rejects_zero_uid_fields() -> serde_json::Result<()> {
-        let wire = r#"{"id":"inbox","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"],"envelope":null,"body_structure":[1,2]}]}"#;
+        let wire = r#"{"id":"mbx_01jcap8t00efzr8r4w2zj6m7qk","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"],"envelope":null,"body_structure":[1,2]}]}"#;
         assert_wire_bytes::<MailboxContents>(wire)?;
         for field in [r#""uid_validity":7"#, r#""uid_next":3"#] {
             let (name, _value) = field.split_once(':').expect("JSON field has a colon");

@@ -1,18 +1,18 @@
 //! Atomic JMAP Submission batches and their client-visible records.
 
-use haku_core::{
-    delivery::RecipientDelivery,
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId},
-    submission::SubmissionId,
+use haku_core::{delivery::RecipientDelivery, email_address::EmailAddress};
+use haku_id::{InstanceId, MailAccountId, MessageId, SubmissionId, ThreadId};
+
+use sqlx::{
+    Connection, SqliteConnection, Transaction,
+    types::{Json, Text},
 };
-use sqlx::{Connection, SqliteConnection, Transaction, types::Json};
 
 use super::{
     NewSubmission, RecordSubmissionError, SendingLimits, check_flag, record_prepared_submission,
 };
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId,
+    DataType, InstanceDatabases,
     mail_account_write::{ChangeKind, MailAccountChange, counter_u64},
 };
 
@@ -153,8 +153,8 @@ impl InstanceDatabases {
                 "SELECT j.created_change FROM jmap_submissions j JOIN submissions s
                  ON s.id = j.submission_id WHERE s.mail_account_id = ? AND s.id = ?",
             )
-            .bind(mail_account_id.as_str())
-            .bind(id.to_string())
+            .bind(Text(mail_account_id))
+            .bind(Text(id))
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(change) = change {
@@ -191,18 +191,16 @@ impl InstanceDatabases {
                 }
             }
         } else {
-            let ids: Vec<String> = sqlx::query_scalar(
+            let ids: Vec<Text<SubmissionId>> = sqlx::query_scalar(
                 "SELECT s.id FROM submissions s JOIN jmap_submissions j ON j.submission_id = s.id
                  WHERE s.mail_account_id = ? ORDER BY s.accepted_at, s.id LIMIT ?",
             )
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .bind(i64::try_from(limit).unwrap_or(i64::MAX))
             .fetch_all(&mut *tx)
             .await?;
-            for id in ids {
-                if let Some(row) =
-                    read_submission(&mut tx, mail_account_id, id.parse().map_err(decode)?).await?
-                {
+            for Text(id) in ids {
+                if let Some(row) = read_submission(&mut tx, mail_account_id, id).await? {
                     rows.push(row);
                 }
             }
@@ -216,7 +214,7 @@ async fn account_counter(
     account: &MailAccountId,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT change_counter FROM mail_accounts WHERE id = ?")
-        .bind(account.as_str())
+        .bind(Text(account))
         .fetch_one(tx)
         .await
 }
@@ -233,8 +231,7 @@ async fn record_candidate(
     if submission.mail_account_id != mail_account_id {
         return Err(RecordSubmissionError::MailAccountChanged);
     }
-    let id = submission.id.to_string();
-    record_prepared_submission(tx, &id, submission, flag_version, limits)
+    record_prepared_submission(tx, submission, flag_version, limits)
         .await
         .map_err(|error| {
             // Preflight found room for the whole batch, so what fits has changed.
@@ -251,13 +248,17 @@ async fn record_candidate(
         "INSERT INTO jmap_submissions (submission_id, email_id, thread_id, created_change)
          VALUES (?, ?, ?, ?)",
     )
-    .bind(&id)
-    .bind(entry.source.email_id.to_string())
-    .bind(entry.source.thread_id.to_string())
+    .bind(Text(submission.id))
+    .bind(Text(entry.source.email_id))
+    .bind(Text(entry.source.thread_id))
     .bind(change.number())
     .execute(&mut **tx)
     .await?;
-    change.record(DataType::EmailSubmission, id, ChangeKind::Created);
+    change.record(
+        DataType::EmailSubmission,
+        submission.id,
+        ChangeKind::Created,
+    );
     Ok(())
 }
 
@@ -266,30 +267,30 @@ async fn read_submission(
     account: &MailAccountId,
     id: SubmissionId,
 ) -> Result<Option<JmapSubmissionRow>, sqlx::Error> {
-    let row: Option<(String, String, i64, String)> = sqlx::query_as(
+    let row: Option<(Text<MessageId>, Text<ThreadId>, i64, String)> = sqlx::query_as(
         "SELECT j.email_id, j.thread_id, s.accepted_at, s.envelope_sender
          FROM jmap_submissions j JOIN submissions s ON s.id = j.submission_id
          WHERE s.mail_account_id = ? AND s.id = ?",
     )
-    .bind(account.as_str())
-    .bind(id.to_string())
+    .bind(Text(account))
+    .bind(Text(id))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((email, thread, accepted_at, sender)) = row else {
+    let Some((Text(email_id), Text(thread_id), accepted_at, sender)) = row else {
         return Ok(None);
     };
     let recipients: Vec<(String, Option<Json<RecipientDelivery>>)> = sqlx::query_as(
         "SELECT address, delivery FROM submission_recipients
          WHERE submission_id = ? ORDER BY position",
     )
-    .bind(id.to_string())
+    .bind(Text(id))
     .fetch_all(tx)
     .await?;
     Ok(Some(JmapSubmissionRow {
         id,
         source: SubmissionSource {
-            email_id: MessageId::from(email.parse::<uuid::Uuid>().map_err(decode)?),
-            thread_id: ThreadId::from(thread.parse::<uuid::Uuid>().map_err(decode)?),
+            email_id,
+            thread_id,
         },
         accepted_at,
         sender: sender.parse().map_err(decode)?,
@@ -309,22 +310,21 @@ async fn read_submission(
 /// `tx` must have held the write lock since it began.
 pub(super) async fn log_submission_change(
     tx: &mut Transaction<'_, sqlx::Sqlite>,
-    submission_id: &str,
+    submission_id: SubmissionId,
     kind: ChangeKind,
 ) -> Result<bool, sqlx::Error> {
-    let mail_account_id: Option<String> = sqlx::query_scalar(
+    let mail_account_id: Option<Text<MailAccountId>> = sqlx::query_scalar(
         "SELECT a.id FROM submissions s
          JOIN jmap_submissions j ON j.submission_id = s.id
          JOIN mail_accounts a ON a.id = s.mail_account_id
          WHERE s.id = ?",
     )
-    .bind(submission_id)
+    .bind(Text(submission_id))
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(mail_account_id) = mail_account_id else {
+    let Some(Text(mail_account_id)) = mail_account_id else {
         return Ok(false);
     };
-    let mail_account_id: MailAccountId = mail_account_id.parse().map_err(decode)?;
     let mut change = MailAccountChange::begin_locked(tx, &mail_account_id).await?;
     change.record(DataType::EmailSubmission, submission_id, kind);
     change.finish(tx).await?;
@@ -341,12 +341,12 @@ mod tests {
 
     #[test]
     fn a_submission_row_debug_output_holds_no_address() {
-        let id = SubmissionId::from(uuid::Uuid::from_u128(1));
+        let id = SubmissionId::from_u128(1);
         let row = JmapSubmissionRow {
             id,
             source: SubmissionSource {
-                email_id: MessageId::from(uuid::Uuid::from_u128(2)),
-                thread_id: ThreadId::from(uuid::Uuid::from_u128(3)),
+                email_id: MessageId::from_u128(2),
+                thread_id: ThreadId::from_u128(3),
             },
             accepted_at: 0,
             sender: "private-sender@example.test"

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { billingStorageQuotaClient } from "../src/billing-storage-quotas-client";
+import { InstanceId } from "@haku/id";
 import { BillingManagedError } from "@haku/sdk/errors";
 import { storageQuotaClient } from "@haku/sdk/storage-quotas";
 
@@ -28,7 +29,7 @@ const clients = () => {
     HAKU_STORAGE_API_URL &&
       HAKU_CONTROL_PLANE_SECRET &&
       HAKU_BILLING_SECRET &&
-      HAKU_SEED_INSTANCE_ID &&
+      InstanceId.is(HAKU_SEED_INSTANCE_ID) &&
       HAKU_SEED_MAIL_ADDRESS,
   );
   const origin = new URL(HAKU_STORAGE_API_URL);
@@ -166,11 +167,11 @@ await test("releasing the plan returns the Instance limit to Users", { skip }, a
 await test("billing refuses unknown Instances and invalid limits", { skip }, async () => {
   const { billing } = clients();
   await assert.rejects(
-    billing.setPlanLimit("00000000-0000-4000-8000-000000000000", "5000"),
+    billing.setPlanLimit(InstanceId.make(), "5000"),
     /NotFound/,
   );
   await assert.rejects(
-    billing.releasePlanLimit("00000000-0000-4000-8000-000000000000"),
+    billing.releasePlanLimit(InstanceId.make()),
     /NotFound/,
   );
   await assert.rejects(billing.setPlanLimit(clients().instance, "-1"));

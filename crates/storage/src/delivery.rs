@@ -3,16 +3,12 @@
 use std::ops::ControlFlow;
 
 use haku_core::storage_quota::StorageQuotaScope;
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId, Uid},
-    storage_quota::StorageLimits,
-};
-use sqlx::{Connection, SqliteConnection};
-use uuid::Uuid;
+use haku_core::{email_address::EmailAddress, message::Uid, storage_quota::StorageLimits};
+use haku_id::{InstanceId, MailAccountId, MessageId, ThreadId};
+use sqlx::{Connection, SqliteConnection, types::Text};
 
 use crate::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, NewMessage,
     mail_account_write::{
         Attempt, ChangeCounter, MailAccountChange, WriteConflict, retry_conflicts,
     },
@@ -182,7 +178,7 @@ impl InstanceDatabases {
                                 transaction,
                                 storage_limits,
                                 delivery.message.received_at,
-                                mail_account_id.as_str(),
+                                mail_account_id,
                                 StorageAddition::Message {
                                     object: &delivery.message.message_object,
                                     size: delivery.message.size,
@@ -239,17 +235,14 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         // The write lock lets the usage read expire uploads.
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let mail_account_id: Option<String> =
+        let mail_account_id: Option<Text<MailAccountId>> =
             sqlx::query_scalar("SELECT id FROM mail_accounts WHERE address = ?")
                 .bind(recipient.as_str())
                 .fetch_optional(&mut *transaction)
                 .await?;
         let scope = match mail_account_id {
-            Some(mail_account_id) => {
-                let id = mail_account_id
-                    .parse()
-                    .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-                if find_earlier_attempt(&mut transaction, &id, delivery)
+            Some(Text(mail_account_id)) => {
+                if find_earlier_attempt(&mut transaction, &mail_account_id, delivery)
                     .await?
                     .is_some()
                 {
@@ -282,24 +275,22 @@ pub(crate) async fn read_snapshot(
     recipient: &str,
     message: &NewMessage,
 ) -> Result<Option<Snapshot>, sqlx::Error> {
-    let Some(mail_account_id) =
-        sqlx::query_scalar::<_, String>("SELECT id FROM mail_accounts WHERE address = ?")
-            .bind(recipient)
-            .fetch_optional(&mut *connection)
-            .await?
+    let Some(Text(mail_account_id)) = sqlx::query_scalar::<_, Text<MailAccountId>>(
+        "SELECT id FROM mail_accounts WHERE address = ?",
+    )
+    .bind(recipient)
+    .fetch_optional(&mut *connection)
+    .await?
     else {
         return Ok(None);
     };
-    let mail_account_id: MailAccountId = mail_account_id
-        .parse()
-        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
     let Some(counter) = ChangeCounter::read(connection, &mail_account_id).await? else {
         return Ok(None);
     };
     let Some((inbox_id, uid_next)) = sqlx::query_as::<_, (String, i64)>(
         "SELECT id, uid_next FROM mailboxes WHERE mail_account_id = ? AND role = 'inbox'",
     )
-    .bind(mail_account_id.as_str())
+    .bind(Text(mail_account_id))
     .fetch_optional(&mut *connection)
     .await?
     else {
@@ -320,25 +311,23 @@ async fn find_earlier_attempt(
     mail_account_id: &MailAccountId,
     delivery: &MessageDelivery,
 ) -> Result<Option<StoredMessage>, sqlx::Error> {
-    let Some((id, thread_id, uid, change)) = sqlx::query_as::<_, (String, String, i64, i64)>(
-        "SELECT m.id, m.thread_id, b.uid, b.change
+    let Some((Text(id), Text(thread_id), uid, change)) =
+        sqlx::query_as::<_, (Text<MessageId>, Text<ThreadId>, i64, i64)>(
+            "SELECT m.id, m.thread_id, b.uid, b.change
          FROM messages m
          JOIN mailbox_messages b ON b.message_id = m.id
          JOIN mailboxes x ON x.id = b.mailbox_id AND x.role = 'inbox'
          WHERE m.mail_account_id = ? AND m.delivery_fingerprint = ? AND m.received_at >= ?
          ORDER BY m.rowid LIMIT 1",
-    )
-    .bind(mail_account_id.as_str())
-    .bind(delivery.fingerprint.as_str())
-    .bind(delivery.message.received_at.saturating_sub(RETRY_WINDOW))
-    .fetch_optional(&mut *connection)
-    .await?
+        )
+        .bind(Text(mail_account_id))
+        .bind(delivery.fingerprint.as_str())
+        .bind(delivery.message.received_at.saturating_sub(RETRY_WINDOW))
+        .fetch_optional(&mut *connection)
+        .await?
     else {
         return Ok(None);
     };
-    let decode = |error| sqlx::Error::Decode(Box::new(error));
-    let id = MessageId::from(Uuid::parse_str(&id).map_err(decode)?);
-    let thread_id = ThreadId::from(Uuid::parse_str(&thread_id).map_err(decode)?);
     let uid = u32::try_from(uid)
         .ok()
         .and_then(Uid::new)

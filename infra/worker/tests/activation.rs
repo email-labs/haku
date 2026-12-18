@@ -4,8 +4,9 @@ use std::{env, fs, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use argon2::{Argon2, PasswordHasher};
+use haku_id::{AttemptId, InstanceId, JobId, MailAccountId, SubmissionId};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgPool, types::Text};
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
 use uuid::Uuid;
@@ -56,19 +57,19 @@ fn write_password(directory: &TempDir, password: &str) -> Result<()> {
 }
 
 /// Stores the activation the way a passing Test Send does, for the first password.
-async fn insert_activation(registry: &PgPool, domain: &str, instance: Uuid) -> Result<()> {
+async fn insert_activation(registry: &PgPool, domain: &str, instance: InstanceId) -> Result<()> {
     let salt = Uuid::new_v4();
     let digest = Argon2::default()
         .hash_password_with_salt(FIRST_PASSWORD.as_bytes(), salt.as_bytes())
         .map_err(|_hash_error| anyhow::anyhow!("cannot hash the fixture secret"))?
         .to_string();
     sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-        .bind(instance)
+        .bind(Text(instance))
         .execute(registry)
         .await?;
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
         .bind(domain)
-        .bind(instance)
+        .bind(Text(instance))
         .execute(registry)
         .await?;
     sqlx::query(
@@ -77,7 +78,7 @@ async fn insert_activation(registry: &PgPool, domain: &str, instance: Uuid) -> R
          VALUES ($1, $2, 'provider', 'external_smtp', $3, $4, $5, 1)",
     )
     .bind(domain)
-    .bind(instance)
+    .bind(Text(instance))
     .bind(sqlx::types::Json(json!({
         "kind": "external_smtp", "host": "smtp.example.test", "port": 587,
         "tls": "starttls", "username": "mailer"
@@ -117,25 +118,28 @@ async fn wait_for_readiness(
     .context("Worker did not verify the activation in time")?
 }
 
-async fn queue_submission(registry: &PgPool, domain: &str, instance: Uuid) -> Result<Uuid> {
-    let job_id = Uuid::new_v4();
+async fn queue_submission(registry: &PgPool, domain: &str, instance: InstanceId) -> Result<JobId> {
+    let submission = SubmissionId::generate();
+    let job_id = JobId::for_submission(submission);
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            outbox_version, message_object, message_size, envelope_sender,
                            recipients, expires_at)
-         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 1, 'object', 12, 'from@example.test',
+         VALUES ($1, $2, $3, $4, $5, 1, 'object', 12, 'from@example.test',
                  jsonb_build_object('addresses', jsonb_build_array('one@example.net')),
                  clock_timestamp() + interval '1 day')",
     )
-    .bind(job_id)
-    .bind(instance)
+    .bind(Text(job_id))
+    .bind(Text(instance))
     .bind(domain)
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(registry)
     .await?;
     Ok(job_id)
 }
 
-async fn wait_for_deferral(registry: &PgPool, job_id: Uuid) -> Result<()> {
+async fn wait_for_deferral(registry: &PgPool, job_id: JobId) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let (attempt, retained, delayed): (Option<serde_json::Value>, bool, bool) =
@@ -145,7 +149,7 @@ async fn wait_for_deferral(registry: &PgPool, job_id: Uuid) -> Result<()> {
                             AND possible_handoff IS NULL AND completed_at IS NULL
                      FROM jobs WHERE job_id = $1",
                 )
-                .bind(job_id)
+                .bind(Text(job_id))
                 .fetch_one(registry)
                 .await?;
             if let Some(attempt) = attempt {
@@ -162,10 +166,14 @@ async fn wait_for_deferral(registry: &PgPool, job_id: Uuid) -> Result<()> {
 }
 
 /// Diagnostics for one attempt are tied together by the ID its checkpoint stores.
-async fn assert_claim_names_the_attempt(registry: &PgPool, job_id: Uuid, log: &[u8]) -> Result<()> {
-    let attempt: Uuid =
+async fn assert_claim_names_the_attempt(
+    registry: &PgPool,
+    job_id: JobId,
+    log: &[u8],
+) -> Result<()> {
+    let Text(attempt): Text<AttemptId> =
         sqlx::query_scalar("SELECT checkpointed_attempt_id FROM jobs WHERE job_id = $1")
-            .bind(job_id)
+            .bind(Text(job_id))
             .fetch_one(registry)
             .await?;
     let claimed = std::str::from_utf8(log)?
@@ -189,7 +197,7 @@ async fn a_restart_with_a_changed_secret_defers_the_queued_submission() -> Resul
     };
     let registry = PgPool::connect(&registry_url).await?;
     let domain = format!("activation-{}.example.test", Uuid::new_v4().simple());
-    let instance = Uuid::new_v4();
+    let instance = InstanceId::generate();
     insert_activation(&registry, &domain, instance).await?;
 
     let directory = TempDir::new()?;
@@ -214,7 +222,7 @@ async fn a_restart_with_a_changed_secret_defers_the_queued_submission() -> Resul
         .await?;
 
     sqlx::query("DELETE FROM jobs WHERE job_id = $1")
-        .bind(job_id)
+        .bind(Text(job_id))
         .execute(&registry)
         .await?;
 
@@ -223,7 +231,7 @@ async fn a_restart_with_a_changed_secret_defers_the_queued_submission() -> Resul
         .execute(&registry)
         .await?;
     sqlx::query("DELETE FROM instances WHERE id = $1")
-        .bind(instance)
+        .bind(Text(instance))
         .execute(&registry)
         .await?;
     Ok(())

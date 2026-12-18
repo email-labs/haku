@@ -163,7 +163,7 @@ check_interrupted_test() {
     fi
     sleep 1
   done
-  [[ "$test_id" =~ ^[0-9a-f-]{36}$ ]] || return 1
+  [[ "$test_id" =~ ^test_[0-7][0-9a-hjkmnp-tv-z]{25}$ ]] || return 1
   if competing=$(sending_test "$recipient" starttls 2>&1); then
     echo "A concurrent Test Send was accepted for the same Domain" >&2
     return 1
@@ -190,19 +190,20 @@ check_interrupted_test() {
   return 1
 }
 
-# Waits for a completed Job whose recipients, in envelope order, ended with the given outcomes.
+# Waits for a Submission's completed Job whose recipients, in envelope order, ended with the
+# given outcomes.
 wait_for_outcomes() {
-  local job_id=$1 expected=$2 outcomes
+  local submission_id=$1 expected=$2 outcomes
   for _ in {1..60}; do
     outcomes=$(registry_query "SELECT jsonb_path_query_array(recipients, '\$.progress[*].outcome')
-      FROM jobs WHERE job_id = '$job_id' AND completed_at IS NOT NULL")
+      FROM jobs WHERE submission_id = '$submission_id' AND completed_at IS NOT NULL")
     if [[ -n "$outcomes" ]]; then
       break
     fi
     sleep 1
   done
   [[ "$outcomes" == "$expected" ]] || {
-    printf 'Job %s ended %s, not %s\n' "$job_id" "${outcomes:-unfinished}" "$expected" >&2
+    printf 'Submission %s ended %s, not %s\n' "$submission_id" "${outcomes:-unfinished}" "$expected" >&2
     return 1
   }
 }
@@ -269,7 +270,7 @@ NOTICES=(bad@retry.test:confirmed_failed gone@retry.test:unconfirmed)
 # While Compute is down, Worker keeps to the retry schedule and holds the Mail Account update. The
 # sender gets the notice when Compute returns.
 check_compute_outage() {
-  local job_id pending= logged=
+  local submission_id pending= logged=
   cat > "$HAKU_SMTP_FIXTURES/starttls.json" <<'EOF_SCRIPT'
 {
   "recipient_sequences": {
@@ -277,27 +278,27 @@ check_compute_outage() {
   }
 }
 EOF_SCRIPT
-  job_id=$(python3 deploy/docker/test-submission.py outage) || return 1
+  submission_id=$(python3 deploy/docker/test-submission.py outage) || return 1
   for _ in {1..40}; do
-    [[ "$(registry_query "SELECT count(*) FROM jobs WHERE job_id = '$job_id'")" == 1 ]] && break
+    [[ "$(registry_query "SELECT count(*) FROM jobs WHERE submission_id = '$submission_id'")" == 1 ]] && break
     sleep 0.25
   done
   docker compose kill compute || return 1
-  wait_for_outcomes "$job_id" '["confirmed_failed"]' || return 1
+  wait_for_outcomes "$submission_id" '["confirmed_failed"]' || return 1
   [[ "$(registry_query "SELECT pending_compute_updates <> '[]' FROM jobs
-    WHERE job_id = '$job_id'")" == t ]] || return 1
+    WHERE submission_id = '$submission_id'")" == t ]] || return 1
   # An update sent just as Compute went down waits out the Worker's 30 second update timeout
   # before it is logged, so the failure can appear after the Job has ended.
   for _ in {1..45}; do
     docker compose logs --no-color worker | grep -F '"event":"job.compute_update_failed"' |
-      grep -F "$job_id" >/dev/null && logged=1 && break
+      grep -F "$submission_id" >/dev/null && logged=1 && break
     sleep 1
   done
   [[ -n "$logged" ]] || return 1
   docker compose start compute || return 1
   for _ in {1..60}; do
     pending=$(registry_query "SELECT pending_compute_updates <> '[]' FROM jobs
-      WHERE job_id = '$job_id'")
+      WHERE submission_id = '$submission_id'")
     [[ "$pending" == f ]] && break
     sleep 1
   done

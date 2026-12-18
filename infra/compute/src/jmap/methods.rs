@@ -5,13 +5,14 @@ mod query_changes;
 mod storage_quota;
 mod submission;
 mod write;
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
+use std::str::FromStr;
 
 use std::{
     collections::{HashMap, HashSet},
     fmt::Display,
 };
 
-use haku_core::message::{MessageId, ThreadId};
 use haku_protocol::jmap::{
     CORE_CAPABILITY, Limits, MAIL_CAPABILITY, STORAGE_QUOTA_CAPABILITY, SUBMISSION_CAPABILITY,
     changes::{ChangesArguments, LoggedChange, page},
@@ -30,7 +31,7 @@ use haku_protocol::jmap::{
 };
 use haku_storage::{
     ChangeLog, DataType, EmailFilter, EmailQuery, EmailSort, EmailSortProperty, InstanceDatabases,
-    InstanceId, MailAccountId, MailboxRow, MessageStorage,
+    MailboxRow, MessageStorage,
 };
 use serde_json::{Map, Value, json};
 
@@ -258,7 +259,7 @@ impl Reader<'_> {
 
     /// Only the signed-in mail account's own data is readable.
     fn check_account(&self, account_id: &str) -> Result<(), MethodError> {
-        if account_id == self.mail_account_id.as_str() {
+        if account_id == self.mail_account_id.to_string() {
             Ok(())
         } else {
             Err(MethodError::new(MethodErrorKind::AccountNotFound))
@@ -295,7 +296,10 @@ impl Reader<'_> {
                 .iter()
                 .filter_map(|raw_id| {
                     let resolved = resolve_creation_id(raw_id, created_ids);
-                    let row = snapshot.mailboxes.iter().find(|row| row.id == resolved);
+                    let row = snapshot
+                        .mailboxes
+                        .iter()
+                        .find(|row| row.id.to_string() == resolved);
                     if row.is_none() {
                         not_found.push(raw_id.clone());
                     }
@@ -348,11 +352,8 @@ impl Reader<'_> {
             .mailboxes(self.instance_id, self.mail_account_id)
             .await
             .map_err(|cause| server_fail_caused_by("cannot read mailboxes", cause))?;
-        let by_id: HashMap<&str, &MailboxRow> = snapshot
-            .mailboxes
-            .iter()
-            .map(|row| (row.id.as_str(), row))
-            .collect();
+        let by_id: HashMap<MailboxId, &MailboxRow> =
+            snapshot.mailboxes.iter().map(|row| (row.id, row)).collect();
         let mut rows: Vec<&MailboxRow> = snapshot
             .mailboxes
             .iter()
@@ -370,7 +371,7 @@ impl Reader<'_> {
             sort_mailboxes_as_tree(&rows, &sort)
         } else {
             sort_mailbox_slice(&mut rows, &sort);
-            rows.into_iter().map(|row| row.id.clone()).collect()
+            rows.into_iter().map(|row| row.id.to_string()).collect()
         };
         Ok((
             State::new(snapshot.change_counter),
@@ -388,7 +389,7 @@ impl Reader<'_> {
             None => self.all_email_ids(true).await?,
         };
         self.check_get_size(Some(&ids))?;
-        let (thread_ids, mut not_found) = parse_ids(&ids, ThreadId::from);
+        let (thread_ids, mut not_found) = parse_ids::<ThreadId>(&ids);
         let snapshot = self
             .databases
             .threads(self.instance_id, self.mail_account_id, &thread_ids)
@@ -441,7 +442,7 @@ impl Reader<'_> {
             .iter()
             .map(|id| resolve_creation_id(id, created_ids))
             .collect();
-        let (message_ids, mut not_found) = parse_ids(&resolved_ids, MessageId::from);
+        let (message_ids, mut not_found) = parse_ids::<MessageId>(&resolved_ids);
         let snapshot = self
             .databases
             .emails(self.instance_id, self.mail_account_id, &message_ids)
@@ -709,14 +710,13 @@ fn select(object: &Value, properties: &[String]) -> Value {
 }
 
 /// Parses client IDs; IDs that cannot be the server's are reported not found.
-fn parse_ids<T>(ids: &[String], from: impl Fn(uuid::Uuid) -> T) -> (Vec<T>, Vec<String>) {
+fn parse_ids<T: FromStr>(ids: &[String]) -> (Vec<T>, Vec<String>) {
     let mut parsed = Vec::new();
     let mut not_found = Vec::new();
     for id in ids {
-        match uuid::Uuid::try_parse(id) {
-            // Only the hyphenated lowercase form is an ID this server hands out.
-            Ok(uuid) if uuid.to_string() == *id => parsed.push(from(uuid)),
-            Ok(_) | Err(_) => not_found.push(id.clone()),
+        match id.parse() {
+            Ok(id) => parsed.push(id),
+            Err(_) => not_found.push(id.clone()),
         }
     }
     (parsed, not_found)
@@ -766,13 +766,13 @@ fn mailbox_object(row: &MailboxRow) -> Value {
 fn mailbox_matches_tree(
     row: &MailboxRow,
     filter: &Filter<MailboxCondition>,
-    by_id: &HashMap<&str, &MailboxRow>,
+    by_id: &HashMap<MailboxId, &MailboxRow>,
     created_ids: &Map<String, Value>,
 ) -> bool {
     let mut cursor = Some(row);
     let mut visited = HashSet::new();
     while let Some(current) = cursor {
-        if !visited.insert(current.id.as_str()) {
+        if !visited.insert(current.id) {
             return false;
         }
         if !mailbox_matches(current, filter, created_ids) {
@@ -780,8 +780,7 @@ fn mailbox_matches_tree(
         }
         cursor = current
             .parent_id
-            .as_deref()
-            .and_then(|parent_id| by_id.get(parent_id).copied());
+            .and_then(|parent_id| by_id.get(&parent_id).copied());
     }
     true
 }
@@ -808,7 +807,7 @@ fn mailbox_matches(
                 let resolved = expected
                     .as_deref()
                     .map(|id| resolve_creation_id(id, created_ids));
-                row.parent_id.as_deref() == resolved.as_deref()
+                row.parent_id.map(|id| id.to_string()) == resolved
             });
             parent_matches
                 && condition.name.as_ref().is_none_or(|name| {
@@ -892,13 +891,10 @@ fn compare_mailboxes(
 }
 
 fn sort_mailboxes_as_tree(rows: &[&MailboxRow], criteria: &[MailboxSortCriterion]) -> Vec<String> {
-    let included: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-    let mut by_parent: HashMap<Option<&str>, Vec<&MailboxRow>> = HashMap::new();
+    let included: HashSet<MailboxId> = rows.iter().map(|row| row.id).collect();
+    let mut by_parent: HashMap<Option<MailboxId>, Vec<&MailboxRow>> = HashMap::new();
     for row in rows {
-        let parent = row
-            .parent_id
-            .as_deref()
-            .filter(|parent| included.contains(parent));
+        let parent = row.parent_id.filter(|parent| included.contains(parent));
         by_parent.entry(parent).or_default().push(*row);
     }
     for siblings in by_parent.values_mut() {
@@ -912,8 +908,8 @@ fn sort_mailboxes_as_tree(rows: &[&MailboxRow], criteria: &[MailboxSortCriterion
         }
     }
     while let Some(node) = stack.pop() {
-        ordered.push(node.id.clone());
-        if let Some(children) = by_parent.get(&Some(node.id.as_str())) {
+        ordered.push(node.id.to_string());
+        if let Some(children) = by_parent.get(&Some(node.id)) {
             for child in children.iter().rev() {
                 stack.push(*child);
             }

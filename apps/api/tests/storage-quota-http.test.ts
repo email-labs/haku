@@ -1,6 +1,7 @@
 /** Exercises the management HttpApi against a disposable migrated Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { InstanceId, MailAccountId, RequestId } from "@haku/id";
 import { eq, inArray } from "drizzle-orm";
 import { Effect, ManagedRuntime, Option, Redacted, Schema } from "effect";
 
@@ -9,8 +10,8 @@ import { Registry, registryLayer } from "../src/database";
 import { managementApi } from "../src/management-api";
 import { instances, mailAccountStorageLimits } from "../src/schema";
 
-const instance = crypto.randomUUID();
-const billingInstance = crypto.randomUUID();
+const instance = InstanceId.make();
+const billingInstance = InstanceId.make();
 const secret = Redacted.make("a".repeat(64));
 const registry = registryLayer(await Effect.runPromise(registryUrl));
 const database = ManagedRuntime.make(registry);
@@ -88,11 +89,9 @@ const request = (path: string, payload?: object, authorized = true) =>
     }),
   );
 
-const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
 async function expectResponse(response: Response, status: number, body: object) {
   expect(response.status).toBe(status);
-  expect(response.headers.get("x-request-id")).toMatch(uuid);
+  expect(RequestId.is(response.headers.get("x-request-id"))).toBe(true);
   expect(await response.json()).toEqual(body);
 }
 
@@ -139,7 +138,7 @@ test("Instance PATCH returns the updated quota and preserves omitted settings", 
 
 test("quota operations refuse with the problem that names the reason", async () => {
   await expectProblem(await request(instancePath(instance), undefined, false), 401, unauthorized);
-  await expectProblem(await request(instancePath(crypto.randomUUID())), 404, notFound);
+  await expectProblem(await request(instancePath(InstanceId.make())), 404, notFound);
   await expectProblem(await request(mailPath("unknown@example.test")), 404, notFound);
   await expectProblem(await request(instancePath(billingInstance), { limitBytes: "1000" }), 403, {
     type: problemType("billing-managed"),
@@ -157,7 +156,7 @@ test("quota operations refuse with the problem that names the reason", async () 
 
 const badRequest = async (response: Response) => {
   expect(response.headers.get("content-type")).toBe("application/problem+json");
-  expect(response.headers.get("x-request-id")).toMatch(uuid);
+  expect(RequestId.is(response.headers.get("x-request-id"))).toBe(true);
   expect(response.status).toBe(400);
   const problem = Schema.decodeUnknownSync(
     Schema.Struct({
@@ -176,9 +175,9 @@ test("a malformed request lists every invalid field", async () => {
       await request(instancePath(instance), { limitBytes: "-1", mailAccountDefaultBytes: 5 }),
     ),
   ).toEqual(["payload.limitBytes", "payload.mailAccountDefaultBytes"]);
-  expect(await badRequest(await request(instancePath("not-a-uuid")))).toEqual([
-    "params.instanceId",
-  ]);
+  for (const wrong of [MailAccountId.make(), crypto.randomUUID(), instance.toUpperCase()]) {
+    expect(await badRequest(await request(instancePath(wrong)))).toEqual(["params.instanceId"]);
+  }
   expect(await badRequest(await request(instancePath(instance), {}))).toEqual(["payload"]);
   expect(await badRequest(await request(mailPath("not an address")))).toEqual(["params.address"]);
 });
@@ -212,7 +211,7 @@ test("every response has its own Request ID, including the OpenAPI document", as
       (await request(path)).headers.get("x-request-id"),
     ),
   );
-  expect(ids.every((id) => id !== null && uuid.test(id))).toBe(true);
+  expect(ids.every((id) => RequestId.is(id))).toBe(true);
   expect(new Set(ids).size).toBe(3);
 });
 
@@ -225,7 +224,7 @@ test("the billing API refuses with the same problems", async () => {
           "content-type": "application/json",
           authorization: `Bearer ${Redacted.value(token)}`,
         },
-        body: JSON.stringify({ action: "releasePlanLimit", instanceId: crypto.randomUUID() }),
+        body: JSON.stringify({ action: "releasePlanLimit", instanceId: InstanceId.make() }),
       }),
     );
   await expectProblem(await release(secret), 401, unauthorized);

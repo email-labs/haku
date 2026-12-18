@@ -107,7 +107,8 @@ export function defineId<const Name extends string>(
   prefix: string,
   name: Name & Parameters<typeof Schema.brand<Name>>[0],
 ) {
-  const pattern = new RegExp(`^${prefix}_${suffixPattern.source.slice(1)}`);
+  // JSON Schema patterns are Unicode, so only one with the `u` flag reaches an OpenAPI document.
+  const pattern = new RegExp(`^${prefix}_${suffixPattern.source.slice(1)}`, "u");
   const schema = Schema.String.check(Schema.isPattern(pattern)).pipe(Schema.brand<Name>(name));
   const fromText = Schema.decodeUnknownSync(schema);
   /**

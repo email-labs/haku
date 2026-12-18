@@ -380,11 +380,11 @@ mod tests {
         RECIPIENTS_HEADER, RecipientCheck,
     };
     use haku_core::storage_quota::{StorageLimits, StorageQuotaScope};
+    use haku_id::{InstanceId, MailAccountId};
     use haku_protocol::smtp::{Session, SessionConfig};
     use secrecy::SecretString;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tracing::instrument::WithSubscriber as _;
-    use uuid::Uuid;
 
     use super::{Connection, Mail, serve, serve_session};
     use crate::{
@@ -411,7 +411,7 @@ mod tests {
 
     const LIMIT: u64 = 1024;
 
-    const INSTANCE: Uuid = Uuid::from_u128(7);
+    const INSTANCE: InstanceId = InstanceId::from_u128(7);
 
     /// A stand-in for Compute that knows one mail account.
     struct FakeCompute {
@@ -551,8 +551,8 @@ mod tests {
             post(|| async {
                 Json(AuthenticateMailAccountResponse {
                     mail_account: Some(MailAccountAccess {
-                        instance_id: INSTANCE.to_string(),
-                        mail_account_id: "account-1".to_owned(),
+                        instance_id: INSTANCE,
+                        mail_account_id: MailAccountId::from_u128(8),
                     }),
                 })
             }),
@@ -615,7 +615,10 @@ mod tests {
             let event: serde_json::Value = serde_json::from_str(line)?;
             if event["event"] == "submission.rejected" {
                 assert_eq!(event["instance_id"], INSTANCE.to_string());
-                assert_eq!(event["mail_account_id"], "account-1");
+                assert_eq!(
+                    event["mail_account_id"],
+                    MailAccountId::from_u128(8).to_string()
+                );
                 reasons.push(event["reason"].as_str().unwrap_or_default().to_owned());
             }
         }

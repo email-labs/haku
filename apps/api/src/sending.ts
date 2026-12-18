@@ -1,8 +1,8 @@
 /** Reports sending configuration for Domains from the Platform Registry. */
 
+import { TestSendId } from "@haku/id";
 import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
-import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
 import { runCommand } from "./command";
@@ -32,7 +32,7 @@ const statusRows = Schema.Array(
     verifiedAgeSeconds: Schema.NullOr(Schema.Number),
     lastTest: Schema.NullOr(
       Schema.Struct({
-        id: Schema.String.check(Schema.isUUID()),
+        id: TestSendId.schema,
         state: testSendState,
         activated: Schema.Boolean,
         reason: Schema.NullOr(Schema.String),
@@ -80,8 +80,8 @@ const sendingStatus = Effect.fn("sendingStatus")(function* (staleSeconds: number
         extract(epoch FROM clock_timestamp() - ${sendingReadiness.verifiedAt})
       )::integer`,
       desired: sql<string | null>`coalesce(
-        ${sendingCatalog.assignments} -> (${domains.instanceId}::text) -> 'domains' ->> ${domains.name},
-        ${sendingCatalog.assignments} -> (${domains.instanceId}::text) ->> 'default'
+        ${sendingCatalog.assignments} -> ${domains.instanceId} -> 'domains' ->> ${domains.name},
+        ${sendingCatalog.assignments} -> ${domains.instanceId} ->> 'default'
       )`,
       workerReporting: sql<boolean>`${sendingCatalog.singleton} IS NOT NULL`,
       lastTest: sql<unknown>`(
@@ -160,7 +160,6 @@ await runCommand(
       return yield* sendingTest(args, configuration).pipe(
         Effect.provide(registryLayer(url)),
         Effect.provide(FetchHttpClient.layer),
-        Effect.provide(SecureRandom.layerWebCrypto),
       );
     }
     return yield* new InvalidSendingCommand({

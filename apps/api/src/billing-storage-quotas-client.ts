@@ -1,5 +1,6 @@
 /** Promise client for the billing integration to set an Instance's plan limit. */
 
+import type { InstanceId } from "@haku/id";
 import { runAsPromise } from "@haku/sdk/errors";
 import { managementTransport } from "@haku/sdk/management-transport";
 import { Effect, Redacted } from "effect";
@@ -36,9 +37,9 @@ export function billingStorageQuotaClient(origin: URL, token: string) {
 
   return {
     /** Sets the plan's Instance limit, where null is unlimited, and marks it billing-managed. */
-    setPlanLimit: (instanceId: string, limitBytes: string | null) =>
+    setPlanLimit: (instanceId: InstanceId, limitBytes: string | null) =>
       send({ action: "setPlanLimit", instanceId, limitBytes }),
     /** Hands the Instance limit back to Users, keeping its current value. */
-    releasePlanLimit: (instanceId: string) => send({ action: "releasePlanLimit", instanceId }),
+    releasePlanLimit: (instanceId: InstanceId) => send({ action: "releasePlanLimit", instanceId }),
   };
 }

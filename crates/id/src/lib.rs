@@ -92,6 +92,13 @@ macro_rules! define_ids {
                     Self(typeid::uuid_v7(unix_millis, random))
                 }
 
+                /// The ID with these 128 bits, for tests that name their IDs by number.
+                #[cfg(feature = "test-util")]
+                #[must_use]
+                pub const fn from_u128(bits: u128) -> Self {
+                    Self(Uuid::from_u128(bits))
+                }
+
                 /// A new ID, minted now from the system clock and random source.
                 #[cfg(feature = "generate")]
                 #[must_use]

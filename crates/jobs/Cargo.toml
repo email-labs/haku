@@ -12,17 +12,19 @@ argon2.workspace = true
 haku-contract.workspace = true
 haku-core.workspace = true
 haku-delivery.workspace = true
+haku-id = { workspace = true, features = ["generate"] }
 haku-telemetry.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["json", "postgres", "uuid"] }
+sqlx = { workspace = true, features = ["json", "postgres"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+haku-id = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["test-util"] }
 uuid = { workspace = true, features = ["v4"] }
 

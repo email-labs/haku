@@ -9,8 +9,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use haku_core::submission::{SubmissionOutcome, SubmissionRejection};
+use haku_id::WorkerId;
 use haku_storage::{InstanceDatabases, MessageStorage, SendingLimits};
-use sqlx::{AssertSqlSafe, Connection, PgPool, SqliteConnection, postgres::PgConnectOptions};
+use sqlx::{
+    AssertSqlSafe, Connection, PgPool, SqliteConnection, postgres::PgConnectOptions, types::Text,
+};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -36,7 +39,7 @@ async fn smtp_storage_refusals_leave_no_outbound_message_object() -> Result<()> 
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: Uuid::from_u128(1).into(),
+                id: SubmissionId::from_u128(1),
                 sender: ADDRESS,
                 recipients: &recipients,
             },
@@ -56,7 +59,7 @@ async fn smtp_storage_refusals_leave_no_outbound_message_object() -> Result<()> 
     sqlx::query(
         "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
     )
-    .bind(Uuid::from(fixture.instance))
+    .bind(Text(fixture.instance))
     .bind(ADDRESS)
     .execute(&fixture.compute.registry)
     .await?;
@@ -90,7 +93,7 @@ async fn a_signed_submission_survives_selector_demotion_before_commit() -> Resul
         haku_auth::dkim::KeyEncryptionKey::from_hex(SIGNING_KEK)?,
     ));
 
-    let id = Uuid::from_u128(1).into();
+    let id = SubmissionId::from_u128(1);
     let recipients = ["blind@external.test".parse()?];
     let envelope = || SubmissionEnvelope {
         instance_id: fixture.instance,
@@ -199,7 +202,7 @@ async fn relay_refuses_unusable_selectors_before_writing_a_message_object() -> R
         let envelope = SubmissionEnvelope {
             instance_id: fixture.instance,
             mail_account_id: &account,
-            id: Uuid::from_u128(1).into(),
+            id: SubmissionId::from_u128(1),
             sender: ADDRESS,
             recipients: &recipients,
         };
@@ -257,7 +260,7 @@ async fn refuses_a_signature_that_expands_the_message_beyond_the_growth_allowanc
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: Uuid::from_u128(1).into(),
+                id: SubmissionId::from_u128(1),
                 sender: ADDRESS,
                 recipients: &["blind@external.test".parse()?],
             },
@@ -286,10 +289,10 @@ async fn smtp_rejection_logs_use_stable_snake_case_reasons() -> Result<()> {
 
     let mut headers = HeaderMap::new();
     let submission = SmtpSubmission {
-        submission_id: Uuid::from_u128(1).into(),
+        submission_id: SubmissionId::from_u128(1),
         mail_account: haku_contract::MailAccountAccess {
-            instance_id: Uuid::from_u128(2).to_string(),
-            mail_account_id: Uuid::from_u128(3).simple().to_string(),
+            instance_id: InstanceId::from_u128(2),
+            mail_account_id: MailAccountId::from_u128(3),
         },
         sender: ADDRESS.to_owned(),
         recipients: vec!["recipient@external.test".parse()?],
@@ -334,7 +337,7 @@ async fn a_bare_line_ending_is_refused_before_anything_is_stored() -> Result<()>
                 SubmissionEnvelope {
                     instance_id: fixture.instance,
                     mail_account_id: &account,
-                    id: Uuid::from_u128(1).into(),
+                    id: SubmissionId::from_u128(1),
                     sender: ADDRESS,
                     recipients: &["blind@external.test".parse()?],
                 },
@@ -357,7 +360,7 @@ async fn readiness_and_message_durability_precede_acceptance() -> Result<()> {
     };
     let address: EmailAddress = ADDRESS.parse()?;
     let account = fixture.mail_account(&address).await?;
-    let id = Uuid::from_u128(1).into();
+    let id = SubmissionId::from_u128(1);
     let recipients = ["blind@external.test".parse()?];
     let envelope = || SubmissionEnvelope {
         instance_id: fixture.instance,
@@ -396,7 +399,7 @@ async fn readiness_and_message_durability_precede_acceptance() -> Result<()> {
         accept(),
         fixture.compute.accept_submission(
             SubmissionEnvelope {
-                id: Uuid::from_u128(2).into(),
+                id: SubmissionId::from_u128(2),
                 ..envelope()
             },
             MESSAGE,
@@ -407,7 +410,7 @@ async fn readiness_and_message_durability_precede_acceptance() -> Result<()> {
     assert_eq!(first, Ok(SubmissionOutcome::Accepted(id)));
     assert_eq!(
         second,
-        Ok(SubmissionOutcome::Accepted(Uuid::from_u128(2).into()))
+        Ok(SubmissionOutcome::Accepted(SubmissionId::from_u128(2)))
     );
     assert_eq!(fixture.committed().await?, 2);
     let mut sqlite = fixture.sqlite().await?;
@@ -454,7 +457,7 @@ async fn concurrent_mail_accounts_share_the_instance_quota() -> Result<()> {
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: Uuid::from_u128(1).into(),
+                id: SubmissionId::from_u128(1),
                 sender: ADDRESS,
                 recipients: &recipients,
             },
@@ -466,7 +469,7 @@ async fn concurrent_mail_accounts_share_the_instance_quota() -> Result<()> {
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &other_account,
-                id: Uuid::from_u128(2).into(),
+                id: SubmissionId::from_u128(2),
                 sender: other_address,
                 recipients: &recipients,
             },
@@ -507,7 +510,7 @@ async fn the_mail_account_quota_refuses_before_writing_a_message_object() -> Res
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: Uuid::from_u128(1).into(),
+                id: SubmissionId::from_u128(1),
                 sender: ADDRESS,
                 recipients: &[
                     "first@outside.test".parse()?,
@@ -540,7 +543,7 @@ async fn the_instance_quota_refuses_before_writing_a_message_object() -> Result<
     let other_address = "other@example.test";
     let other_account = fixture.mail_account(&other_address.parse()?).await?;
     let recipients = ["someone@outside.test".parse()?];
-    let first = Uuid::from_u128(1).into();
+    let first = SubmissionId::from_u128(1);
     assert_eq!(
         fixture
             .compute
@@ -566,7 +569,7 @@ async fn the_instance_quota_refuses_before_writing_a_message_object() -> Result<
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &other_account,
-                id: Uuid::from_u128(2).into(),
+                id: SubmissionId::from_u128(2),
                 sender: other_address,
                 recipients: &recipients,
             },
@@ -604,7 +607,7 @@ async fn the_guarded_write_rechecks_the_instance_quota() -> Result<()> {
     let recipients = ["someone@outside.test".parse()?];
     // Skips the precheck, so only the guarded write can refuse the second charge.
     let first = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account,
         sender: &sender,
         recipients: &recipients,
@@ -619,7 +622,7 @@ async fn the_guarded_write_rechecks_the_instance_quota() -> Result<()> {
         original_subject: None,
     };
     let second = NewSubmission {
-        id: Uuid::from_u128(2).into(),
+        id: SubmissionId::from_u128(2),
         mail_account_id: &other_account,
         sender: &other_sender,
         recipients: &recipients,
@@ -667,7 +670,7 @@ async fn the_guarded_write_rechecks_the_mail_account_quota() -> Result<()> {
     let recipients = ["someone@outside.test".parse()?];
     // Skips the precheck, so only the guarded write can refuse the second charge.
     let first = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account,
         sender: &sender,
         recipients: &recipients,
@@ -682,7 +685,7 @@ async fn the_guarded_write_rechecks_the_mail_account_quota() -> Result<()> {
         original_subject: None,
     };
     let second = NewSubmission {
-        id: Uuid::from_u128(2).into(),
+        id: SubmissionId::from_u128(2),
         ..first
     };
     compute
@@ -711,7 +714,7 @@ async fn a_retry_of_a_committed_submission_is_not_charged_again() -> Result<()> 
     fixture.activate().await?;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
     let recipients = ["blind@external.test".parse()?];
-    let id = Uuid::from_u128(1).into();
+    let id = SubmissionId::from_u128(1);
     let accept = || {
         fixture.compute.accept_submission(
             SubmissionEnvelope {
@@ -760,8 +763,8 @@ async fn quota_charges_expire_at_exactly_twenty_four_hours() -> Result<()> {
             time,
         )
     };
-    let first = Uuid::from_u128(1).into();
-    let next = Uuid::from_u128(2).into();
+    let first = SubmissionId::from_u128(1);
+    let next = SubmissionId::from_u128(2);
     assert_eq!(
         accept(first, NOW).await,
         Ok(SubmissionOutcome::Accepted(first))
@@ -797,7 +800,7 @@ async fn lost_commit_reply_reads_the_same_id_before_any_retry() -> Result<()> {
         .put(instance, b"synthetic\r\n")
         .await?;
     let submission = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account,
         sender: &sender,
         recipients: &["someone@outside.test".parse()?],
@@ -843,13 +846,14 @@ async fn sweep_recovers_a_committed_submission_and_replays_an_unacknowledged_pub
     fixture.activate().await?;
     let compute = &fixture.compute;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
-    let job_id = Uuid::new_v4();
+    let submission_id = SubmissionId::generate();
+    let job_id = JobId::for_submission(submission_id);
     let outcome = compute
         .accept_submission(
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: job_id.into(),
+                id: submission_id,
                 sender: ADDRESS,
                 recipients: &["blind@external.test".parse()?],
             },
@@ -858,7 +862,7 @@ async fn sweep_recovers_a_committed_submission_and_replays_an_unacknowledged_pub
             NOW,
         )
         .await;
-    assert_eq!(outcome, Ok(SubmissionOutcome::Accepted(job_id.into())));
+    assert_eq!(outcome, Ok(SubmissionOutcome::Accepted(submission_id)));
 
     let mut sqlite = fixture.sqlite().await?;
     sqlx::query(
@@ -879,7 +883,7 @@ async fn sweep_recovers_a_committed_submission_and_replays_an_unacknowledged_pub
     let version: i64 = sqlx::query_scalar(
         "SELECT outbox_version FROM jobs WHERE job_id = $1 AND requires_8bit_mime",
     )
-    .bind(job_id)
+    .bind(Text(job_id))
     .fetch_one(&compute.registry)
     .await?;
     assert_eq!(fixture.committed().await?, 1);
@@ -890,7 +894,7 @@ async fn sweep_recovers_a_committed_submission_and_replays_an_unacknowledged_pub
          INSERT INTO completed_jobs (job_id, instance_id, outbox_version)
          SELECT job_id, instance_id, outbox_version FROM finished",
     )
-    .bind(job_id)
+    .bind(Text(job_id))
     .execute(&compute.registry)
     .await?;
     sqlx::query("DROP TRIGGER lose_publish_ack")
@@ -921,7 +925,7 @@ async fn publication_failures_log_a_fixed_reason_and_only_the_sqlstate() -> Resu
     };
     fixture.activate().await?;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
-    let id = Uuid::new_v4().into();
+    let id = SubmissionId::generate();
     let outcome = fixture
         .compute
         .accept_submission(
@@ -959,7 +963,7 @@ async fn publication_failures_log_a_fixed_reason_and_only_the_sqlstate() -> Resu
     let sweep = || compute.sweep_outbox().with_subscriber(subscriber.clone());
 
     let mut holder = compute.registry.begin().await?;
-    haku_jobs::submission::lock_publication(&mut holder, fixture.instance.into()).await?;
+    haku_jobs::submission::lock_publication(&mut holder, fixture.instance).await?;
     sweep().await?;
     holder.rollback().await?;
 
@@ -990,7 +994,7 @@ async fn publication_failures_log_a_fixed_reason_and_only_the_sqlstate() -> Resu
         .collect();
     assert_eq!(job_failures.len(), 2);
     for event in job_failures {
-        assert_eq!(event["job_id"], id.to_string());
+        assert_eq!(event["job_id"], JobId::for_submission(id).to_string());
         assert_eq!(event["submission_id"], id.to_string());
         assert_eq!(event["instance_id"], fixture.instance.to_string());
     }
@@ -1024,7 +1028,7 @@ async fn publishing_an_old_version_leaves_a_reopened_flag_set() -> Result<()> {
     fixture.activate().await?;
     let compute = &fixture.compute;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
-    let id = Uuid::new_v4().into();
+    let id = SubmissionId::generate();
     let outcome = compute
         .accept_submission(
             SubmissionEnvelope {
@@ -1078,7 +1082,7 @@ async fn closing_a_flag_while_acceptance_is_in_flight_requires_a_new_version() -
         .put(instance, b"synthetic\r\n")
         .await?;
     let submission = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account,
         sender: &sender,
         recipients: &["someone@outside.test".parse()?],
@@ -1094,7 +1098,7 @@ async fn closing_a_flag_while_acceptance_is_in_flight_requires_a_new_version() -
     };
     let first_flag = std::sync::OnceLock::new();
     let earlier = NewSubmission {
-        id: Uuid::from_u128(2).into(),
+        id: SubmissionId::from_u128(2),
         ..submission
     };
     let outcome = compute
@@ -1120,10 +1124,14 @@ async fn closing_a_flag_while_acceptance_is_in_flight_requires_a_new_version() -
         })
         .await;
     assert_eq!(outcome, Ok(SubmissionOutcome::Accepted(submission.id)));
-    let queued: Vec<Uuid> = sqlx::query_scalar("SELECT job_id FROM jobs")
+    let queued: Vec<Text<JobId>> = sqlx::query_scalar("SELECT job_id FROM jobs")
         .fetch_all(&compute.registry)
         .await?;
-    assert_eq!(queued, [Uuid::from_u128(2)]);
+    let next = JobId::for_submission(SubmissionId::from_u128(2));
+    assert_eq!(
+        queued.into_iter().map(Text::into_inner).collect::<Vec<_>>(),
+        [next]
+    );
     let mut sqlite = fixture.sqlite().await?;
     let recorded: i64 = sqlx::query_scalar("SELECT flag_version FROM outbox")
         .fetch_one(&mut sqlite)
@@ -1154,7 +1162,7 @@ async fn submission_recovers_after_a_publisher_closes_a_flag_without_clearing_it
             NOW,
         )
     };
-    let first = Uuid::from_u128(1).into();
+    let first = SubmissionId::from_u128(1);
     assert_eq!(accept(first).await, Ok(SubmissionOutcome::Accepted(first)));
     let (version, flagged_at): (i64, String) =
         sqlx::query_as("SELECT version, flagged_at::text FROM instance_outbox_flags")
@@ -1166,7 +1174,7 @@ async fn submission_recovers_after_a_publisher_closes_a_flag_without_clearing_it
         .bind(version)
         .execute(&mut sqlite)
         .await?;
-    let next = Uuid::from_u128(2).into();
+    let next = SubmissionId::from_u128(2);
     assert_eq!(accept(next).await, Ok(SubmissionOutcome::Accepted(next)));
     let next_version: i64 =
         sqlx::query_scalar("SELECT flag_version FROM outbox WHERE submission_id = ?")
@@ -1201,7 +1209,7 @@ async fn missing_current_flag_refuses_before_creating_an_outbox_entry() -> Resul
             SubmissionEnvelope {
                 instance_id: fixture.instance,
                 mail_account_id: &account,
-                id: Uuid::from_u128(1).into(),
+                id: SubmissionId::from_u128(1),
                 sender: ADDRESS,
                 recipients: &["blind@external.test".parse()?],
             },
@@ -1229,10 +1237,8 @@ impl Fixture {
             return Ok(None);
         };
         let registry = PgPool::connect(&url).await?;
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).context("could not create fixture ID")?;
-        let id = Uuid::from_bytes(random);
-        let schema = format!("test_submission_{}", id.simple());
+        let instance = InstanceId::generate();
+        let schema = format!("test_{instance}");
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&registry)
             .await?;
@@ -1270,12 +1276,12 @@ impl Fixture {
             .execute(&scoped)
             .await?;
         sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-            .bind(id)
+            .bind(Text(instance))
             .execute(&scoped)
             .await?;
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
             .bind(DOMAIN)
-            .bind(id)
+            .bind(Text(instance))
             .execute(&scoped)
             .await?;
 
@@ -1304,7 +1310,7 @@ impl Fixture {
             directory,
             registry,
             schema,
-            instance: id.into(),
+            instance,
             compute,
         }))
     }
@@ -1358,8 +1364,8 @@ impl Fixture {
                      1, 1, 'ready', now() - interval '1 hour', $3)",
         )
         .bind(DOMAIN)
-        .bind(Uuid::from(self.instance))
-        .bind(Uuid::from_u128(3))
+        .bind(Text(self.instance))
+        .bind(Text(WorkerId::from_u128(3)))
         .execute(&self.compute.registry)
         .await?;
         Ok(())

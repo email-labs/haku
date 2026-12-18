@@ -1,5 +1,6 @@
 /** Shared wire schemas for the Storage Quota management API. */
 
+import { InstanceId } from "@haku/id";
 import { Schema } from "effect";
 import {
   HttpApi,
@@ -22,7 +23,7 @@ export const storageBytes = Schema.String.check(
 /** A Storage Quota limit in bytes, where null means unlimited. */
 export const limitBytes = Schema.NullOr(storageBytes);
 /** The identifier of an Instance in the Platform Registry. */
-export const instanceId = Schema.String.check(Schema.isUUID());
+export const instanceId = InstanceId.schema;
 
 /** Instance settings an administrator can update independently. */
 export const instanceStorageQuotaUpdate = Schema.Struct({

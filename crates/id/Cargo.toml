@@ -12,6 +12,8 @@ default = ["generate"]
 # Minting new IDs reads the clock and the system's random source, which the
 # portable crates leave to their hosts (ADR 0004).
 generate = ["uuid/v7"]
+# Fixed IDs for the tests of other crates.
+test-util = []
 
 [dependencies]
 serde.workspace = true

@@ -1,19 +1,17 @@
 //! Exercise the reads behind JMAP against real SQLite files.
 
+use haku_core::email_address::EmailAddress;
 use haku_core::storage_quota::StorageLimits;
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId},
-};
+use haku_id::{InstanceId, MailAccountId, MessageId, ThreadId};
 use haku_storage::{
     DataType, DeliveryFingerprint, EmailFilter, EmailQuery, EmailSort, EmailSortProperty,
-    InstanceDatabases, InstanceId, MailAccountId, MessageDelivery, NewMessage,
+    InstanceDatabases, MessageDelivery, NewMessage,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address() -> EmailAddress {
@@ -21,7 +19,7 @@ fn address() -> EmailAddress {
 }
 
 fn id(value: u128) -> MessageId {
-    MessageId::from(uuid::Uuid::from_u128(value))
+    MessageId::from_u128(value)
 }
 
 fn message(value: u128, subject: &str, received_at: i64, references: &[&str]) -> MessageDelivery {
@@ -103,7 +101,7 @@ async fn emails_carry_their_thread_mailboxes_and_object() -> TestResult {
     let [email] = snapshot.emails.as_slice() else {
         return Err("only the existing email".into());
     };
-    assert_eq!(email.thread_id, ThreadId::from(id(1)));
+    assert_eq!(email.thread_id, ThreadId::for_first_message(id(1)));
     assert_eq!(email.mailbox_ids.len(), 1);
     assert_eq!(email.message_object.as_str(), format!("{:064x}", 3));
     assert_eq!((email.size, email.received_at), (300, 200));
@@ -118,13 +116,13 @@ async fn threads_list_emails_in_received_order() -> TestResult {
         .threads(
             instance(1),
             &seeded.mail_account_id,
-            &[ThreadId::from(id(1))],
+            &[ThreadId::for_first_message(id(1))],
         )
         .await?;
     let [(thread, emails)] = snapshot.threads.as_slice() else {
         return Err("one thread".into());
     };
-    assert_eq!(*thread, ThreadId::from(id(1)));
+    assert_eq!(*thread, ThreadId::for_first_message(id(1)));
     assert_eq!(emails, &[id(3), id(1)]);
     Ok(())
 }

@@ -4,10 +4,13 @@ use std::{collections::BTreeMap, time::Duration};
 
 use haku_core::delivery::Outcome;
 use haku_delivery::{DeliveryReason, RecipientOutcome};
+use haku_id::{AttemptId, InstanceId, JobId, SubmissionId};
 use haku_telemetry::redact::ReplyStage;
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Transaction, types::Json};
-use uuid::Uuid;
+use sqlx::{
+    Postgres, Transaction,
+    types::{Json, Text},
+};
 
 use super::{DeliveryClaim, DeliveryQueue, lock_publication};
 use crate::{
@@ -332,23 +335,25 @@ pub struct Completion {
 /// A Job the retry window closed while no Worker held it.
 #[derive(Debug)]
 pub struct ExpiredJob {
-    /// Stable Job ID, also used as the Submission ID.
-    pub job_id: Uuid,
+    /// The Job that was delivering the Submission.
+    pub job_id: JobId,
+    /// The Submission the Job delivers.
+    pub submission_id: SubmissionId,
     /// Instance that owns the Submission.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The final outcome counts.
     pub completion: Completion,
 }
 
 /// How a Job releases its claim and whether it fences an interrupted generation.
 pub(super) enum Release {
-    Checkpoint(Uuid),
+    Checkpoint(AttemptId),
     Takeover,
     Expiry,
 }
 
 impl Release {
-    fn attempt_id(&self) -> Option<Uuid> {
+    fn attempt_id(&self) -> Option<AttemptId> {
         match self {
             Self::Checkpoint(id) => Some(*id),
             Self::Takeover | Self::Expiry => None,
@@ -396,7 +401,7 @@ impl DeliveryQueue<'_> {
                 window_end_sql!("$3"),
                 ") * 1000000)::bigint FROM jobs WHERE job_id = $1"
             ))
-            .bind(claim.job_id)
+            .bind(Text(claim.job_id))
             .bind(self.now)
             .bind(self.policy.window.as_secs_f64())
             .fetch_one(&mut *tx)
@@ -468,27 +473,29 @@ impl DeliveryQueue<'_> {
     /// Returns a PostgreSQL error when expiry cannot be confirmed.
     pub async fn expire(&self) -> Result<Vec<ExpiredJob>, JobRegistryError> {
         // Regardless of due_at: an Administrator can shorten the window under a scheduled Job.
-        let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(concat!(
-            "SELECT job_id, instance_id FROM jobs
+        let candidates: Vec<(Text<JobId>, Text<SubmissionId>, Text<InstanceId>)> =
+            sqlx::query_as(concat!(
+                "SELECT job_id, submission_id, instance_id FROM jobs
              WHERE submission_id IS NOT NULL AND format_version = 1
                AND completed_at IS NULL AND claimed_by IS NULL
                AND ",
-            window_end_sql!("$2"),
-            " <= ",
-            now_sql!("$1"),
-            "
+                window_end_sql!("$2"),
+                " <= ",
+                now_sql!("$1"),
+                "
              ORDER BY due_at LIMIT $3"
-        ))
-        .bind(self.now)
-        .bind(self.policy.window.as_secs_f64())
-        .bind(EXPIRY_BATCH)
-        .fetch_all(self.registry)
-        .await?;
+            ))
+            .bind(self.now)
+            .bind(self.policy.window.as_secs_f64())
+            .bind(EXPIRY_BATCH)
+            .fetch_all(self.registry)
+            .await?;
         let mut expired = Vec::new();
-        for (job_id, instance_id) in candidates {
+        for (Text(job_id), Text(submission_id), Text(instance_id)) in candidates {
             if let Some(completion) = self.expire_job(job_id, instance_id).await? {
                 expired.push(ExpiredJob {
                     job_id,
+                    submission_id,
                     instance_id,
                     completion,
                 });
@@ -499,8 +506,8 @@ impl DeliveryQueue<'_> {
 
     async fn expire_job(
         &self,
-        job_id: Uuid,
-        instance_id: Uuid,
+        job_id: JobId,
+        instance_id: InstanceId,
     ) -> Result<Option<Completion>, JobRegistryError> {
         let mut tx = self.registry.begin().await?;
         lock_publication(&mut tx, instance_id).await?;
@@ -515,7 +522,7 @@ impl DeliveryQueue<'_> {
             "
              FOR UPDATE SKIP LOCKED"
         ))
-        .bind(job_id)
+        .bind(Text(job_id))
         .bind(self.now)
         .bind(self.policy.window.as_secs_f64())
         .fetch_optional(&mut *tx)
@@ -538,8 +545,8 @@ impl DeliveryQueue<'_> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_id = $1 AND checkpointed_attempt_id = $2)",
         )
-        .bind(claim.job_id)
-        .bind(claim.attempt_id)
+        .bind(Text(claim.job_id))
+        .bind(Text(claim.attempt_id))
         .fetch_one(self.registry)
         .await
     }
@@ -547,7 +554,7 @@ impl DeliveryQueue<'_> {
     pub(super) async fn schedule(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        (job_id, release): (Uuid, Release),
+        (job_id, release): (JobId, Release),
         state: DeliveryState,
         update: Option<Json<[PendingUpdate; 1]>>,
         now: i64,
@@ -570,8 +577,8 @@ impl DeliveryQueue<'_> {
                        GREATEST(0, (extract(epoch FROM 'epoch'::timestamptz
                            + $6::bigint * interval '1 microsecond' - created_at) * 1000)::bigint)",
         )
-        .bind(job_id)
-        .bind(release.attempt_id())
+        .bind(Text(job_id))
+        .bind(release.attempt_id().map(Text))
         .bind(Json(state))
         .bind(due)
         .bind(self.policy.window.as_secs_f64())
@@ -593,7 +600,7 @@ impl DeliveryQueue<'_> {
     pub(super) async fn complete(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        job_id: Uuid,
+        job_id: JobId,
         release: Release,
         mut state: DeliveryState,
         update: Option<Json<[PendingUpdate; 1]>>,
@@ -633,8 +640,8 @@ impl DeliveryQueue<'_> {
              SELECT GREATEST(0, (extract(epoch FROM completed_at - created_at) * 1000)::bigint)
              FROM finished",
         )
-        .bind(job_id)
-        .bind(release.attempt_id())
+        .bind(Text(job_id))
+        .bind(release.attempt_id().map(Text))
         .bind(Json(state))
         .bind(self.now)
         .bind(update)
@@ -654,7 +661,7 @@ impl DeliveryQueue<'_> {
 /// The record a Job keeps while the Message may be leaving for the recipients it names.
 #[derive(Deserialize)]
 pub(super) struct PossibleHandoff {
-    pub(super) attempt_id: Uuid,
+    pub(super) attempt_id: AttemptId,
     pub(super) recipients: Vec<usize>,
     #[serde(default)]
     pub(super) relay_batch: bool,

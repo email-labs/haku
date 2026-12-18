@@ -1,8 +1,9 @@
 //! Storage Quota responses against real account storage and registry limits.
 
 use anyhow::{Context, Result};
+use haku_id::{InstanceId, MessageId};
 use serde_json::{Value, json};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{postgres::PgPoolOptions, types::Text};
 
 use super::{Fixture, address, instance, seed_upload};
 
@@ -114,16 +115,16 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .execute(&registry)
         .await?;
     sqlx::query("INSERT INTO instances (id, mail_account_storage_default_bytes) VALUES ($1, 500)")
-        .bind(uuid::Uuid::from(instance()))
+        .bind(Text(instance()))
         .execute(&registry)
         .await?;
     sqlx::query("CREATE TEMP TABLE mail_account_storage_limits (LIKE public.mail_account_storage_limits INCLUDING ALL)")
         .execute(&registry)
         .await?;
     sqlx::query("INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 1000), ($3, $2, 30), ($1, 'other@example.test', 40)")
-        .bind(uuid::Uuid::from(instance()))
+        .bind(Text(instance()))
         .bind(address()?.as_str())
-        .bind(uuid::Uuid::from_u128(8))
+        .bind(Text(InstanceId::from_u128(8)))
         .execute(&registry)
         .await?;
     fixture.storage_quotas = crate::storage_quotas::StorageQuotaLookup::Registry(registry.clone());
@@ -143,7 +144,7 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
     assert_eq!(quota["hardLimit"], 1000);
 
     sqlx::query("DELETE FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2")
-        .bind(uuid::Uuid::from(instance()))
+        .bind(Text(instance()))
         .bind(address()?.as_str())
         .execute(&registry)
         .await?;
@@ -197,7 +198,7 @@ async fn refused_drafts_and_extracted_imports_leave_no_message_objects() -> Resu
             &address()?,
             &haku_storage::MessageDelivery {
                 message: crate::message_index::index_message(
-                    uuid::Uuid::from_u128(1).into(),
+                    MessageId::from_u128(1),
                     parent.as_bytes(),
                     1,
                 ),
@@ -213,10 +214,10 @@ async fn refused_drafts_and_extracted_imports_leave_no_message_objects() -> Resu
 
     let calls = json!([
         ["Email/import", {"accountId": account, "emails": {
-            "part": {"blobId": blob_id, "mailboxIds": {mailbox.clone(): true}}
+            "part": {"blobId": blob_id, "mailboxIds": {mailbox.to_string(): true}}
         }}, "import"],
         ["Email/set", {"accountId": account, "create": {
-            "draft": {"mailboxIds": {mailbox: true}, "subject": "Draft"}
+            "draft": {"mailboxIds": {mailbox.to_string(): true}, "subject": "Draft"}
         }}, "draft"]
     ]);
 

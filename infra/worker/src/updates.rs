@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use haku_contract::{SUBMISSION_STATUS_PATH, SubmissionStatusUpdate};
+use haku_id::JobId;
 use haku_jobs::{submission::DeliveryQueue, test_send::JobRegistryError};
 use secrecy::{ExposeSecret, SecretString};
 
@@ -99,7 +100,7 @@ struct Refusal {
 fn log_failure(update: &SubmissionStatusUpdate, refusal: &Refusal) {
     tracing::warn!(
         event = "job.compute_update_failed",
-        job_id = %update.submission_id,
+        job_id = %JobId::for_submission(update.submission_id),
         submission_id = %update.submission_id,
         instance_id = %update.instance_id,
         version = update.version,
@@ -124,9 +125,10 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
+    use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
     use haku_jobs::{retry::RetryPolicy, submission::DeliveryQueue};
     use secrecy::SecretString;
-    use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions};
+    use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions, types::Text};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -155,16 +157,18 @@ mod tests {
         sqlx::query("CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL)")
             .execute(&registry)
             .await?;
-        let job = Uuid::new_v4();
+        let submission = SubmissionId::generate();
         sqlx::query(
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                                recipients, pending_compute_updates, expires_at, completed_at)
-             VALUES ($1, $2, 'jobs.example.test', 'synthetic', $1::uuid::text,
+             VALUES ($1, $2, 'jobs.example.test', $3, $4,
                      '{\"progress\": [null]}', '[{\"version\": 1, \"retry_at\": 0}]',
                      clock_timestamp(), clock_timestamp())",
         )
-        .bind(job)
-        .bind(Uuid::new_v4())
+        .bind(Text(JobId::for_submission(submission)))
+        .bind(Text(InstanceId::generate()))
+        .bind(Text(MailAccountId::generate()))
+        .bind(Text(submission))
         .execute(&registry)
         .await?;
         let policy = RetryPolicy {
@@ -174,7 +178,7 @@ mod tests {
             window: Duration::from_secs(60),
         };
         let queue = |later: u64| {
-            DeliveryQueue::new(&registry, Uuid::new_v4(), NonZeroU32::MIN, policy)
+            DeliveryQueue::new(&registry, WorkerId::generate(), NonZeroU32::MIN, policy)
                 .at(SystemTime::now() + Duration::from_secs(later))
         };
         let pending = async || {
@@ -216,7 +220,7 @@ mod tests {
         let requests = server.await??;
         for request in requests {
             assert!(request.starts_with("POST /internal/worker/sending/status "));
-            assert!(request.contains(&format!("\"submission_id\":\"{job}\"")));
+            assert!(request.contains(&format!("\"submission_id\":\"{submission}\"")));
         }
 
         registry.close().await;

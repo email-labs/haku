@@ -15,6 +15,7 @@
     "lint": "oxlint --type-aware src scripts"
   },
   "dependencies": {
+    "@haku/id": "workspace:*",
     "effect": "4.2.0"
   },
   "devDependencies": {

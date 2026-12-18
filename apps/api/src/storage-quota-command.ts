@@ -45,10 +45,10 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
     (action !== "read" && action !== "set") ||
     instance === undefined
   ) {
-    return yield* new InvalidArguments({ message: "Use read or set with --instance <uuid>" });
+    return yield* new InvalidArguments({ message: "Use read or set with --instance <id>" });
   }
   const id = yield* Schema.decodeUnknownEffect(instanceId)(instance).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--instance must be a UUID" })),
+    Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
   );
   const limitBytes = yield* limit(values.limit);
   const mailAccountDefaultBytes = yield* limit(values["mail-account-default"]);

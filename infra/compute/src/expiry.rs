@@ -3,7 +3,8 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use haku_storage::{InstanceId, RecordSubmissionError};
+use haku_id::InstanceId;
+use haku_storage::RecordSubmissionError;
 use tokio::time::MissedTickBehavior;
 
 use crate::{Compute, delivery::received_at};

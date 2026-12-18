@@ -1,5 +1,6 @@
 //! Email objects and their body parts, read from a stored message (RFC 8621 section 4).
 
+use haku_id::MailboxId;
 use mail_parser::{Address, AddressList, MessageParser, MessagePart, PartId, PartKind};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -215,7 +216,7 @@ pub struct EmailRecord<'a> {
     /// The Thread's ID.
     pub thread_id: &'a str,
     /// The Mailboxes holding the Email.
-    pub mailbox_ids: &'a [String],
+    pub mailbox_ids: &'a [MailboxId],
     /// The keywords set on the Email.
     pub keywords: &'a [String],
     /// Size of the message in octets.
@@ -364,7 +365,7 @@ fn metadata(record: &EmailRecord<'_>, property: &str) -> Option<Value> {
             record
                 .mailbox_ids
                 .iter()
-                .map(|id| (id.clone(), Value::Bool(true)))
+                .map(|id| (id.to_string(), Value::Bool(true)))
                 .collect(),
         ),
         "keywords" => Value::Object(

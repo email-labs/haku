@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { InstanceId } from "@haku/id";
 import { storageQuotaClient } from "@haku/sdk/storage-quotas";
 
 const {
@@ -26,7 +27,7 @@ await test(
     assert.ok(
       HAKU_STORAGE_API_URL &&
         HAKU_CONTROL_PLANE_SECRET &&
-        HAKU_SEED_INSTANCE_ID &&
+        InstanceId.is(HAKU_SEED_INSTANCE_ID) &&
         HAKU_SEED_MAIL_ADDRESS,
     );
     const sdk = storageQuotaClient(

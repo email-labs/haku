@@ -8,8 +8,8 @@ use std::fmt;
 use haku_core::{
     delivery::{Outcome, RecipientDelivery},
     email_address::EmailAddress,
-    submission::SubmissionId,
 };
+use haku_id::SubmissionId;
 
 /// Longest piece of the original Message's headers quoted in a notice, in characters. Four bytes
 /// each still fits RFC 5322's line limit of 998.

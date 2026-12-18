@@ -1,8 +1,8 @@
 /** Queues a Test Send through Compute and waits for its durable registry result. */
 
+import { InstanceId, TestSendId } from "@haku/id";
 import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
-import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { type controlPlaneConfig, domainName, emailAddress, type testSendConfig } from "./config";
@@ -23,8 +23,7 @@ const testArguments = Schema.Struct({
   "--connection": Schema.optionalKey(connectionName),
 });
 
-const testIdSchema = Schema.String.check(Schema.isUUID());
-const ticket = Schema.Struct({ test_id: testIdSchema });
+const ticket = Schema.Struct({ test_id: TestSendId.schema });
 const computeRefusal = Schema.Struct({
   error: Schema.Literals([
     "dkim_no_active_selector",
@@ -46,7 +45,7 @@ const settings = Schema.Union([
 ]);
 const catalogRows = Schema.Array(
   Schema.Struct({
-    instanceId: Schema.String.check(Schema.isUUID()),
+    instanceId: InstanceId.schema,
     workerReporting: Schema.Boolean,
     stale: Schema.Boolean,
     candidate: Schema.NullOr(connectionName),
@@ -116,8 +115,8 @@ const selectCandidate = Effect.fn("selectCandidate")(function* (
   const registry = yield* Registry;
   const candidate = sql<string | null>`coalesce(
     ${requested ?? null}::text,
-    ${sendingCatalog.assignments} -> (${domains.instanceId}::text) -> 'domains' ->> ${domains.name},
-    ${sendingCatalog.assignments} -> (${domains.instanceId}::text) ->> 'default'
+    ${sendingCatalog.assignments} -> ${domains.instanceId} -> 'domains' ->> ${domains.name},
+    ${sendingCatalog.assignments} -> ${domains.instanceId} ->> 'default'
   )`;
   const [row] = yield* registry
     .select({
@@ -240,7 +239,7 @@ const queueTest = Effect.fn("queueTest")(function* (
   return id;
 });
 
-const readResult = Effect.fn("readTestResult")(function* (id: string, instanceId: string) {
+const readResult = Effect.fn("readTestResult")(function* (id: TestSendId, instanceId: InstanceId) {
   const registry = yield* Registry;
   const [result] = yield* registry
     .select(resultSelection)
@@ -255,7 +254,7 @@ const readResult = Effect.fn("readTestResult")(function* (id: string, instanceId
   return result;
 });
 
-const waitForTest = Effect.fn("waitForTest")(function* (id: string, instanceId: string) {
+const waitForTest = Effect.fn("waitForTest")(function* (id: TestSendId, instanceId: InstanceId) {
   for (;;) {
     const result = yield* readResult(id, instanceId);
     if (result && result.state !== "queued" && result.state !== "running") {
@@ -283,7 +282,7 @@ export const sendingTest = Effect.fn("sendingTest")(function* (
     input["--connection"],
     configuration.staleSeconds,
   );
-  const testId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
+  const testId = yield* Effect.sync(TestSendId.make);
   const id = yield* queueTest(configuration.compute, {
     test_id: testId,
     expected_instance_id: instanceId,

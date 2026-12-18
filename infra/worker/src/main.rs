@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use config::Config;
+use haku_id::WorkerId;
 use haku_jobs::activation::ActivationVerifier;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::{
     sync::Notify,
     time::{Instant, MissedTickBehavior},
 };
-use uuid::Uuid;
 
 /// How often Worker republishes the Sending Connection catalog and refreshes activation
 /// verification, so a stale Worker shows within a minute.
@@ -31,7 +31,7 @@ const REGISTRY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 async fn main() -> Result<()> {
     let (config, logging) = Config::read()?;
     logging.install()?;
-    let worker_id = Uuid::new_v4();
+    let worker_id = WorkerId::generate();
     let registry = PgPoolOptions::new()
         .acquire_timeout(REGISTRY_ACQUIRE_TIMEOUT)
         .connect_with(config.registry.clone())
@@ -69,7 +69,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn refresh_registry(registry: &PgPool, worker: &test_send::Worker, worker_id: Uuid) {
+async fn refresh_registry(registry: &PgPool, worker: &test_send::Worker, worker_id: WorkerId) {
     let mut refresh = tokio::time::interval_at(Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -79,7 +79,7 @@ async fn refresh_registry(registry: &PgPool, worker: &test_send::Worker, worker_
     }
 }
 
-async fn publish_catalog(registry: &PgPool, worker: &test_send::Worker, worker_id: Uuid) {
+async fn publish_catalog(registry: &PgPool, worker: &test_send::Worker, worker_id: WorkerId) {
     if let Err(_registry_error) = catalog::publish(registry, worker.sending(), worker_id).await {
         tracing::warn!(
             event = "sending.catalog_refresh_failed",
@@ -89,7 +89,7 @@ async fn publish_catalog(registry: &PgPool, worker: &test_send::Worker, worker_i
     }
 }
 
-async fn verify_activations(worker: &test_send::Worker, worker_id: Uuid) {
+async fn verify_activations(worker: &test_send::Worker, worker_id: WorkerId) {
     if let Err(_registry_error) = worker.submissions.refresh_activations().await {
         tracing::warn!(
             event = "sending.activation_refresh_failed",

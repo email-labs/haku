@@ -1,18 +1,24 @@
 //! SQLite closure, reads and acknowledgements for the Instance Outbox.
 
-use sqlx::{Row, types::Json};
+use sqlx::{
+    Row,
+    types::{Json, Text},
+};
 
-use crate::{InstanceDatabases, InstanceId};
+use crate::InstanceDatabases;
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId};
 
 /// Upper bound on the number of entries copied in one PostgreSQL transaction.
 const PUBLISH_BATCH: i64 = 128;
 
 /// A committed Outbox entry with the references and envelope used by its Job.
 pub struct OutboxEntry {
-    /// Stable Job ID, also used as the Submission ID.
-    pub job_id: String,
+    /// The Job that delivers the Submission.
+    pub job_id: JobId,
+    /// The Submission.
+    pub submission_id: SubmissionId,
     /// The submitting Mail Account.
-    pub mail_account_id: String,
+    pub mail_account_id: MailAccountId,
     /// The authenticated envelope sender.
     pub envelope_sender: String,
     /// The recipients in the Submission's envelope order.
@@ -84,7 +90,7 @@ impl InstanceDatabases {
                 WHERE flag_version <= ?
                 ORDER BY flag_version, job_id LIMIT ?
              )
-             SELECT b.job_id, b.flag_version, s.mail_account_id, s.envelope_sender,
+             SELECT b.job_id, b.submission_id, b.flag_version, s.mail_account_id, s.envelope_sender,
                     s.message_object, s.message_size, s.has_8bit_body, s.haku_dkim_signed, s.accepted_at,
                     (SELECT json_group_array(r.address ORDER BY r.position)
                      FROM submission_recipients r WHERE r.submission_id = s.id) AS recipients
@@ -95,8 +101,9 @@ impl InstanceDatabases {
         .bind(PUBLISH_BATCH)
         .try_map(|row: sqlx::sqlite::SqliteRow| {
             Ok(OutboxEntry {
-                job_id: row.try_get("job_id")?,
-                mail_account_id: row.try_get("mail_account_id")?,
+                job_id: row.try_get::<Text<_>, _>("job_id")?.0,
+                submission_id: row.try_get::<Text<_>, _>("submission_id")?.0,
+                mail_account_id: row.try_get::<Text<_>, _>("mail_account_id")?.0,
                 envelope_sender: row.try_get("envelope_sender")?,
                 recipients: row.try_get::<Json<_>, _>("recipients")?.0,
                 message_object: row.try_get("message_object")?,
@@ -124,7 +131,7 @@ impl InstanceDatabases {
         let mut connection = self.open_database(instance, false).await?;
         sqlx::query("DELETE FROM outbox WHERE (flag_version, job_id) <= (?, ?)")
             .bind(last.flag_version)
-            .bind(&last.job_id)
+            .bind(Text(last.job_id))
             .execute(&mut connection)
             .await?;
         Ok(())

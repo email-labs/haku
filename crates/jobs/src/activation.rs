@@ -4,13 +4,24 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use haku_core::submission::SubmissionRejection;
+use haku_id::{InstanceId, WorkerId};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
-use sqlx::{PgPool, types::Json};
-use uuid::Uuid;
+use sqlx::{
+    PgPool,
+    types::{Json, Text},
+};
 
 /// A Sending Activation row, read for verification.
-type ActivationRow = (String, Uuid, i64, String, Json<Value>, String, String);
+type ActivationRow = (
+    String,
+    Text<InstanceId>,
+    i64,
+    String,
+    Json<Value>,
+    String,
+    String,
+);
 
 /// A Sending Activation could not be read or recorded in the Platform Registry.
 #[derive(Debug, thiserror::Error)]
@@ -131,13 +142,13 @@ impl From<Verification> for Readiness {
 pub async fn readiness(
     registry: &PgPool,
     domain: &str,
-    instance_id: Uuid,
+    instance_id: InstanceId,
 ) -> Result<Readiness, ActivationRegistryError> {
     let view: Option<String> = sqlx::query_scalar(
         "SELECT readiness FROM sending_readiness WHERE domain = $1 AND instance_id = $2",
     )
     .bind(domain)
-    .bind(instance_id)
+    .bind(Text(instance_id))
     .fetch_optional(registry)
     .await?;
     match view {
@@ -156,7 +167,7 @@ pub async fn readiness(
 pub async fn submission_connection(
     registry: &PgPool,
     domain: &str,
-    instance_id: Uuid,
+    instance_id: InstanceId,
 ) -> Result<Result<ConnectionKind, SubmissionRejection>, ActivationRegistryError> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT v.readiness, a.connection_kind::text
@@ -166,7 +177,7 @@ pub async fn submission_connection(
          WHERE v.domain = $1 AND v.instance_id = $2",
     )
     .bind(domain)
-    .bind(instance_id)
+    .bind(Text(instance_id))
     .fetch_optional(registry)
     .await?;
     let Some((text, kind)) = row else {
@@ -204,7 +215,7 @@ pub struct Verdict {
     /// The Domain whose activation was verified.
     pub domain: String,
     /// The Instance that owns the Domain.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The activation generation the verdict applies to.
     pub activation_generation: i64,
     /// The connection the activation names.
@@ -225,7 +236,7 @@ pub enum BatchActivation {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ActivationKey {
     domain: String,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     generation: i64,
     // A replacement after removal or a Domain move can start again at generation one.
     salt: String,
@@ -237,7 +248,7 @@ struct ActivationKey {
 #[derive(Debug)]
 pub struct ActivationVerifier {
     registry: PgPool,
-    worker: Uuid,
+    worker: WorkerId,
     connections: BTreeMap<String, LoadedConnection>,
     verdicts: HashMap<ActivationKey, Verification>,
 }
@@ -247,7 +258,7 @@ impl ActivationVerifier {
     #[must_use]
     pub fn new(
         registry: PgPool,
-        worker: Uuid,
+        worker: WorkerId,
         connections: BTreeMap<String, LoadedConnection>,
     ) -> Self {
         Self {
@@ -301,7 +312,7 @@ impl ActivationVerifier {
     pub async fn for_batch(
         &mut self,
         domain: &str,
-        instance_id: Uuid,
+        instance_id: InstanceId,
     ) -> Result<(BatchActivation, Option<Verdict>), ActivationRegistryError> {
         let row: Option<ActivationRow> = sqlx::query_as(
             "SELECT domain, instance_id, activation_generation, connection_name,
@@ -309,7 +320,7 @@ impl ActivationVerifier {
              FROM sending_activations WHERE domain = $1 AND instance_id = $2",
         )
         .bind(domain)
-        .bind(instance_id)
+        .bind(Text(instance_id))
         .fetch_optional(&self.registry)
         .await?;
         let Some(row) = row.map(Activation::from) else {
@@ -386,10 +397,10 @@ impl ActivationVerifier {
                    AND credential_salt = $6",
             )
             .bind(&key.domain)
-            .bind(key.instance_id)
+            .bind(Text(key.instance_id))
             .bind(key.generation)
             .bind(verification.as_str())
-            .bind(self.worker)
+            .bind(Text(self.worker))
             .bind(&key.salt)
             .execute(&mut *tx)
             .await?
@@ -402,7 +413,7 @@ impl ActivationVerifier {
 
 struct Activation {
     domain: String,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     generation: i64,
     connection_name: String,
     settings: Value,
@@ -412,7 +423,8 @@ struct Activation {
 
 impl From<ActivationRow> for Activation {
     fn from(row: ActivationRow) -> Self {
-        let (domain, instance_id, generation, connection_name, Json(settings), digest, salt) = row;
+        let (domain, Text(instance_id), generation, connection_name, Json(settings), digest, salt) =
+            row;
         Self {
             domain,
             instance_id,
@@ -453,7 +465,7 @@ fn secret_matches(password: &SecretString, digest: &str, salt: &str) -> bool {
     let Ok(hash) = PasswordHash::new(digest) else {
         return false;
     };
-    let Ok(recorded_salt) = Uuid::try_parse(salt) else {
+    let Ok(recorded_salt) = uuid::Uuid::try_parse(salt) else {
         return false;
     };
     let Some(encoded_salt) = hash.salt.as_ref() else {

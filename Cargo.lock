@@ -736,6 +736,7 @@ dependencies = [
  "haku-auth",
  "haku-contract",
  "haku-core",
+ "haku-id",
  "haku-jobs",
  "haku-protocol",
  "haku-storage",
@@ -762,6 +763,7 @@ name = "haku-contract"
 version = "0.1.0"
 dependencies = [
  "haku-core",
+ "haku-id",
  "secrecy",
  "serde",
  "uuid",
@@ -771,10 +773,10 @@ dependencies = [
 name = "haku-core"
 version = "0.1.0"
 dependencies = [
+ "haku-id",
  "serde",
  "serde_json",
  "thiserror",
- "uuid",
 ]
 
 [[package]]
@@ -809,6 +811,7 @@ dependencies = [
  "futures-util",
  "haku-contract",
  "haku-core",
+ "haku-id",
  "haku-protocol",
  "haku-telemetry",
  "rcgen",
@@ -844,6 +847,7 @@ dependencies = [
  "haku-contract",
  "haku-core",
  "haku-delivery",
+ "haku-id",
  "haku-telemetry",
  "secrecy",
  "serde",
@@ -860,6 +864,7 @@ name = "haku-protocol"
 version = "0.1.0"
 dependencies = [
  "haku-core",
+ "haku-id",
  "imap-codec",
  "imap-types",
  "mail-parser",
@@ -903,12 +908,12 @@ name = "haku-storage"
 version = "0.1.0"
 dependencies = [
  "haku-core",
+ "haku-id",
  "sha2",
  "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -932,6 +937,7 @@ dependencies = [
  "haku-contract",
  "haku-core",
  "haku-delivery",
+ "haku-id",
  "haku-jobs",
  "haku-storage",
  "haku-telemetry",
@@ -2359,7 +2365,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -2424,7 +2429,6 @@ dependencies = [
  "sqlx-core",
  "thiserror",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -2459,7 +2463,6 @@ dependencies = [
  "stringprep",
  "thiserror",
  "tracing",
- "uuid",
  "whoami",
 ]
 
@@ -2485,7 +2488,6 @@ dependencies = [
  "thiserror",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
