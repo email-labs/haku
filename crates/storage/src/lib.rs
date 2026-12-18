@@ -8,6 +8,7 @@ mod jmap_write;
 mod mail_account_write;
 mod mailboxes;
 mod message_storage;
+mod message_write;
 pub mod outbox;
 mod read;
 mod storage_quota_charge;
@@ -20,7 +21,7 @@ use haku_core::email_address::EmailAddress;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use uuid::Uuid;
 
-pub use delivery::{DeliverMessageError, NewMessage, StoredMessage};
+pub use delivery::{DeliverMessageError, MessageDelivery, StoredMessage};
 pub use dkim::{
     ActiveSelector, DkimConflict, DkimError, DkimMode, DomainDkim, NewSelector, RetentionSeconds,
     SelectorRecord, SelectorState,
@@ -40,6 +41,7 @@ pub use mailboxes::{MailboxContents, MailboxEntry, ReadMailboxError};
 pub use message_storage::{
     InvalidMessageObjectKey, MessageObjectKey, MessageStorage, MessageStorageError,
 };
+pub use message_write::NewMessage;
 pub use read::{
     ChangeLog, DataType, EmailFilter, EmailQuery, EmailQueryResult, EmailRow, EmailSnapshot,
     EmailSort, EmailSortProperty, LoggedChangeRow, MailAccountCredential, MailAccountId,

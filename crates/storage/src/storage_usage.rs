@@ -2,7 +2,7 @@
 
 use haku_core::email_address::EmailAddress;
 
-use crate::{InstanceDatabases, InstanceId, MailAccountId, delivery::counter_u64};
+use crate::{InstanceDatabases, InstanceId, MailAccountId, mail_account_write::counter_u64};
 
 /// A Mail Account's storage usage and the Change Counter at which it was read.
 #[derive(Debug)]

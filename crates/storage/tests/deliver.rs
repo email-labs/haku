@@ -10,7 +10,7 @@ use haku_core::{
     message::{MessageId, ThreadId},
 };
 use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MessageStorage, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, InstanceId, MessageDelivery, MessageStorage, NewMessage,
 };
 use support::{make_every_change_counter_guard_lose, open_instance_database};
 
@@ -28,19 +28,21 @@ fn address() -> EmailAddress {
     "mail@example.test".parse().expect("test address is valid")
 }
 
-fn message(id: u128, subject: &str, message_id: &str, references: &[&str]) -> NewMessage {
-    NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(id)),
-        message_object: "a".repeat(64).parse().expect("test key is valid"),
+fn message(id: u128, subject: &str, message_id: &str, references: &[&str]) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            message_object: "a".repeat(64).parse().expect("test key is valid"),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: 100,
+            received_at: 1_700_000_000,
+            subject: Some(subject.to_owned()),
+            header_message_id: Some(message_id.to_owned()),
+            references: references.iter().map(|&id| id.to_owned()).collect(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         fingerprint: DeliveryFingerprint::of(message_id.as_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: 100,
-        received_at: 1_700_000_000,
-        subject: Some(subject.to_owned()),
-        header_message_id: Some(message_id.to_owned()),
-        references: references.iter().map(|&id| id.to_owned()).collect(),
-        headers: Vec::new(),
-        sent_date: None,
     }
 }
 
@@ -189,7 +191,7 @@ async fn concurrent_deliveries_get_distinct_consecutive_uids_and_changes() -> Te
 #[tokio::test]
 async fn a_reply_joins_the_thread_of_the_message_it_references() -> TestResult {
     let (_directory, databases) = seeded().await?;
-    let deliver = |message: NewMessage| {
+    let deliver = |message: MessageDelivery| {
         let databases = &databases;
         async move {
             databases
@@ -245,11 +247,10 @@ async fn message_object_is_stored_once_per_content() -> TestResult {
 /// One day longer than any sender keeps retrying.
 const AFTER_RETRY_WINDOW: i64 = 6 * 24 * 60 * 60;
 
-fn attempt(id: u128, received_at: i64) -> NewMessage {
-    NewMessage {
-        received_at,
-        ..message(id, "Plan", "<retried@x>", &[])
-    }
+fn attempt(id: u128, received_at: i64) -> MessageDelivery {
+    let mut attempt = message(id, "Plan", "<retried@x>", &[]);
+    attempt.message.received_at = received_at;
+    attempt
 }
 
 #[tokio::test]
@@ -292,7 +293,7 @@ async fn retried_delivery_stores_one_copy_per_recipient() -> TestResult {
         .ok_or("mail account exists")?;
     assert_eq!(again, stored);
     assert_eq!(other_stored.uid.get(), 1);
-    assert_eq!(other_stored.id, retry.id);
+    assert_eq!(other_stored.id, retry.message.id);
     let next = databases
         .deliver_message(
             instance(INSTANCE),
@@ -347,7 +348,7 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
     let key = storage.put(instance_id, bytes).await?;
     for (id, recipient) in [(1, &removed), (2, &remaining)] {
         let mut delivery = message(id, "Shared message", "<shared@example.test>", &[]);
-        delivery.message_object = key.clone();
+        delivery.message.message_object = key.clone();
         assert!(
             databases
                 .deliver_message(instance_id, recipient, &delivery, StorageLimits::default())
@@ -458,10 +459,12 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
             .await?,
         Some(0)
     );
-    let refused = NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(2)),
+    let refused = MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(2)),
+            ..message.message.clone()
+        },
         fingerprint: DeliveryFingerprint::of(b"another delivery"),
-        ..message.clone()
     };
     let error = databases
         .deliver_message(
@@ -574,9 +577,10 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
         .create_mail_account(instance, &bob, "hash")
         .await?;
     let first = message(1, "first", "<1@x>", &[]);
-    let second = NewMessage {
-        message_object: "b".repeat(64).parse()?,
-        ..message(2, "second", "<2@x>", &[])
+    let second = {
+        let mut second = message(2, "second", "<2@x>", &[]);
+        second.message.message_object = "b".repeat(64).parse()?;
+        second
     };
 
     let (a, b) = tokio::join!(
@@ -626,9 +630,12 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
         Some(stored)
     );
 
-    let shared = NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(3)),
-        ..winning_message.clone()
+    let shared = MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(3)),
+            ..winning_message.message.clone()
+        },
+        fingerprint: winning_message.fingerprint.clone(),
     };
     assert!(
         databases
@@ -718,9 +725,12 @@ async fn a_retry_of_a_stored_delivery_passes_the_check_even_when_it_filled_the_m
         .deliver_message(instance, &address(), &message, limits)
         .await?;
 
-    let retry = NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(2)),
-        ..message.clone()
+    let retry = MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(2)),
+            ..message.message.clone()
+        },
+        fingerprint: message.fingerprint.clone(),
     };
     assert_eq!(
         databases
@@ -729,10 +739,12 @@ async fn a_retry_of_a_stored_delivery_passes_the_check_even_when_it_filled_the_m
         None,
         "the sender's retry is recognised by its fingerprint, as the guarded write recognises it"
     );
-    let different = NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(3)),
+    let different = MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(3)),
+            ..message.message
+        },
         fingerprint: DeliveryFingerprint::of(b"another delivery"),
-        ..message
     };
     assert!(
         databases

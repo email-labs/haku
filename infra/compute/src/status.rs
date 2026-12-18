@@ -14,7 +14,9 @@ use haku_core::{
     submission::SubmissionId,
 };
 use haku_protocol::notice::{FailureNotice, failure_notice};
-use haku_storage::{DeliveryFingerprint, InstanceId, NewMessage, StatusChange, SubmissionStatus};
+use haku_storage::{
+    DeliveryFingerprint, InstanceId, MessageDelivery, StatusChange, SubmissionStatus,
+};
 
 use crate::{
     Compute,
@@ -110,7 +112,7 @@ impl Compute {
         submission: &SubmissionStatus,
         recipients: &[(u32, RecipientDelivery)],
         now: i64,
-    ) -> Result<Vec<(u32, NewMessage)>, StatusCode> {
+    ) -> Result<Vec<(u32, MessageDelivery)>, StatusCode> {
         let Some(address) = &submission.mail_account else {
             return Ok(Vec::new());
         };

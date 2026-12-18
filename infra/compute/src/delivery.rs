@@ -25,7 +25,8 @@ use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
 use haku_storage::{
-    DeliveryFingerprint, InstanceId, MessageObjectKey, NewMessage, RecipientStorageEstimate,
+    DeliveryFingerprint, InstanceId, MessageDelivery, MessageObjectKey, NewMessage,
+    RecipientStorageEstimate,
 };
 use mail_parser::MessageParser;
 
@@ -207,20 +208,22 @@ pub(crate) fn new_message(
     fingerprint: DeliveryFingerprint,
     message: &[u8],
     received_at: i64,
-) -> NewMessage {
+) -> MessageDelivery {
     let metadata = MessageMetadata::parse(message);
-    NewMessage {
-        id,
-        message_object,
+    MessageDelivery {
+        message: NewMessage {
+            id,
+            message_object,
+            size: u64::try_from(message.len()).unwrap_or(u64::MAX),
+            received_at,
+            subject: metadata.subject,
+            header_message_id: metadata.message_id,
+            references: metadata.references,
+            headers: metadata.headers,
+            sent_date: metadata.sent_date,
+            imap_metadata: haku_protocol::imap::message_metadata(message),
+        },
         fingerprint,
-        size: u64::try_from(message.len()).unwrap_or(u64::MAX),
-        received_at,
-        subject: metadata.subject,
-        header_message_id: metadata.message_id,
-        references: metadata.references,
-        headers: metadata.headers,
-        sent_date: metadata.sent_date,
-        imap_metadata: haku_protocol::imap::message_metadata(message),
     }
 }
 
@@ -269,7 +272,7 @@ async fn store(
     compute: &Compute,
     instance_id: InstanceId,
     recipient: &EmailAddress,
-    message: &NewMessage,
+    message: &MessageDelivery,
     storage_limits: StorageLimits,
 ) -> Result<(), DeliveryError> {
     let stored = compute

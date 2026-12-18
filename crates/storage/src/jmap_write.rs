@@ -6,18 +6,19 @@ use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     message::{MessageId, ThreadId},
     storage_quota::StorageLimits,
-    thread::base_subject,
 };
 use sqlx::{Connection, Row, SqliteConnection};
 
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
-    delivery::{
-        counter_u64, find_thread_by_keys, increment_uid_next_by, insert_mailbox_message,
-        insert_message_headers, insert_sent_date, insert_thread_key_list, next_uid_validity,
-    },
+    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, NewMessage,
     mail_account_write::{
-        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
+        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
+        write_mail_account,
+    },
+    mailboxes::next_uid_validity,
+    message_write::{
+        MessageInsert, Placement, assign_thread, delete_messages, delete_unplaced_messages,
+        insert_keywords, insert_message, place_message, reserve_uids,
     },
     storage_quota_charge::{StorageAddition, StorageQuotaCharge, charge},
 };
@@ -254,30 +255,12 @@ pub struct EmailSetResult {
 pub struct ImportEmailInput {
     /// Client creation ID.
     pub creation_id: String,
-    /// Server-assigned Message ID.
-    pub assigned_id: MessageId,
-    /// Stored message object key.
-    pub blob_id: MessageObjectKey,
+    /// The message to store, with its server-assigned ID.
+    pub message: NewMessage,
     /// Target Mailbox IDs (at least one).
     pub mailbox_ids: Vec<String>,
     /// Initial keywords.
     pub keywords: Vec<String>,
-    /// Message size in octets.
-    pub size: u64,
-    /// Received timestamp in seconds since Unix epoch.
-    pub received_at: i64,
-    /// Decoded `Subject` header.
-    pub subject: Option<String>,
-    /// `Message-ID` header without angle brackets.
-    pub header_message_id: Option<String>,
-    /// Message-IDs from `In-Reply-To` and `References`.
-    pub references: Vec<String>,
-    /// Decoded headers `(lowercase name, value)` indexed for search.
-    pub headers: Vec<(String, String)>,
-    /// Encoded IMAP envelope and body structure.
-    pub imap_metadata: haku_core::message::ImapMetadata,
-    /// Calendar date `YYYY-MM-DD` from the `Date` header, if valid.
-    pub sent_date: Option<String>,
 }
 
 /// Per-item failure reasons for `Email/import`.
@@ -1232,28 +1215,7 @@ async fn apply_mailbox_destroys(
         changes.record(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Destroyed);
     }
 
-    let mut seen_emails = HashSet::new();
-    let mut affected_threads = BTreeSet::new();
-    for (message_id, thread_id) in affected_emails {
-        if !seen_emails.insert(message_id.clone()) {
-            continue;
-        }
-        let still_in_mailbox = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM mailbox_messages WHERE message_id = ?)",
-        )
-        .bind(&message_id)
-        .fetch_one(&mut **transaction)
-        .await?;
-        if still_in_mailbox {
-            changes.record(DataType::Email, message_id, ChangeKind::Updated);
-        } else {
-            delete_message_rows(transaction, mail_account_id, &message_id).await?;
-            changes.record(DataType::Email, message_id, ChangeKind::Destroyed);
-            affected_threads.insert(thread_id);
-        }
-    }
-    record_thread_changes_after_destroy(transaction, mail_account_id, &affected_threads, changes)
-        .await
+    delete_unplaced_messages(transaction, changes, affected_emails).await
 }
 
 // ============================================================================
@@ -1282,7 +1244,8 @@ struct PlannedEmailUpdate {
 
 struct EmailSetPlan {
     updates: Vec<PlannedEmailUpdate>,
-    destroys: Vec<String>,
+    /// Emails to destroy, as `(message ID, thread ID)`.
+    destroys: Vec<(String, String)>,
     updated: Vec<String>,
     not_updated: Vec<(String, EmailSetFailure)>,
     destroyed: Vec<String>,
@@ -1502,7 +1465,7 @@ fn plan_email_set(snapshot: &EmailSetSnapshot, request: &EmailSetRequest) -> Ema
             plan.mailbox_counts.insert(mb.clone());
         }
         plan.destroyed.push(id.clone());
-        plan.destroys.push(id.clone());
+        plan.destroys.push((id.clone(), current.thread_id.clone()));
     }
 
     plan
@@ -1655,22 +1618,9 @@ async fn commit_email_set(
             for update in &plan.updates {
                 apply_one_email_update(transaction, update, &mut next_uid, changes).await?;
             }
-            let imported = apply_email_imports(
-                transaction,
-                mail_account_id,
-                &drafts,
-                &mut next_uid,
-                changes,
-            )
-            .await?;
-            apply_email_destroys(
-                transaction,
-                mail_account_id,
-                snapshot,
-                &plan.destroys,
-                changes,
-            )
-            .await?;
+            let imported =
+                apply_email_imports(transaction, &drafts, &mut next_uid, changes).await?;
+            delete_messages(transaction, changes, &plan.destroys).await?;
             for mailbox_id in &plan.mailbox_counts {
                 changes.record(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Counts);
             }
@@ -1682,32 +1632,6 @@ async fn commit_email_set(
             )))
         })
         .await
-}
-
-async fn apply_email_destroys(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    snapshot: &EmailSetSnapshot,
-    destroys: &[String],
-    changes: &mut MailAccountChange,
-) -> Result<(), sqlx::Error> {
-    let mut affected_threads = BTreeSet::new();
-    for email_id in destroys {
-        if let Some(state) = snapshot.emails.get(email_id) {
-            affected_threads.insert(state.thread_id.clone());
-        }
-        delete_message_rows(transaction, mail_account_id.as_str(), email_id).await?;
-        changes.record(DataType::Email, email_id.clone(), ChangeKind::Destroyed);
-    }
-    record_thread_changes_after_destroy(
-        transaction,
-        mail_account_id.as_str(),
-        &affected_threads,
-        changes,
-    )
-    .await?;
-
-    Ok(())
 }
 
 async fn apply_one_email_update(
@@ -1731,7 +1655,12 @@ async fn apply_one_email_update(
         let uid = next_uid
             .get_mut(mb)
             .expect("mailbox uid_next exists after snapshot check");
-        insert_mailbox_message(transaction, mb, &update.id, *uid, changes.number()).await?;
+        let placement = Placement {
+            mailbox_id: mb,
+            uid: *uid,
+            deleted: false,
+        };
+        place_message(transaction, changes, &update.id, placement).await?;
         *uid += 1;
     }
     for kw in &update.removed_keywords {
@@ -1741,16 +1670,7 @@ async fn apply_one_email_update(
             .execute(&mut **transaction)
             .await?;
     }
-    for kw in &update.added_keywords {
-        sqlx::query(
-            "INSERT INTO message_keywords (message_id, keyword) VALUES (?, ?)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&update.id)
-        .bind(kw)
-        .execute(&mut **transaction)
-        .await?;
-    }
+    insert_keywords(transaction, &update.id, &update.added_keywords).await?;
     if mutated {
         changes.record(DataType::Email, update.id.clone(), ChangeKind::Updated);
     }
@@ -1769,7 +1689,6 @@ struct ImportSnapshot {
 struct PlannedImport<'a> {
     item: &'a ImportEmailInput,
     thread_id: ThreadId,
-    thread_created: bool,
 }
 
 struct EmailImportPlan<'a> {
@@ -1805,7 +1724,6 @@ async fn plan_email_import<'a>(
     let mut charge = StorageQuotaCharge::new(storage_limits, now, mail_account_id.as_str());
     // Tracks threads created earlier inside this same import call.
     let mut batch_keys: Vec<(String, String, ThreadId)> = Vec::new();
-    let mut batch_threads: HashSet<ThreadId> = HashSet::new();
 
     for item in items {
         if let Some(missing) = item
@@ -1823,8 +1741,8 @@ async fn plan_email_import<'a>(
             .add(
                 connection,
                 StorageAddition::Message {
-                    object: &item.blob_id,
-                    size: item.size,
+                    object: &item.message.message_object,
+                    size: item.message.size,
                 },
             )
             .await?
@@ -1835,39 +1753,18 @@ async fn plan_email_import<'a>(
             ));
             continue;
         }
-        let keys: Vec<&str> = item
-            .header_message_id
-            .iter()
-            .chain(&item.references)
-            .map(String::as_str)
-            .collect();
-        let subject_key = base_subject(item.subject.as_deref().unwrap_or_default());
-        let existing_in_batch = keys.iter().find_map(|key| {
+        let subject_key = item.message.base_subject();
+        let existing_in_batch = item.message.thread_keys().find_map(|key| {
             batch_keys
                 .iter()
                 .find(|(k, s, _)| k == key && s == &subject_key)
                 .map(|(_, _, thread_id)| *thread_id)
         });
-        let existing_in_db = if existing_in_batch.is_some() {
-            None
-        } else {
-            find_thread_by_keys(
-                connection,
-                mail_account_id.as_str(),
-                item.subject.as_deref(),
-                &keys,
-            )
-            .await?
+        let thread_id = match existing_in_batch {
+            Some(thread_id) => thread_id,
+            None => assign_thread(connection, mail_account_id, &item.message).await?,
         };
-        let (thread_id, thread_created) =
-            if let Some(thread_id) = existing_in_batch.or(existing_in_db) {
-                (thread_id, false)
-            } else {
-                let thread_id = ThreadId::from(item.assigned_id);
-                batch_threads.insert(thread_id);
-                (thread_id, true)
-            };
-        for key in keys {
+        for key in item.message.thread_keys() {
             batch_keys.push((key.to_owned(), subject_key.clone(), thread_id));
         }
         let unique_mailboxes: BTreeSet<&str> =
@@ -1875,11 +1772,7 @@ async fn plan_email_import<'a>(
         for mb in unique_mailboxes {
             *plan.uid_bumps.entry(mb.to_owned()).or_insert(0) += 1;
         }
-        plan.created.push(PlannedImport {
-            item,
-            thread_id,
-            thread_created: thread_created && batch_threads.contains(&thread_id),
-        });
+        plan.created.push(PlannedImport { item, thread_id });
     }
 
     Ok(plan)
@@ -1918,9 +1811,7 @@ async fn commit_email_import(
                 return Ok(Attempt::Conflict);
             }
             let mut next_uid = snapshot.mailbox_uid_next.clone();
-            let created =
-                apply_email_imports(transaction, mail_account_id, &plan, &mut next_uid, changes)
-                    .await?;
+            let created = apply_email_imports(transaction, &plan, &mut next_uid, changes).await?;
             Ok(Attempt::Commit(EmailImportResult {
                 old_state,
                 new_state: counter_u64(changes.number())?,
@@ -1933,7 +1824,6 @@ async fn commit_email_import(
 
 async fn apply_email_imports(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
     plan: &EmailImportPlan<'_>,
     next_uid: &mut HashMap<String, i64>,
     changes: &mut MailAccountChange,
@@ -1941,94 +1831,43 @@ async fn apply_email_imports(
     let mut created = Vec::with_capacity(plan.created.len());
 
     for entry in &plan.created {
-        insert_imported_email(
+        let item = entry.item;
+        let unique_mailboxes: BTreeSet<&str> =
+            item.mailbox_ids.iter().map(String::as_str).collect();
+        let mut placements = Vec::with_capacity(unique_mailboxes.len());
+        for mailbox_id in unique_mailboxes {
+            let uid = next_uid
+                .get_mut(mailbox_id)
+                .expect("mailbox uid_next exists after snapshot check");
+            placements.push(Placement {
+                mailbox_id,
+                uid: *uid,
+                deleted: false,
+            });
+            *uid += 1;
+        }
+        insert_message(
             transaction,
-            mail_account_id.as_str(),
-            entry,
-            next_uid,
             changes,
+            &MessageInsert {
+                message: &item.message,
+                thread_id: entry.thread_id,
+                fingerprint: None,
+                keywords: &item.keywords,
+                placements: &placements,
+            },
         )
         .await?;
         created.push((
-            entry.item.creation_id.clone(),
+            item.creation_id.clone(),
             ImportedEmail {
-                id: entry.item.assigned_id,
+                id: item.message.id,
                 thread_id: entry.thread_id,
             },
         ));
     }
 
     Ok(created)
-}
-
-async fn insert_imported_email(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
-    entry: &PlannedImport<'_>,
-    next_uid: &mut HashMap<String, i64>,
-    changes: &mut MailAccountChange,
-) -> Result<(), sqlx::Error> {
-    let item = entry.item;
-    let message_id = item.assigned_id.to_string();
-    let size = i64::try_from(item.size).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    sqlx::query(
-        "INSERT INTO messages (id, mail_account_id, thread_id, message_object, size,
-                               received_at, subject, base_subject, header_message_id,
-                               delivery_fingerprint, imap_envelope, imap_body_structure)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-    )
-    .bind(&message_id)
-    .bind(mail_account_id)
-    .bind(entry.thread_id.to_string())
-    .bind(item.blob_id.as_str())
-    .bind(size)
-    .bind(item.received_at)
-    .bind(item.subject.as_deref())
-    .bind(base_subject(item.subject.as_deref().unwrap_or_default()))
-    .bind(item.header_message_id.as_deref())
-    .bind(&item.imap_metadata.envelope)
-    .bind(&item.imap_metadata.body_structure)
-    .execute(&mut **transaction)
-    .await?;
-
-    let keys: Vec<&str> = item
-        .header_message_id
-        .iter()
-        .chain(&item.references)
-        .map(String::as_str)
-        .collect();
-    insert_thread_key_list(transaction, mail_account_id, &message_id, &keys).await?;
-    insert_message_headers(transaction, &message_id, &item.headers).await?;
-    insert_sent_date(transaction, &message_id, item.sent_date.as_deref()).await?;
-
-    let unique_mailboxes: BTreeSet<&str> = item.mailbox_ids.iter().map(String::as_str).collect();
-    for mb in unique_mailboxes {
-        let uid = next_uid
-            .get_mut(mb)
-            .expect("mailbox uid_next exists after snapshot check");
-        insert_mailbox_message(transaction, mb, &message_id, *uid, changes.number()).await?;
-        *uid += 1;
-        changes.record(DataType::Mailbox, mb.to_owned(), ChangeKind::Counts);
-    }
-    for kw in &item.keywords {
-        sqlx::query(
-            "INSERT INTO message_keywords (message_id, keyword) VALUES (?, ?)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(&message_id)
-        .bind(kw)
-        .execute(&mut **transaction)
-        .await?;
-    }
-
-    changes.record(DataType::Email, message_id, ChangeKind::Created);
-    let thread_kind = if entry.thread_created {
-        ChangeKind::Created
-    } else {
-        ChangeKind::Updated
-    };
-    changes.record(DataType::Thread, entry.thread_id.to_string(), thread_kind);
-    Ok(())
 }
 
 // ============================================================================
@@ -2058,8 +1897,7 @@ async fn bump_mailbox_uids(
             return Ok(false);
         };
         let count = i64::try_from(*count).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-        let result = increment_uid_next_by(transaction, mailbox_id, expected, count).await?;
-        if result.rows_affected() != 1 {
+        if !reserve_uids(transaction, mailbox_id, expected, count).await? {
             return Ok(false);
         }
     }
@@ -2087,63 +1925,6 @@ async fn sync_subscription_row(
             .bind(name)
             .execute(&mut **transaction)
             .await?;
-    }
-    Ok(())
-}
-
-async fn delete_message_rows(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
-    message_id: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM mailbox_messages WHERE message_id = ?")
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    sqlx::query("DELETE FROM message_keywords WHERE message_id = ?")
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    sqlx::query("DELETE FROM message_headers WHERE message_id = ?")
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    sqlx::query("DELETE FROM message_sent_dates WHERE message_id = ?")
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    sqlx::query("DELETE FROM message_thread_keys WHERE message_id = ?")
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    sqlx::query("DELETE FROM messages WHERE id = ? AND mail_account_id = ?")
-        .bind(message_id)
-        .bind(mail_account_id)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(())
-}
-
-async fn record_thread_changes_after_destroy(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
-    affected_threads: &BTreeSet<String>,
-    changes: &mut MailAccountChange,
-) -> Result<(), sqlx::Error> {
-    for thread_id in affected_threads {
-        let has_remaining = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE mail_account_id = ? AND thread_id = ?)",
-        )
-        .bind(mail_account_id)
-        .bind(thread_id)
-        .fetch_one(&mut **transaction)
-        .await?;
-        let kind = if has_remaining {
-            ChangeKind::Updated
-        } else {
-            ChangeKind::Destroyed
-        };
-        changes.record(DataType::Thread, thread_id.clone(), kind);
     }
     Ok(())
 }

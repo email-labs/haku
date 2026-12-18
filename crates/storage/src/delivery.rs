@@ -7,16 +7,16 @@ use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, ThreadId, Uid},
     storage_quota::StorageLimits,
-    thread::base_subject,
 };
 use sqlx::{Connection, SqliteConnection};
 use uuid::Uuid;
 
 use crate::{
-    DataType, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
+    DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, NewMessage,
     mail_account_write::{
-        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, retry_conflicts,
+        Attempt, ChangeCounter, MailAccountChange, WriteConflict, retry_conflicts,
     },
+    message_write::{MessageInsert, Placement, assign_thread, insert_message, reserve_uids},
     storage_quota_charge::{StorageAddition, charge},
     storage_usage::ReadStorageUsageError,
 };
@@ -27,31 +27,13 @@ use crate::{
 /// message with the same fingerprint later than this is a new message.
 const RETRY_WINDOW: i64 = 5 * 24 * 60 * 60;
 
-/// A received message to store for one mail account.
+/// A Message to deliver to one Mail Account's INBOX.
 #[derive(Clone, Debug)]
-pub struct NewMessage {
-    /// The ID the stored message keeps; unique within the instance.
-    pub id: MessageId,
-    /// The message object already stored in the instance's message storage.
-    pub message_object: MessageObjectKey,
+pub struct MessageDelivery {
+    /// The message to store.
+    pub message: NewMessage,
     /// Recognises the same message when the sender retries a partial delivery.
     pub fingerprint: DeliveryFingerprint,
-    /// Size of the message object in octets.
-    pub size: u64,
-    /// When the message was received, in seconds since the Unix epoch.
-    pub received_at: i64,
-    /// The decoded `Subject` header.
-    pub subject: Option<String>,
-    /// The `Message-ID` header, without angle brackets.
-    pub header_message_id: Option<String>,
-    /// The Message-IDs from `In-Reply-To` and `References`, without angle brackets.
-    pub references: Vec<String>,
-    /// Decoded headers `(lowercase name, value)` indexed for search.
-    pub headers: Vec<(String, String)>,
-    /// Encoded IMAP envelope and body structure.
-    pub imap_metadata: haku_core::message::ImapMetadata,
-    /// Calendar date `YYYY-MM-DD` from the `Date` header, if valid.
-    pub sent_date: Option<String>,
 }
 
 /// Where a delivered message was stored.
@@ -174,13 +156,14 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         recipient: &EmailAddress,
-        message: &NewMessage,
+        delivery: &MessageDelivery,
         storage_limits: StorageLimits,
     ) -> Result<Option<StoredMessage>, DeliverMessageError> {
         let mut connection = self.open(instance_id).await?;
         retry_conflicts(&mut connection, "delivery", || {
             async |connection| {
-                let Some(snapshot) = read_snapshot(connection, recipient.as_str(), message).await?
+                let Some(snapshot) =
+                    read_snapshot(connection, recipient.as_str(), &delivery.message).await?
                 else {
                     return Ok(Some(None));
                 };
@@ -191,18 +174,18 @@ impl InstanceDatabases {
                         connection,
                         async |transaction| {
                             if let Some(stored) =
-                                find_earlier_attempt(transaction, mail_account_id, message).await?
+                                find_earlier_attempt(transaction, mail_account_id, delivery).await?
                             {
                                 return Ok(ControlFlow::Break(Ok(Some(stored))));
                             }
                             if let Some(scope) = charge(
                                 transaction,
                                 storage_limits,
-                                message.received_at,
+                                delivery.message.received_at,
                                 mail_account_id.as_str(),
                                 StorageAddition::Message {
-                                    object: &message.message_object,
-                                    size: message.size,
+                                    object: &delivery.message.message_object,
+                                    size: delivery.message.size,
                                 },
                             )
                             .await?
@@ -215,7 +198,7 @@ impl InstanceDatabases {
                         },
                         async |transaction, change, ()| {
                             Ok(
-                                match insert_into_inbox(transaction, change, &snapshot, message)
+                                match insert_into_inbox(transaction, change, &snapshot, delivery)
                                     .await?
                                 {
                                     Attempt::Commit(stored) => Attempt::Commit(Ok(Some(stored))),
@@ -232,7 +215,7 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Checks whether delivering `message` to `recipient` fits `storage_limits`, before its
+    /// Checks whether delivering the message to `recipient` fits `storage_limits`, before its
     /// Message Object is written.
     ///
     /// Returns the scope that refuses it. The check reads what [`Self::deliver_message`] reads
@@ -247,7 +230,7 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         recipient: &EmailAddress,
-        message: &NewMessage,
+        delivery: &MessageDelivery,
         storage_limits: StorageLimits,
     ) -> Result<Option<StorageQuotaScope>, ReadStorageUsageError> {
         if storage_limits.is_unlimited() {
@@ -266,7 +249,7 @@ impl InstanceDatabases {
                 let id = mail_account_id
                     .parse()
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-                if find_earlier_attempt(&mut transaction, &id, message)
+                if find_earlier_attempt(&mut transaction, &id, delivery)
                     .await?
                     .is_some()
                 {
@@ -275,11 +258,11 @@ impl InstanceDatabases {
                     charge(
                         &mut transaction,
                         storage_limits,
-                        message.received_at,
+                        delivery.message.received_at,
                         &mail_account_id,
                         StorageAddition::Message {
-                            object: &message.message_object,
-                            size: message.size,
+                            object: &delivery.message.message_object,
+                            size: delivery.message.size,
                         },
                     )
                     .await?
@@ -322,9 +305,7 @@ pub(crate) async fn read_snapshot(
     else {
         return Ok(None);
     };
-    let thread_id = find_thread(connection, mail_account_id.as_str(), message)
-        .await?
-        .unwrap_or_else(|| ThreadId::from(message.id));
+    let thread_id = assign_thread(connection, &mail_account_id, message).await?;
     Ok(Some(Snapshot {
         counter,
         inbox_id,
@@ -337,7 +318,7 @@ pub(crate) async fn read_snapshot(
 async fn find_earlier_attempt(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
-    message: &NewMessage,
+    delivery: &MessageDelivery,
 ) -> Result<Option<StoredMessage>, sqlx::Error> {
     let Some((id, thread_id, uid, change)) = sqlx::query_as::<_, (String, String, i64, i64)>(
         "SELECT m.id, m.thread_id, b.uid, b.change
@@ -348,8 +329,8 @@ async fn find_earlier_attempt(
          ORDER BY m.rowid LIMIT 1",
     )
     .bind(mail_account_id.as_str())
-    .bind(message.fingerprint.as_str())
-    .bind(message.received_at.saturating_sub(RETRY_WINDOW))
+    .bind(delivery.fingerprint.as_str())
+    .bind(delivery.message.received_at.saturating_sub(RETRY_WINDOW))
     .fetch_optional(&mut *connection)
     .await?
     else {
@@ -371,71 +352,6 @@ async fn find_earlier_attempt(
     }))
 }
 
-pub(crate) async fn find_thread_for_message(
-    connection: &mut SqliteConnection,
-    mail_account_id: &str,
-    subject: Option<&str>,
-    header_message_id: Option<&str>,
-    references: &[String],
-) -> Result<Option<ThreadId>, sqlx::Error> {
-    let keys: Vec<&str> = header_message_id
-        .into_iter()
-        .chain(references.iter().map(String::as_str))
-        .collect();
-    find_thread_by_keys(connection, mail_account_id, subject, &keys).await
-}
-
-pub(crate) async fn find_thread_by_keys(
-    connection: &mut SqliteConnection,
-    mail_account_id: &str,
-    subject: Option<&str>,
-    keys: &[&str],
-) -> Result<Option<ThreadId>, sqlx::Error> {
-    let subject = base_subject(subject.unwrap_or_default());
-    for key in keys {
-        let thread = sqlx::query_scalar::<_, String>(
-            "SELECT m.thread_id FROM message_thread_keys k
-             JOIN messages m ON m.id = k.message_id
-             WHERE k.mail_account_id = ? AND k.header_message_id = ? AND m.base_subject = ?
-             ORDER BY m.rowid LIMIT 1",
-        )
-        .bind(mail_account_id)
-        .bind(*key)
-        .bind(&subject)
-        .fetch_optional(&mut *connection)
-        .await?;
-        if let Some(thread) = thread {
-            let thread =
-                Uuid::parse_str(&thread).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-            return Ok(Some(ThreadId::from(thread)));
-        }
-    }
-    Ok(None)
-}
-
-async fn find_thread(
-    connection: &mut SqliteConnection,
-    mail_account_id: &str,
-    message: &NewMessage,
-) -> Result<Option<ThreadId>, sqlx::Error> {
-    find_thread_for_message(
-        connection,
-        mail_account_id,
-        message.subject.as_deref(),
-        message.header_message_id.as_deref(),
-        &message.references,
-    )
-    .await
-}
-
-fn thread_keys(message: &NewMessage) -> impl Iterator<Item = &str> {
-    message
-        .header_message_id
-        .iter()
-        .chain(&message.references)
-        .map(String::as_str)
-}
-
 /// Adds the message to the snapshot's INBOX at `change`, the Mail Account's next change.
 /// Returns `Conflict`, leaving the caller to roll back, if the INBOX's next UID moved since the
 /// snapshot.
@@ -443,214 +359,27 @@ pub(crate) async fn insert_into_inbox(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     change: &mut MailAccountChange,
     snapshot: &Snapshot,
-    message: &NewMessage,
+    delivery: &MessageDelivery,
 ) -> Result<Attempt<StoredMessage>, sqlx::Error> {
-    let stored = StoredMessage::from_snapshot(snapshot, change.number(), message.id)?;
-    let message_id = message.id.to_string();
-
-    let uid_updated =
-        increment_uid_next(transaction, &snapshot.inbox_id, snapshot.uid_next).await?;
-    if uid_updated.rows_affected() != 1 {
+    let stored = StoredMessage::from_snapshot(snapshot, change.number(), delivery.message.id)?;
+    if !reserve_uids(transaction, &snapshot.inbox_id, snapshot.uid_next, 1).await? {
         return Ok(Attempt::Conflict);
     }
-
-    insert_message(transaction, snapshot, message, &message_id).await?;
-    insert_thread_key_list(
+    insert_message(
         transaction,
-        snapshot.counter.mail_account_id().as_str(),
-        &message_id,
-        &thread_keys(message).collect::<Vec<_>>(),
+        change,
+        &MessageInsert {
+            message: &delivery.message,
+            thread_id: snapshot.thread_id,
+            fingerprint: Some(&delivery.fingerprint),
+            keywords: &[],
+            placements: &[Placement {
+                mailbox_id: &snapshot.inbox_id,
+                uid: snapshot.uid_next,
+                deleted: false,
+            }],
+        },
     )
     .await?;
-    insert_message_headers(transaction, &message_id, &message.headers).await?;
-    insert_sent_date(transaction, &message_id, message.sent_date.as_deref()).await?;
-    insert_mailbox_message(
-        transaction,
-        &snapshot.inbox_id,
-        &message_id,
-        snapshot.uid_next,
-        change.number(),
-    )
-    .await?;
-    record_delivery_changes(change, message.id, snapshot);
     Ok(Attempt::Commit(stored))
-}
-
-pub(crate) fn counter_u64(value: i64) -> Result<u64, sqlx::Error> {
-    u64::try_from(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
-}
-
-pub(crate) async fn next_uid_validity(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
-    last_uid_validity: &mut i64,
-) -> Result<Option<i64>, sqlx::Error> {
-    let now = sqlx::query_scalar::<_, i64>("SELECT unixepoch()")
-        .fetch_one(&mut **transaction)
-        .await?;
-    let next = now.max(*last_uid_validity + 1).max(1);
-    let updated = sqlx::query(
-        "UPDATE mail_accounts SET last_uid_validity = ?
-         WHERE id = ? AND last_uid_validity = ?",
-    )
-    .bind(next)
-    .bind(mail_account_id)
-    .bind(*last_uid_validity)
-    .execute(&mut **transaction)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Ok(None);
-    }
-    *last_uid_validity = next;
-    Ok(Some(next))
-}
-
-pub(crate) async fn increment_uid_next(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mailbox_id: &str,
-    expected_uid: i64,
-) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
-    increment_uid_next_by(transaction, mailbox_id, expected_uid, 1).await
-}
-
-pub(crate) async fn increment_uid_next_by(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mailbox_id: &str,
-    expected_uid: i64,
-    count: i64,
-) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
-    sqlx::query("UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ? AND uid_next = ?")
-        .bind(count)
-        .bind(mailbox_id)
-        .bind(expected_uid)
-        .execute(&mut **transaction)
-        .await
-}
-
-async fn insert_message(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    snapshot: &Snapshot,
-    message: &NewMessage,
-    message_id: &str,
-) -> Result<(), sqlx::Error> {
-    let size = i64::try_from(message.size).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    sqlx::query(
-        "INSERT INTO messages (id, mail_account_id, thread_id, message_object, size,
-                               received_at, subject, base_subject, header_message_id,
-                               delivery_fingerprint, imap_envelope, imap_body_structure)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(message_id)
-    .bind(snapshot.counter.mail_account_id().as_str())
-    .bind(snapshot.thread_id.to_string())
-    .bind(message.message_object.as_str())
-    .bind(size)
-    .bind(message.received_at)
-    .bind(message.subject.as_deref())
-    .bind(base_subject(message.subject.as_deref().unwrap_or_default()))
-    .bind(message.header_message_id.as_deref())
-    .bind(message.fingerprint.as_str())
-    .bind(&message.imap_metadata.envelope)
-    .bind(&message.imap_metadata.body_structure)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
-}
-
-pub(crate) async fn insert_thread_key_list(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
-    message_id: &str,
-    keys: &[&str],
-) -> Result<(), sqlx::Error> {
-    for key in keys {
-        sqlx::query(
-            "INSERT INTO message_thread_keys (mail_account_id, header_message_id, message_id)
-             VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-        )
-        .bind(mail_account_id)
-        .bind(*key)
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn insert_message_headers(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    message_id: &str,
-    headers: &[(String, String)],
-) -> Result<(), sqlx::Error> {
-    for (position, (name, value)) in headers.iter().enumerate() {
-        let position = i64::try_from(position).unwrap_or(i64::MAX);
-        sqlx::query(
-            "INSERT INTO message_headers (message_id, position, name, value)
-             VALUES (?, ?, ?, ?)",
-        )
-        .bind(message_id)
-        .bind(position)
-        .bind(name)
-        .bind(value)
-        .execute(&mut **transaction)
-        .await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn insert_sent_date(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    message_id: &str,
-    sent_date: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    if let Some(sent_date) = sent_date {
-        sqlx::query("INSERT INTO message_sent_dates (message_id, sent_date) VALUES (?, ?)")
-            .bind(message_id)
-            .bind(sent_date)
-            .execute(&mut **transaction)
-            .await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn insert_mailbox_message(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    inbox_id: &str,
-    message_id: &str,
-    uid_next: i64,
-    change: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO mailbox_messages (mailbox_id, message_id, uid, change) VALUES (?, ?, ?, ?)",
-    )
-    .bind(inbox_id)
-    .bind(message_id)
-    .bind(uid_next)
-    .bind(change)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
-}
-
-fn record_delivery_changes(
-    change: &mut MailAccountChange,
-    message_id: MessageId,
-    snapshot: &Snapshot,
-) {
-    let thread_kind = if snapshot.thread_id == ThreadId::from(message_id) {
-        ChangeKind::Created
-    } else {
-        ChangeKind::Updated
-    };
-    change.record(DataType::Email, message_id.to_string(), ChangeKind::Created);
-    change.record(
-        DataType::Thread,
-        snapshot.thread_id.to_string(),
-        thread_kind,
-    );
-    change.record(
-        DataType::Mailbox,
-        snapshot.inbox_id.clone(),
-        ChangeKind::Counts,
-    );
 }

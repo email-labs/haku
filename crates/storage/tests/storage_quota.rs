@@ -10,8 +10,9 @@ use haku_core::{
 };
 use haku_storage::{
     AppendMessage, AppendResult, DeliveryFingerprint, EmailImportFailure, ImportEmailInput,
-    InstanceDatabases, InstanceId, MailAccountId, NewMessage, NewSubmission, RecordSubmissionError,
-    SendingLimits, SubmissionStorageCheck, TransferOutcome, UPLOAD_RETENTION_SECONDS,
+    InstanceDatabases, InstanceId, MailAccountId, MessageDelivery, NewMessage, NewSubmission,
+    RecordSubmissionError, SendingLimits, SubmissionStorageCheck, TransferOutcome,
+    UPLOAD_RETENTION_SECONDS,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -25,19 +26,21 @@ enum Write {
     Import,
 }
 
-fn message(id: u128, object: u128) -> NewMessage {
-    NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(id)),
-        message_object: format!("{object:064x}").parse().expect("valid object key"),
+fn message(id: u128, object: u128) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            message_object: format!("{object:064x}").parse().expect("valid object key"),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: 100,
+            received_at: NOW,
+            subject: None,
+            header_message_id: None,
+            references: Vec::new(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         fingerprint: DeliveryFingerprint::of(&id.to_be_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: 100,
-        received_at: NOW,
-        subject: None,
-        header_message_id: None,
-        references: Vec::new(),
-        headers: Vec::new(),
-        sent_date: None,
     }
 }
 
@@ -164,7 +167,17 @@ async fn assert_write(
     let outcome = match write {
         Write::Delivery => deliver_and_retry(&db, instance, &address, &candidate, limits).await?,
         Write::Append => append(&db, instance, &account, candidate, limits).await?,
-        Write::Copy => copy(&db, instance, &account, seed.uid, candidate.id, limits).await?,
+        Write::Copy => {
+            copy(
+                &db,
+                instance,
+                &account,
+                seed.uid,
+                candidate.message.id,
+                limits,
+            )
+            .await?
+        }
         Write::Upload => upload(&db, instance, &account, &candidate, limits).await?,
         Write::Import => import_one(&db, instance, &account, candidate, limits).await?,
     };
@@ -209,7 +222,7 @@ async fn deliver_and_retry(
     db: &InstanceDatabases,
     instance: InstanceId,
     address: &EmailAddress,
-    candidate: &NewMessage,
+    candidate: &MessageDelivery,
     limits: StorageLimits,
 ) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
     match db
@@ -221,9 +234,12 @@ async fn deliver_and_retry(
                 .deliver_message(
                     instance,
                     address,
-                    &NewMessage {
-                        id: MessageId::from(uuid::Uuid::from_u128(3)),
-                        ..candidate.clone()
+                    &MessageDelivery {
+                        message: NewMessage {
+                            id: MessageId::from(uuid::Uuid::from_u128(3)),
+                            ..candidate.message.clone()
+                        },
+                        fingerprint: candidate.fingerprint.clone(),
                     },
                     StorageLimits {
                         mail_account: Some(0),
@@ -244,20 +260,11 @@ async fn append(
     db: &InstanceDatabases,
     instance: InstanceId,
     account: &MailAccountId,
-    candidate: NewMessage,
+    candidate: MessageDelivery,
     limits: StorageLimits,
 ) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
     let append = AppendMessage {
-        id: candidate.id,
-        message_object: candidate.message_object,
-        size: candidate.size,
-        imap_metadata: candidate.imap_metadata,
-        received_at: candidate.received_at,
-        subject: candidate.subject,
-        header_message_id: candidate.header_message_id,
-        references: candidate.references,
-        headers: candidate.headers,
-        sent_date: candidate.sent_date,
+        message: candidate.message,
         deleted: false,
         keywords: Vec::new(),
     };
@@ -314,14 +321,14 @@ async fn upload(
     db: &InstanceDatabases,
     instance: InstanceId,
     account: &MailAccountId,
-    candidate: &NewMessage,
+    candidate: &MessageDelivery,
     limits: StorageLimits,
 ) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
     match db
         .record_upload(
             instance,
             account,
-            &candidate.message_object,
+            &candidate.message.message_object,
             100,
             "message/rfc822",
             NOW,
@@ -339,7 +346,7 @@ async fn import_one(
     db: &InstanceDatabases,
     instance: InstanceId,
     account: &MailAccountId,
-    candidate: NewMessage,
+    candidate: MessageDelivery,
     limits: StorageLimits,
 ) -> Result<Option<StorageQuotaScope>, Box<dyn std::error::Error>> {
     let inbox = db
@@ -446,7 +453,9 @@ async fn assert_submission(
         .ok_or("seed delivered")?;
     let recipients = ["recipient@example.net".parse()?];
     seed_upload_for_case(name, &db, instance, &account).await?;
-    let object = message(2, if shared { 1 } else { 2 }).message_object;
+    let object = message(2, if shared { 1 } else { 2 })
+        .message
+        .message_object;
     let submission = NewSubmission {
         id: uuid::Uuid::from_u128(2).into(),
         mail_account_id: &account,
@@ -494,21 +503,16 @@ async fn assert_submission(
     Ok(())
 }
 
-fn import_input(creation_id: &str, message: NewMessage, mailbox_id: &str) -> ImportEmailInput {
+fn import_input(
+    creation_id: &str,
+    delivery: MessageDelivery,
+    mailbox_id: &str,
+) -> ImportEmailInput {
     ImportEmailInput {
+        message: delivery.message,
         creation_id: creation_id.to_owned(),
-        assigned_id: message.id,
-        blob_id: message.message_object,
         mailbox_ids: vec![mailbox_id.to_owned()],
         keywords: Vec::new(),
-        size: message.size,
-        received_at: message.received_at,
-        subject: message.subject,
-        header_message_id: message.header_message_id,
-        references: message.references,
-        headers: message.headers,
-        imap_metadata: message.imap_metadata,
-        sent_date: message.sent_date,
     }
 }
 
@@ -524,7 +528,7 @@ async fn seed_upload_for_case(
     db.record_upload(
         instance,
         account,
-        &message(3, 3).message_object,
+        &message(3, 3).message.message_object,
         100,
         "message/rfc822",
         NOW - UPLOAD_RETENTION_SECONDS,
@@ -556,8 +560,8 @@ async fn submission_preflight_counts_only_admitted_additions()
         },
         NOW,
     );
-    let first = message(1, 1).message_object;
-    let other = message(2, 2).message_object;
+    let first = message(1, 1).message.message_object;
+    let other = message(2, 2).message.message_object;
 
     batch.check(&db, &first, 100, 100).await?;
     assert!(matches!(

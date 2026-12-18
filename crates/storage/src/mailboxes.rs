@@ -180,3 +180,32 @@ impl InstanceDatabases {
 fn invalid() -> sqlx::Error {
     sqlx::Error::Protocol("invalid value in the instance database".into())
 }
+
+/// Takes the UIDVALIDITY of a Mailbox about to be created, above every one the Mail Account used.
+///
+/// Returns `None`, leaving the caller to report a conflict, if another write took one since
+/// `last_uid_validity` was read.
+pub(crate) async fn next_uid_validity(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    mail_account_id: &str,
+    last_uid_validity: &mut i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    let now = sqlx::query_scalar::<_, i64>("SELECT unixepoch()")
+        .fetch_one(&mut **transaction)
+        .await?;
+    let next = now.max(*last_uid_validity + 1).max(1);
+    let updated = sqlx::query(
+        "UPDATE mail_accounts SET last_uid_validity = ?
+         WHERE id = ? AND last_uid_validity = ?",
+    )
+    .bind(next)
+    .bind(mail_account_id)
+    .bind(*last_uid_validity)
+    .execute(&mut **transaction)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(None);
+    }
+    *last_uid_validity = next;
+    Ok(Some(next))
+}

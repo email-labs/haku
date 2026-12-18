@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageStorage, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageDelivery,
+    MessageStorage, NewMessage,
 };
 use serde_json::{Value, json};
 
@@ -66,18 +67,20 @@ impl Fixture {
             .deliver_message(
                 instance(),
                 &address()?,
-                &NewMessage {
-                    id: MessageId::from(uuid::Uuid::from_u128(id)),
-                    message_object: key,
+                &MessageDelivery {
+                    message: NewMessage {
+                        id: MessageId::from(uuid::Uuid::from_u128(id)),
+                        message_object: key,
+                        imap_metadata: haku_core::message::ImapMetadata::default(),
+                        size: u64::try_from(bytes.len())?,
+                        received_at,
+                        subject: Some(subject.to_owned()),
+                        header_message_id: Some(format!("{id}@outside.test")),
+                        references: Vec::new(),
+                        headers: Vec::new(),
+                        sent_date: None,
+                    },
                     fingerprint: DeliveryFingerprint::of(bytes.as_bytes()),
-                    imap_metadata: haku_core::message::ImapMetadata::default(),
-                    size: u64::try_from(bytes.len())?,
-                    received_at,
-                    subject: Some(subject.to_owned()),
-                    header_message_id: Some(format!("{id}@outside.test")),
-                    references: Vec::new(),
-                    headers: Vec::new(),
-                    sent_date: None,
                 },
                 StorageLimits::default(),
             )

@@ -10,7 +10,7 @@ use sqlx::{Connection, SqliteConnection, types::Json};
 
 use super::jmap::log_submission_change;
 use crate::{
-    InstanceDatabases, InstanceId, NewMessage, RecordSubmissionError,
+    InstanceDatabases, InstanceId, MessageDelivery, RecordSubmissionError,
     delivery::{insert_into_inbox, read_snapshot},
     mail_account_write::{Attempt, ChangeKind},
 };
@@ -75,7 +75,7 @@ pub struct StatusChange<'a> {
     /// Statuses by envelope position.
     pub recipients: &'a [(u32, RecipientDelivery)],
     /// Notices by envelope position. One that was written before is skipped.
-    pub notices: &'a [(u32, NewMessage)],
+    pub notices: &'a [(u32, MessageDelivery)],
 }
 
 /// What an applied Submission status changed for clients.
@@ -210,13 +210,13 @@ async fn store_notice(
     mail_account: &str,
     submission_id: &str,
     position: u32,
-    notice: &NewMessage,
+    notice: &MessageDelivery,
 ) -> Result<bool, sqlx::Error> {
     let first = sqlx::query(
         "UPDATE submission_recipients SET notice_email_id = ?
          WHERE submission_id = ? AND position = ? AND notice_email_id IS NULL",
     )
-    .bind(notice.id.to_string())
+    .bind(notice.message.id.to_string())
     .bind(submission_id)
     .bind(position)
     .execute(&mut **tx)
@@ -226,7 +226,7 @@ async fn store_notice(
     if !first {
         return Ok(false);
     }
-    let Some(snapshot) = read_snapshot(tx, mail_account, notice).await? else {
+    let Some(snapshot) = read_snapshot(tx, mail_account, &notice.message).await? else {
         return Err(sqlx::Error::RowNotFound);
     };
     let Some(mut change) = snapshot.begin_change(tx).await? else {
