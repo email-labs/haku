@@ -1286,6 +1286,7 @@ impl Fixture {
             ),
             routing_revision: tokio::sync::watch::channel(Uuid::nil()).0,
             mail_changes: tokio::sync::broadcast::channel(8).0,
+            storage_quotas: crate::storage_quotas::StorageQuotaLookup::Registry(scoped.clone()),
             registry: scoped,
             databases: InstanceDatabases::new(directory.path().to_path_buf()),
             message_storage: MessageStorage::new(directory.path().join("messages")),

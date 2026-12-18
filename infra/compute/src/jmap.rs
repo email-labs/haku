@@ -20,8 +20,8 @@ use std::sync::Arc;
 use axum::{
     Json,
     body::{Body, to_bytes},
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{FromRequestParts, Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use base64::Engine;
@@ -49,10 +49,21 @@ pub(crate) const LIMITS: Limits = Limits::DEFAULT;
 
 /// The mail account a request signed in as.
 #[derive(Clone, Debug)]
-struct SignedIn {
+pub(crate) struct SignedIn {
     instance_id: InstanceId,
     mail_account_id: MailAccountId,
     address: EmailAddress,
+}
+
+impl FromRequestParts<Arc<Compute>> for SignedIn {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        compute: &Arc<Compute>,
+    ) -> Result<Self, Self::Rejection> {
+        sign_in(compute, &parts.headers).await
+    }
 }
 
 pub(crate) async fn session(
@@ -129,6 +140,7 @@ async fn api_for(
         compute: Some(compute),
         databases: &compute.databases,
         message_storage: &compute.message_storage,
+        storage_quotas: &compute.storage_quotas,
         registry: Some(&compute.registry),
         instance_id: signed_in.instance_id,
         mail_account_id: &signed_in.mail_account_id,
@@ -225,36 +237,9 @@ pub(crate) async fn download(
 pub(crate) async fn upload(
     State(compute): State<Arc<Compute>>,
     Path(account_id): Path<String>,
+    signed_in: SignedIn,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response, Response> {
-    let signed_in = sign_in(&compute, &headers).await?;
-    upload_for(
-        &compute,
-        &signed_in,
-        &account_id,
-        &headers,
-        body,
-        async || {
-            crate::delivery::storage_limits(
-                &compute.registry,
-                signed_in.instance_id,
-                &signed_in.address,
-            )
-            .await
-        },
-    )
-    .await
-}
-
-async fn upload_for(
-    compute: &Compute,
-    signed_in: &SignedIn,
-    account_id: &str,
-    headers: &HeaderMap,
-    body: Body,
-    load_storage_limits: impl AsyncFnOnce()
-        -> Result<haku_core::storage_quota::StorageLimits, StatusCode>,
 ) -> Result<Response, Response> {
     if account_id != signed_in.mail_account_id.as_str() {
         return Err(StatusCode::NOT_FOUND.into_response());
@@ -269,7 +254,7 @@ async fn upload_for(
                 "the upload exceeds the server's maxConcurrentUpload limit",
             )
         })?;
-    if declared_content_length(headers).is_some_and(|len| len > LIMITS.max_size_upload) {
+    if declared_content_length(&headers).is_some_and(|len| len > LIMITS.max_size_upload) {
         return Err(upload_too_large());
     }
     let limit = usize::try_from(LIMITS.max_size_upload).unwrap_or(usize::MAX);
@@ -280,10 +265,12 @@ async fn upload_for(
     if size > LIMITS.max_size_upload {
         return Err(upload_too_large());
     }
-    let storage_limits = load_storage_limits()
+    let storage_limits = compute
+        .storage_quotas
+        .limits(signed_in.instance_id, &signed_in.address)
         .await
         .map_err(IntoResponse::into_response)?;
-    let media_type = upload_media_type(headers);
+    let media_type = upload_media_type(&headers);
     let key = compute
         .message_storage
         .put(signed_in.instance_id, &bytes)
@@ -543,6 +530,7 @@ mod tests {
     use anyhow::Context;
     use axum::{
         body::{Body, Bytes, to_bytes},
+        extract::{Path, State},
         http::{HeaderMap, HeaderValue, StatusCode, header},
         response::Response,
     };
@@ -556,7 +544,7 @@ mod tests {
 
     use super::{
         ConcurrencyLimits, LIMITS, SignedIn, api_for, attachment_disposition, basic_credentials,
-        upload_for,
+        upload,
     };
     use crate::Compute;
 
@@ -594,6 +582,7 @@ mod tests {
                     &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
                 ),
                 routing_revision: tokio::sync::watch::channel(uuid::Uuid::nil()).0,
+                storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
                 registry,
                 mail_changes,
                 databases,
@@ -676,10 +665,6 @@ mod tests {
         tokio::spawn(async move { api_for(&compute, &signed_in, &json_headers(), body).await })
     }
 
-    async fn unlimited_storage() -> Result<haku_core::storage_quota::StorageLimits, StatusCode> {
-        Ok(haku_core::storage_quota::StorageLimits::default())
-    }
-
     fn spawn_upload(
         compute: &Arc<Compute>,
         signed_in: &SignedIn,
@@ -689,13 +674,12 @@ mod tests {
         let signed_in = signed_in.clone();
         let account_id = signed_in.mail_account_id.as_str().to_owned();
         tokio::spawn(async move {
-            upload_for(
-                &compute,
-                &signed_in,
-                &account_id,
-                &HeaderMap::new(),
+            upload(
+                State(compute),
+                Path(account_id),
+                signed_in,
+                HeaderMap::new(),
                 body,
-                unlimited_storage,
             )
             .await
         })
@@ -826,13 +810,12 @@ mod tests {
             "maxConcurrentRequests",
         );
 
-        let upload_res = upload_for(
-            &harness.compute,
-            &harness.mail_account_one,
-            harness.mail_account_one.mail_account_id.as_str(),
-            &HeaderMap::new(),
+        let upload_res = upload(
+            State(Arc::clone(&harness.compute)),
+            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            harness.mail_account_one.clone(),
+            HeaderMap::new(),
             Body::from("upload ok"),
-            unlimited_storage,
         )
         .await;
         assert_eq!(unwrap_response(upload_res).status(), StatusCode::CREATED);
@@ -926,30 +909,37 @@ mod tests {
     -> anyhow::Result<()> {
         let harness = TestHarness::new().await?;
         let account_id = harness.mail_account_one.mail_account_id.as_str();
-        let upload = async |body: &'static str, limits: haku_core::storage_quota::StorageLimits| {
-            upload_for(
-                &harness.compute,
-                &harness.mail_account_one,
-                account_id,
-                &HeaderMap::new(),
-                Body::from(body),
-                async || Ok(limits),
-            )
-            .await
-        };
+        let upload_with_limits =
+            async |body: &'static str, limits: haku_core::storage_quota::StorageLimits| {
+                harness.compute.storage_quotas.set_limits(
+                    harness.mail_account_one.instance_id,
+                    &harness.mail_account_one.address,
+                    limits,
+                )?;
+                Ok::<_, anyhow::Error>(
+                    upload(
+                        State(Arc::clone(&harness.compute)),
+                        Path(account_id.to_owned()),
+                        harness.mail_account_one.clone(),
+                        HeaderMap::new(),
+                        Body::from(body),
+                    )
+                    .await,
+                )
+            };
         let instance_limit = |bytes| haku_core::storage_quota::StorageLimits {
             mail_account: None,
             instance: Some(bytes),
         };
 
-        let refused = upload("four", instance_limit(3)).await;
+        let refused = upload_with_limits("four", instance_limit(3)).await?;
         let (status, content_type, body) = read_json_response(refused).await?;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
         assert_eq!(content_type.as_deref(), Some("application/problem+json"));
         assert_eq!(body["type"], "urn:ietf:params:jmap:error:overQuota");
         assert_eq!(body["detail"], "The organization's storage is full");
 
-        let fits = upload("fit", instance_limit(3)).await;
+        let fits = upload_with_limits("fit", instance_limit(3)).await?;
         assert_eq!(unwrap_response(fits).status(), StatusCode::CREATED);
 
         // A Mail Account's limit applies to its Messages, not to its uploads.
@@ -957,7 +947,7 @@ mod tests {
             mail_account: Some(0),
             instance: None,
         };
-        let unaffected = upload("another", account_limit).await;
+        let unaffected = upload_with_limits("another", account_limit).await?;
         assert_eq!(unwrap_response(unaffected).status(), StatusCode::CREATED);
         Ok(())
     }
@@ -974,13 +964,12 @@ mod tests {
             in_flight.push((sender, handle));
         }
 
-        let overflow = upload_for(
-            &harness.compute,
-            &harness.mail_account_one,
-            harness.mail_account_one.mail_account_id.as_str(),
-            &HeaderMap::new(),
+        let overflow = upload(
+            State(Arc::clone(&harness.compute)),
+            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            harness.mail_account_one.clone(),
+            HeaderMap::new(),
             Body::from("excess"),
-            unlimited_storage,
         )
         .await;
         let (status, content_type, body) = read_json_response(overflow).await?;
@@ -1000,13 +989,12 @@ mod tests {
         .await;
         assert_eq!(unwrap_response(api_res).status(), StatusCode::OK);
         for other in [&harness.mail_account_two, &harness.other_instance] {
-            let res = upload_for(
-                &harness.compute,
-                other,
-                other.mail_account_id.as_str(),
-                &HeaderMap::new(),
+            let res = upload(
+                State(Arc::clone(&harness.compute)),
+                Path(other.mail_account_id.as_str().to_owned()),
+                other.clone(),
+                HeaderMap::new(),
                 Body::from("isolated upload"),
-                unlimited_storage,
             )
             .await;
             assert_eq!(unwrap_response(res).status(), StatusCode::CREATED);
@@ -1035,13 +1023,12 @@ mod tests {
             header::CONTENT_LENGTH,
             HeaderValue::from_str(&(LIMITS.max_size_upload + 1).to_string())?,
         );
-        let oversized = upload_for(
-            &harness.compute,
-            &harness.mail_account_one,
-            harness.mail_account_one.mail_account_id.as_str(),
-            &oversized_headers,
+        let oversized = upload(
+            State(Arc::clone(&harness.compute)),
+            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            harness.mail_account_one.clone(),
+            oversized_headers,
             Body::empty(),
-            unlimited_storage,
         )
         .await;
         let (status, _, err_body) = read_json_response(oversized).await?;

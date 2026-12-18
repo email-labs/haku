@@ -1,6 +1,5 @@
 //! JMAP Storage Quota reporting for the signed-in Mail Account.
 
-use anyhow::Context as _;
 use haku_protocol::jmap::{
     changes::ChangesArguments,
     query::GetArguments,
@@ -8,7 +7,6 @@ use haku_protocol::jmap::{
     set::resolve_creation_id,
     state::State,
 };
-use haku_storage::{InstanceDatabases, InstanceId, MailAccountId};
 use serde_json::{Map, Value, json};
 
 use super::{Reader, get_response, properties, select, server_fail_caused_by};
@@ -38,32 +36,6 @@ struct StorageQuota {
 }
 
 impl StorageQuota {
-    async fn read(
-        databases: &InstanceDatabases,
-        registry: Option<&sqlx::PgPool>,
-        instance_id: InstanceId,
-        mail_account_id: &MailAccountId,
-    ) -> anyhow::Result<Self> {
-        let snapshot = databases
-            .mail_account_storage_snapshot(instance_id, mail_account_id)
-            .await
-            .context("cannot read the Mail Account's storage usage")?;
-        let limit = match registry {
-            Some(registry) => {
-                crate::storage_quotas::limits(registry, instance_id, &snapshot.address)
-                    .await
-                    .context("cannot read the Mail Account's storage limit")?
-                    .mail_account
-            }
-            None => None,
-        };
-        Ok(Self {
-            counter: State::new(snapshot.change_counter),
-            used: snapshot.used.min(MAX_UNSIGNED_INT),
-            hard_limit: limit.unwrap_or(MAX_UNSIGNED_INT).min(MAX_UNSIGNED_INT),
-        })
-    }
-
     fn state(self) -> String {
         // Registry limit changes do not advance the Instance Database's Change Counter.
         format!("{}-{}-{}", self.counter, self.used, self.hard_limit)
@@ -92,18 +64,23 @@ impl StorageQuota {
 
 impl Reader<'_> {
     async fn read_storage_quota(&self) -> Result<StorageQuota, MethodError> {
-        StorageQuota::read(
-            self.databases,
-            self.registry,
-            self.instance_id,
-            self.mail_account_id,
-        )
-        .await
-        .map_err(|cause| {
-            server_fail_caused_by(
-                "cannot read Mail Account storage quota",
-                format!("{cause:#}"),
-            )
+        let snapshot = self
+            .databases
+            .mail_account_storage_snapshot(self.instance_id, self.mail_account_id)
+            .await
+            .map_err(|cause| {
+                server_fail_caused_by("cannot read the Mail Account's storage usage", cause)
+            })?;
+        let limit = self
+            .storage_quotas
+            .limits(self.instance_id, &snapshot.address)
+            .await
+            .map_err(|_status| MethodError::new(MethodErrorKind::ServerFail))?
+            .mail_account;
+        Ok(StorageQuota {
+            counter: State::new(snapshot.change_counter),
+            used: snapshot.used.min(MAX_UNSIGNED_INT),
+            hard_limit: limit.unwrap_or(MAX_UNSIGNED_INT).min(MAX_UNSIGNED_INT),
         })
     }
 

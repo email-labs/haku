@@ -46,7 +46,10 @@ pub(crate) async fn check_recipient(
             storage_limits: StorageLimits::default(),
         }));
     };
-    let limits = storage_limits(&compute.registry, instance_id, &request.address).await?;
+    let limits = compute
+        .storage_quotas
+        .limits(instance_id, &request.address)
+        .await?;
     let now =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     let estimate = compute
@@ -75,16 +78,6 @@ pub(crate) async fn check_recipient(
         instance_id: Some(instance_id.into()),
         storage_limits,
     }))
-}
-
-pub(crate) async fn storage_limits(
-    registry: &sqlx::PgPool,
-    instance_id: InstanceId,
-    address: &EmailAddress,
-) -> Result<StorageLimits, StatusCode> {
-    crate::storage_quotas::limits(registry, instance_id, address)
-        .await
-        .map_err(|cause| internal_error_caused_by("cannot read storage quota limits", cause))
 }
 
 /// A failed inbound delivery and its response to Edge.
@@ -467,6 +460,7 @@ pub(crate) mod tests {
                 &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
             ),
             routing_revision: tokio::sync::watch::channel(uuid::Uuid::nil()).0,
+            storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
             registry,
             mail_changes,
             databases,
@@ -1049,6 +1043,8 @@ pub(crate) mod tests {
                 .max_connections(1)
                 .connect(&url)
                 .await?;
+            compute.storage_quotas =
+                crate::storage_quotas::StorageQuotaLookup::Registry(compute.registry.clone());
             sqlx::raw_sql(
                 "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
                  CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",

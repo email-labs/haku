@@ -126,7 +126,7 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .bind(uuid::Uuid::from_u128(8))
         .execute(&registry)
         .await?;
-    fixture.registry = Some(registry.clone());
+    fixture.storage_quotas = crate::storage_quotas::StorageQuotaLookup::Registry(registry.clone());
     let account = fixture.account();
     let using = using_storage_quota();
     let replies = fixture

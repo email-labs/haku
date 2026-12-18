@@ -295,17 +295,11 @@ impl Reader<'_> {
         &self,
         has_creates: bool,
     ) -> Result<haku_core::storage_quota::StorageLimits, MethodError> {
-        let Some(registry) = self.registry.filter(|_| has_creates) else {
+        if !has_creates {
             return Ok(haku_core::storage_quota::StorageLimits::default());
-        };
-        let address = self
-            .databases
-            .mail_account_address(self.instance_id, self.mail_account_id)
-            .await
-            .map_err(|cause| {
-                server_fail_caused_by("cannot read the Mail Account address", cause)
-            })?;
-        crate::delivery::storage_limits(registry, self.instance_id, &address)
+        }
+        self.storage_quotas
+            .limits_by_id(self.databases, self.instance_id, self.mail_account_id)
             .await
             .map_err(|_status| MethodError::new(MethodErrorKind::ServerFail))
     }

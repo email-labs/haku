@@ -57,6 +57,7 @@ const MAX_MAIL_PASSWORD_LENGTH: usize = 1024;
 const MAIL_PASSWORD_SALT_LENGTH: usize = 16;
 
 struct Compute {
+    storage_quotas: storage_quotas::StorageQuotaLookup,
     registry: sqlx::PgPool,
     routing_revision: tokio::sync::watch::Sender<uuid::Uuid>,
     mail_changes: tokio::sync::broadcast::Sender<InstanceId>,
@@ -116,6 +117,7 @@ async fn main() -> Result<()> {
             uuid::Uuid::from_bytes(routing_revision),
         ),
         mail_changes: changes::listen(registry.clone()),
+        storage_quotas: storage_quotas::StorageQuotaLookup::Registry(registry.clone()),
         registry,
         message_storage: MessageStorage::new(message_directory),
         test_message_storage: MessageStorage::new(test_message_directory),

@@ -22,14 +22,14 @@ use haku_contract::{
     SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags,
     SubscribeMailboxRequest, SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
 };
-use haku_core::{message::MessageId, storage_quota::StorageLimits};
+use haku_core::message::MessageId;
 use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
 
 use crate::{
     Compute,
     access::{ACCESS_BODY_LIMIT, parse_access},
     changes,
-    delivery::{MessageMetadata, new_message_id, received_at, storage_limits},
+    delivery::{MessageMetadata, new_message_id, received_at},
     internal_error, internal_error_caused_by, write_conflict_caused_by,
 };
 
@@ -102,7 +102,7 @@ async fn read_mail_account_storage_quota(
         .await
         .map_err(|cause| internal_error_caused_by("cannot read mail account storage usage", cause))?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let limits = storage_limits(&compute.registry, instance_id, &address).await?;
+    let limits = compute.storage_quotas.limits(instance_id, &address).await?;
     Ok(Json(MailAccountStorageQuotaResponse {
         usage_bytes,
         limit_bytes: limits.mail_account,
@@ -258,25 +258,13 @@ pub(crate) async fn copy_messages(
     State(compute): State<Arc<Compute>>,
     request: JsonRequest<TransferMessagesRequest>,
 ) -> Result<Json<TransferOutcome>, StatusCode> {
-    copy_for(&compute, request, async |instance_id, mail_account_id| {
-        mail_account_storage_limits(&compute, instance_id, mail_account_id).await
-    })
-    .await
-}
-
-/// Copies Messages, checking the Messages the copy adds against the loaded limits.
-async fn copy_for(
-    compute: &Compute,
-    request: JsonRequest<TransferMessagesRequest>,
-    load_storage_limits: impl AsyncFnOnce(
-        InstanceId,
-        &MailAccountId,
-    ) -> Result<StorageLimits, StatusCode>,
-) -> Result<Json<TransferOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
     let fallback_ids = fallback_message_ids(request.uids.len())?;
-    let storage_limits = load_storage_limits(instance_id, &mail_account_id).await?;
+    let storage_limits = compute
+        .storage_quotas
+        .limits_by_id(&compute.databases, instance_id, &mail_account_id)
+        .await?;
     let now =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     let outcome = compute
@@ -293,7 +281,7 @@ async fn copy_for(
         )
         .await
         .map_err(|cause| write_mail_error("cannot transfer messages", &cause))?;
-    transfer_response(compute, instance_id, outcome).await
+    transfer_response(&compute, instance_id, outcome).await
 }
 
 pub(crate) async fn move_messages(
@@ -386,41 +374,6 @@ pub(crate) async fn append_message(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<AppendOutcome>, StatusCode> {
-    append_for(
-        &compute,
-        headers,
-        body,
-        async |instance_id, mail_account_id| {
-            mail_account_storage_limits(&compute, instance_id, mail_account_id).await
-        },
-    )
-    .await
-}
-
-/// Reads the Platform Registry's Storage Quota limits for a Mail Account and its Instance.
-async fn mail_account_storage_limits(
-    compute: &Compute,
-    instance_id: InstanceId,
-    mail_account_id: &MailAccountId,
-) -> Result<StorageLimits, StatusCode> {
-    let address = compute
-        .databases
-        .mail_account_address(instance_id, mail_account_id)
-        .await
-        .map_err(|cause| internal_error_caused_by("cannot read the Mail Account address", cause))?;
-    storage_limits(&compute.registry, instance_id, &address).await
-}
-
-async fn append_for(
-    compute: &Compute,
-    headers: HeaderMap,
-    body: Body,
-    load_storage_limits: impl AsyncFnOnce(
-        InstanceId,
-        &MailAccountId,
-    )
-        -> Result<haku_core::storage_quota::StorageLimits, StatusCode>,
-) -> Result<Json<AppendOutcome>, StatusCode> {
     let request = parse_append_header(&headers)?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
     let limit = usize::try_from(compute.max_message_size).unwrap_or(usize::MAX);
@@ -437,7 +390,10 @@ async fn append_for(
     {
         return Ok(Json(AppendOutcome::MailboxNotFound));
     }
-    let storage_limits = load_storage_limits(instance_id, &mail_account_id).await?;
+    let storage_limits = compute
+        .storage_quotas
+        .limits_by_id(&compute.databases, instance_id, &mail_account_id)
+        .await?;
     let now =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     let received_at = request.received_at.unwrap_or(now);
@@ -629,10 +585,24 @@ mod tests {
     use tokio::sync::broadcast;
 
     use super::{
-        append_for, copy_for, create_mailbox, expunge_mailbox, move_messages, search_mailbox,
-        store_flags,
+        append_message, copy_messages, create_mailbox, expunge_mailbox, move_messages,
+        search_mailbox, store_flags,
     };
     use crate::Compute;
+
+    const ADDRESS: &str = "imap@example.test";
+
+    fn configure_limits(
+        compute: &Compute,
+        access: &MailAccountAccess,
+        limits: StorageLimits,
+    ) -> anyhow::Result<()> {
+        compute.storage_quotas.set_limits(
+            InstanceId::from(uuid::Uuid::parse_str(&access.instance_id)?),
+            &ADDRESS.parse()?,
+            limits,
+        )
+    }
 
     async fn test_compute() -> anyhow::Result<(tempfile::TempDir, Arc<Compute>, MailAccountAccess)>
     {
@@ -641,7 +611,7 @@ mod tests {
         tokio::fs::create_dir_all(dir.path().join("instances")).await?;
         let message_storage = MessageStorage::new(dir.path().join("messages"));
         let instance_id = InstanceId::from(uuid::Uuid::from_u128(42));
-        let address: EmailAddress = "imap@example.test".parse()?;
+        let address: EmailAddress = ADDRESS.parse()?;
         databases
             .create_mail_account(instance_id, &address, "hash")
             .await?;
@@ -660,6 +630,7 @@ mod tests {
                 &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
             ),
             routing_revision: tokio::sync::watch::channel(uuid::Uuid::nil()).0,
+            storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
             registry,
             mail_changes,
             databases,
@@ -687,22 +658,22 @@ mod tests {
         Date: Fri, 4 Dec 2026 10:00:00 +0000\r\n\r\nHello\r\n";
 
     async fn copy_with_limits(
-        compute: &Compute,
+        compute: &Arc<Compute>,
         access: &MailAccountAccess,
         source_mailbox_id: &str,
         destination_name: &str,
         uid: Uid,
         limits: StorageLimits,
     ) -> anyhow::Result<TransferOutcome> {
-        let Json(outcome) = copy_for(
-            compute,
+        configure_limits(compute, access, limits)?;
+        let Json(outcome) = copy_messages(
+            State(Arc::clone(compute)),
             Ok(Json(TransferMessagesRequest {
                 mail_account: access.clone(),
                 source_mailbox_id: source_mailbox_id.to_owned(),
                 destination_name: destination_name.to_owned(),
                 uids: vec![uid],
             })),
-            async |_, _| Ok(limits),
         )
         .await
         .map_err(|status| anyhow::anyhow!("copy failed: {status}"))?;
@@ -710,7 +681,7 @@ mod tests {
     }
 
     async fn append_with_limits(
-        compute: &Compute,
+        compute: &Arc<Compute>,
         access: &MailAccountAccess,
         limits: haku_core::storage_quota::StorageLimits,
     ) -> anyhow::Result<AppendOutcome> {
@@ -726,11 +697,11 @@ mod tests {
             APPEND_REQUEST_HEADER,
             HeaderValue::from_str(&BASE64.encode(serde_json::to_vec(&meta)?))?,
         );
-        let Json(outcome) = append_for(
-            compute,
+        configure_limits(compute, access, limits)?;
+        let Json(outcome) = append_message(
+            State(Arc::clone(compute)),
             headers,
             Body::from(SAMPLE_MESSAGE),
-            async |_, _| Ok(limits),
         )
         .await
         .map_err(|status| anyhow::anyhow!("append failed: {status}"))?;

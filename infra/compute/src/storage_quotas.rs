@@ -5,14 +5,86 @@ use std::sync::Arc;
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{StorageUsageRequest, StorageUsageResponse};
 use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
-use haku_storage::InstanceId;
+use haku_storage::{InstanceDatabases, InstanceId, MailAccountId};
 use uuid::Uuid;
 
 use crate::{Compute, internal_error, internal_error_caused_by};
 
-/// Resolves the effective Mail Account limit, an override or else the Instance default, and the
-/// Instance limit for a routed address.
-pub(crate) async fn limits(
+/// Resolves effective Storage Quota limits for routed Mail Accounts.
+#[derive(Debug)]
+pub(crate) enum StorageQuotaLookup {
+    /// Reads the current limit values from the Platform Registry.
+    Registry(sqlx::PgPool),
+    /// Supplies configured limits without a Platform Registry in tests.
+    #[cfg(test)]
+    InMemory(std::sync::Mutex<std::collections::HashMap<(InstanceId, String), StorageLimits>>),
+}
+
+impl StorageQuotaLookup {
+    /// Reads the Mail Account override or Instance default, and the Instance limit.
+    pub(crate) async fn limits(
+        &self,
+        instance_id: InstanceId,
+        address: &EmailAddress,
+    ) -> Result<StorageLimits, StatusCode> {
+        match self {
+            Self::Registry(registry) => registry_limits(registry, instance_id, address)
+                .await
+                .map_err(|cause| {
+                    internal_error_caused_by("cannot read storage quota limits", cause)
+                }),
+            #[cfg(test)]
+            Self::InMemory(limits) => Ok(limits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(instance_id, address.as_str().to_owned()))
+                .copied()
+                .unwrap_or_default()),
+        }
+    }
+
+    /// Reads limits when the caller identifies the Mail Account by its Instance Database ID.
+    pub(crate) async fn limits_by_id(
+        &self,
+        databases: &InstanceDatabases,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+    ) -> Result<StorageLimits, StatusCode> {
+        let address = databases
+            .mail_account_address(instance_id, mail_account_id)
+            .await
+            .map_err(|cause| {
+                internal_error_caused_by("cannot read the Mail Account address", cause)
+            })?;
+        self.limits(instance_id, &address).await
+    }
+
+    /// Creates an in-memory lookup that returns unlimited Storage Quotas until configured.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        Self::InMemory(std::sync::Mutex::default())
+    }
+
+    /// Updates both limits for a routed Mail Account in a test.
+    #[cfg(test)]
+    pub(crate) fn set_limits(
+        &self,
+        instance_id: InstanceId,
+        address: &EmailAddress,
+        value: StorageLimits,
+    ) -> anyhow::Result<()> {
+        let Self::InMemory(limits) = self else {
+            anyhow::bail!("test limits require the in-memory lookup");
+        };
+        limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((instance_id, address.as_str().to_owned()), value);
+        Ok(())
+    }
+}
+
+async fn registry_limits(
     registry: &sqlx::PgPool,
     instance_id: InstanceId,
     address: &EmailAddress,
@@ -86,12 +158,13 @@ pub(crate) async fn usage(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
+    use axum::http::StatusCode;
     use haku_core::email_address::EmailAddress;
     use haku_storage::InstanceId;
     use sqlx::postgres::PgPoolOptions;
     use uuid::Uuid;
 
-    use super::limits;
+    use super::StorageQuotaLookup;
 
     #[tokio::test]
     async fn limits_resolve_overrides_over_the_instance_default() -> Result<()> {
@@ -127,10 +200,16 @@ mod tests {
         .execute(&registry)
         .await?;
         let instance_id = InstanceId::from(instance);
+        let lookup = StorageQuotaLookup::Registry(registry.clone());
         let resolve = |address: &str| {
-            let registry = registry.clone();
+            let lookup = &lookup;
             let address = address.parse::<EmailAddress>();
-            async move { Ok::<_, anyhow::Error>(limits(&registry, instance_id, &address?).await?) }
+            async move {
+                lookup
+                    .limits(instance_id, &address?)
+                    .await
+                    .map_err(|status| anyhow::anyhow!("limits lookup failed: {status}"))
+            }
         };
 
         let inherited = resolve("plain@example.test").await?;
@@ -150,6 +229,14 @@ mod tests {
         .await?;
         let unlimited = resolve("plain@example.test").await?;
         assert_eq!((unlimited.mail_account, unlimited.instance), (None, None));
+
+        let missing = lookup
+            .limits(
+                InstanceId::from(Uuid::from_u128(8)),
+                &"plain@example.test".parse()?,
+            )
+            .await;
+        assert_eq!(missing, Err(StatusCode::INTERNAL_SERVER_ERROR));
         Ok(())
     }
 }
