@@ -6,8 +6,8 @@ use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{
     AuthenticateMailAccountRequest, AuthenticateMailAccountResponse, ListMailboxesRequest,
-    ListMailboxesResponse, MailAccountAccess, MailboxContents, MailboxMessage, ReadMailboxRequest,
-    ReadMailboxResponse, ReadMessageRequest,
+    ListMailboxesResponse, MailAccountAccess, ReadMailboxRequest, ReadMailboxResponse,
+    ReadMessageRequest,
 };
 use haku_core::email_address::EmailAddress;
 use haku_storage::{InstanceId, MailAccountId};
@@ -95,27 +95,7 @@ pub(crate) async fn read_mailbox(
         .mailbox_contents(instance_id, &mail_account_id, &request.name)
         .await
         .map_err(|cause| internal_error_caused_by("cannot read a mailbox", cause))?;
-    Ok(Json(ReadMailboxResponse {
-        mailbox: contents.map(|contents| MailboxContents {
-            id: contents.id,
-            uid_validity: contents.uid_validity,
-            uid_next: contents.uid_next,
-            change_counter: contents.change_counter,
-            messages: contents
-                .messages
-                .into_iter()
-                .map(|entry| MailboxMessage {
-                    uid: entry.uid,
-                    size: entry.size,
-                    received_at: entry.received_at,
-                    deleted: entry.deleted,
-                    keywords: entry.keywords,
-                    envelope: entry.envelope,
-                    body_structure: entry.body_structure,
-                })
-                .collect(),
-        }),
-    }))
+    Ok(Json(ReadMailboxResponse { mailbox: contents }))
 }
 
 /// Returns the stored message as the response body.

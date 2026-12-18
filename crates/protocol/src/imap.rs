@@ -21,10 +21,12 @@ use std::{collections::VecDeque, fmt, mem, num::NonZeroU32};
 
 use haku_core::{
     imap::{
-        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
-        SubscribedMailbox,
+        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMessage,
+        MailboxMutationOutcome, MailboxSearch, StoreFlagsOutcome, SubscribedMailbox,
+        TransferOutcome,
     },
     message::Uid,
+    storage_quota::StorageQuotaScope,
 };
 use imap_codec::{
     AuthenticateDataCodec, CommandCodec, IdleDoneCodec, ResponseCodec,
@@ -50,7 +52,7 @@ use secrecy::SecretString;
 
 use fetch::FetchItems;
 pub use fetch::{Chunk, FetchResponse};
-pub use mailbox::{MailboxRead, MailboxSnapshot, MessageSummary};
+pub use mailbox::MailboxRead;
 
 /// Largest non-`APPEND` command accepted, literals included.
 pub const MAX_COMMAND_SIZE: u32 = 64 * 1024;
@@ -115,7 +117,7 @@ pub enum Authentication {
 /// A fetch the host performs one message at a time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchRequest {
-    /// The opaque mailbox ID from the selected [`MailboxSnapshot`].
+    /// The opaque mailbox ID from the selected [`MailboxContents`].
     pub mailbox_id: String,
     /// The messages to answer, in response order.
     pub messages: Vec<FetchTarget>,
@@ -131,7 +133,7 @@ pub struct FetchTarget {
     /// The message sequence number in the selected mailbox.
     pub sequence: NonZeroU32,
     /// What the snapshot knows about the message.
-    pub message: MessageSummary,
+    pub message: MailboxMessage,
 }
 
 /// Flag update requested by `STORE` or `UID STORE`.
@@ -149,22 +151,6 @@ pub struct StoreRequest {
     pub keywords: Vec<String>,
 }
 
-/// Outcome of [`Event::StoreFlags`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum StoreResult {
-    /// Flags were updated (or read if unchanged).
-    Completed {
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-        /// Resulting flags for each matching message.
-        messages: Vec<StoredMessageFlags>,
-    },
-    /// The mailbox no longer exists.
-    NotFound,
-    /// Mail data was temporarily unavailable.
-    Unavailable,
-}
-
 /// Message transfer requested by `COPY` or `MOVE`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TransferRequest {
@@ -176,32 +162,6 @@ pub struct TransferRequest {
     pub uids: Vec<Uid>,
 }
 
-/// Outcome of [`Event::CopyMessages`] or [`Event::MoveMessages`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TransferResult {
-    /// Messages were copied or moved.
-    Completed {
-        /// Destination mailbox's UIDVALIDITY.
-        destination_uid_validity: NonZeroU32,
-        /// Source UIDs transferred, in ascending UID order.
-        source_uids: Vec<Uid>,
-        /// Assigned destination UIDs, paired 1-to-1 with `source_uids`.
-        destination_uids: Vec<Uid>,
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-    },
-    /// The source mailbox no longer exists.
-    SourceNotFound,
-    /// The destination mailbox does not exist.
-    DestinationNotFound,
-    /// The Mail Account's Storage Quota was reached (`[OVERQUOTA]`).
-    MailAccountOverStorageQuota,
-    /// The Instance's Storage Quota was reached (`[OVERQUOTA]`).
-    InstanceOverStorageQuota,
-    /// Mail data was temporarily unavailable.
-    Unavailable,
-}
-
 /// Expunge requested by `EXPUNGE`, `UID EXPUNGE` or `CLOSE`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpungeRequest {
@@ -209,22 +169,6 @@ pub struct ExpungeRequest {
     pub mailbox_id: String,
     /// Optional UID filter (`UID EXPUNGE`).
     pub uids: Option<Vec<Uid>>,
-}
-
-/// Outcome of [`Event::ExpungeMailbox`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ExpungeResult {
-    /// Expunge completed.
-    Completed {
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-        /// UIDs permanently removed, in ascending UID order.
-        expunged_uids: Vec<Uid>,
-    },
-    /// The mailbox no longer exists.
-    NotFound,
-    /// Mail data was temporarily unavailable.
-    Unavailable,
 }
 
 /// Message upload requested by `APPEND`.
@@ -240,40 +184,6 @@ pub struct AppendRequest {
     pub keywords: Vec<String>,
     /// Raw RFC 5322 message bytes.
     pub message: Vec<u8>,
-}
-
-/// Outcome of [`Event::AppendMessage`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AppendResult {
-    /// Message was stored in the destination mailbox.
-    Appended {
-        /// Destination mailbox's UIDVALIDITY.
-        uid_validity: NonZeroU32,
-        /// Assigned UID in the destination mailbox.
-        uid: Uid,
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-        /// Stored message size in octets.
-        size: u64,
-        /// Stored internal date in seconds since the Unix epoch.
-        received_at: i64,
-        /// Whether `\Deleted` is set.
-        deleted: bool,
-        /// Stored persistent keywords.
-        keywords: Vec<String>,
-        /// Encoded IMAP envelope and body structure.
-        imap_metadata: haku_core::message::ImapMetadata,
-    },
-    /// The destination mailbox does not exist (`[TRYCREATE]`).
-    MailboxNotFound,
-    /// The message exceeded the maximum allowed size (`[TOOBIG]`).
-    MessageTooLarge,
-    /// The Mail Account's Storage Quota was reached (`[OVERQUOTA]`).
-    MailAccountOverStorageQuota,
-    /// The Instance's Storage Quota was reached (`[OVERQUOTA]`).
-    InstanceOverStorageQuota,
-    /// Mail data was temporarily unavailable.
-    Unavailable,
 }
 
 /// Search requested by `SEARCH` or `UID SEARCH`.
@@ -365,13 +275,13 @@ pub struct Session {
 
 #[derive(Debug)]
 struct Selected {
-    snapshot: MailboxSnapshot,
+    snapshot: MailboxContents,
     name: String,
     read_only: bool,
 }
 
 impl Selected {
-    fn copy_entries(&self, source_uids: &[Uid], destination_uids: &[Uid]) -> Vec<MessageSummary> {
+    fn copy_entries(&self, source_uids: &[Uid], destination_uids: &[Uid]) -> Vec<MailboxMessage> {
         source_uids
             .iter()
             .zip(destination_uids)
@@ -390,13 +300,13 @@ impl Selected {
 
     fn append_transferred(
         &mut self,
-        entries: Vec<MessageSummary>,
+        entries: Vec<MailboxMessage>,
         destination_uids: &[Uid],
     ) -> String {
         self.snapshot.messages.extend(entries);
         if let Some(last_uid) = destination_uids.last() {
             self.snapshot.uid_next =
-                NonZeroU32::new(last_uid.get().saturating_add(1)).unwrap_or(self.snapshot.uid_next);
+                Uid::new(last_uid.get().saturating_add(1)).unwrap_or(self.snapshot.uid_next);
         }
         format!("* {} EXISTS", self.snapshot.messages.len())
     }
@@ -784,26 +694,27 @@ impl Session {
     }
 
     /// Answers the pending [`Event::StoreFlags`].
-    pub fn flags_stored(&mut self, result: StoreResult) {
+    ///
+    /// Pass `None` if mail data is temporarily unavailable.
+    pub fn flags_stored(&mut self, result: Option<StoreFlagsOutcome>) {
         let State::AwaitingStore { tag, uid, silent } =
             mem::replace(&mut self.state, State::Command)
         else {
             return;
         };
-        let (change_counter, messages) = match result {
-            StoreResult::Completed {
-                change_counter,
-                messages,
-            } => (change_counter, messages),
-            StoreResult::NotFound => {
-                self.reply(format!("{tag} NO [NONEXISTENT] No such mailbox"));
-                return;
-            }
-            StoreResult::Unavailable => {
-                self.unavailable(&tag);
-                return;
-            }
+        let Some(StoreFlagsOutcome {
+            found,
+            change_counter,
+            messages,
+        }) = result
+        else {
+            self.unavailable(&tag);
+            return;
         };
+        if !found {
+            self.reply(format!("{tag} NO [NONEXISTENT] No such mailbox"));
+            return;
+        }
         let mut replies = Vec::new();
         if let Some(selected) = &mut self.selected {
             selected.snapshot.change_counter = change_counter;
@@ -837,7 +748,9 @@ impl Session {
     }
 
     /// Answers the pending [`Event::CopyMessages`].
-    pub fn messages_copied(&mut self, result: TransferResult) {
+    ///
+    /// Pass `None` if mail data is temporarily unavailable.
+    pub fn messages_copied(&mut self, result: Option<TransferOutcome>) {
         let State::AwaitingCopy {
             tag,
             destination_name,
@@ -846,12 +759,12 @@ impl Session {
             return;
         };
         match result {
-            TransferResult::Completed {
+            Some(TransferOutcome::Completed {
                 destination_uid_validity,
                 source_uids,
                 destination_uids,
                 change_counter,
-            } => {
+            }) => {
                 let exists_line = self.selected.as_mut().and_then(|selected| {
                     if selected.name != destination_name || destination_uids.is_empty() {
                         return None;
@@ -873,24 +786,26 @@ impl Session {
                     ));
                 }
             }
-            TransferResult::SourceNotFound => {
+            Some(TransferOutcome::SourceNotFound) => {
                 self.reply(format!("{tag} NO [NONEXISTENT] Source mailbox missing"));
             }
-            TransferResult::DestinationNotFound => {
+            Some(TransferOutcome::DestinationNotFound) => {
                 self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
             }
-            TransferResult::MailAccountOverStorageQuota => {
+            Some(TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
             }
-            TransferResult::InstanceOverStorageQuota => {
+            Some(TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
             }
-            TransferResult::Unavailable => self.unavailable(&tag),
+            None => self.unavailable(&tag),
         }
     }
 
     /// Answers the pending [`Event::MoveMessages`].
-    pub fn messages_moved(&mut self, result: TransferResult) {
+    ///
+    /// Pass `None` if mail data is temporarily unavailable.
+    pub fn messages_moved(&mut self, result: Option<TransferOutcome>) {
         let State::AwaitingMove {
             tag,
             destination_name,
@@ -899,12 +814,12 @@ impl Session {
             return;
         };
         match result {
-            TransferResult::Completed {
+            Some(TransferOutcome::Completed {
                 destination_uid_validity,
                 source_uids,
                 destination_uids,
                 change_counter,
-            } => {
+            }) => {
                 if !source_uids.is_empty() {
                     self.reply(format!(
                         "* OK [COPYUID {destination_uid_validity} {} {}] Moved",
@@ -925,24 +840,26 @@ impl Session {
                 }
                 self.reply(format!("{tag} OK MOVE completed"));
             }
-            TransferResult::SourceNotFound => {
+            Some(TransferOutcome::SourceNotFound) => {
                 self.reply(format!("{tag} NO [NONEXISTENT] Source mailbox missing"));
             }
-            TransferResult::DestinationNotFound => {
+            Some(TransferOutcome::DestinationNotFound) => {
                 self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
             }
-            TransferResult::MailAccountOverStorageQuota => {
+            Some(TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
             }
-            TransferResult::InstanceOverStorageQuota => {
+            Some(TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
             }
-            TransferResult::Unavailable => self.unavailable(&tag),
+            None => self.unavailable(&tag),
         }
     }
 
     /// Answers the pending [`Event::ExpungeMailbox`] (for `EXPUNGE`, `UID EXPUNGE`, or `CLOSE`).
-    pub fn mailbox_expunged(&mut self, result: ExpungeResult) {
+    ///
+    /// Pass `None` if mail data is temporarily unavailable.
+    pub fn mailbox_expunged(&mut self, result: Option<ExpungeOutcome>) {
         let State::AwaitingExpunge { tag, silent_close } =
             mem::replace(&mut self.state, State::Command)
         else {
@@ -951,18 +868,19 @@ impl Session {
         if silent_close {
             self.selected = None;
             match result {
-                ExpungeResult::Completed { .. } | ExpungeResult::NotFound => {
+                Some(_) => {
                     self.reply(format!("{tag} OK CLOSE completed"));
                 }
-                ExpungeResult::Unavailable => self.unavailable(&tag),
+                None => self.unavailable(&tag),
             }
             return;
         }
         match result {
-            ExpungeResult::Completed {
+            Some(ExpungeOutcome {
+                found: true,
                 change_counter,
                 expunged_uids,
-            } => {
+            }) => {
                 if let Some(selected) = &mut self.selected {
                     selected.snapshot.change_counter = change_counter;
                     let mut lines = Vec::new();
@@ -983,22 +901,24 @@ impl Session {
                 }
                 self.reply(format!("{tag} OK EXPUNGE completed"));
             }
-            ExpungeResult::NotFound => {
+            Some(ExpungeOutcome { found: false, .. }) => {
                 self.reply(format!("{tag} NO [NONEXISTENT] No such mailbox"));
             }
-            ExpungeResult::Unavailable => self.unavailable(&tag),
+            None => self.unavailable(&tag),
         }
     }
 
     /// Answers the pending [`Event::AppendMessage`].
-    pub fn message_appended(&mut self, result: AppendResult) {
+    ///
+    /// Pass `None` if mail data is temporarily unavailable.
+    pub fn message_appended(&mut self, result: Option<AppendOutcome>) {
         let State::AwaitingAppend { tag, mailbox_name } =
             mem::replace(&mut self.state, State::Command)
         else {
             return;
         };
         match result {
-            AppendResult::Appended {
+            Some(AppendOutcome::Appended {
                 uid_validity,
                 uid,
                 change_counter,
@@ -1007,14 +927,14 @@ impl Session {
                 deleted,
                 keywords,
                 imap_metadata,
-            } => {
+            }) => {
                 let exists_line = if let Some(selected) = &mut self.selected
                     && selected.name == mailbox_name
                 {
                     selected.snapshot.change_counter = change_counter;
-                    selected.snapshot.uid_next = NonZeroU32::new(uid.get().saturating_add(1))
-                        .unwrap_or(selected.snapshot.uid_next);
-                    selected.snapshot.messages.push(MessageSummary {
+                    selected.snapshot.uid_next =
+                        Uid::new(uid.get().saturating_add(1)).unwrap_or(selected.snapshot.uid_next);
+                    selected.snapshot.messages.push(MailboxMessage {
                         uid,
                         size,
                         received_at,
@@ -1034,19 +954,19 @@ impl Session {
                     "{tag} OK [APPENDUID {uid_validity} {uid}] APPEND completed"
                 ));
             }
-            AppendResult::MailboxNotFound => {
+            Some(AppendOutcome::MailboxNotFound) => {
                 self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
             }
-            AppendResult::MessageTooLarge => {
+            Some(AppendOutcome::MessageTooLarge) => {
                 self.reply(format!("{tag} NO [TOOBIG] Message exceeds maximum size"));
             }
-            AppendResult::MailAccountOverStorageQuota => {
+            Some(AppendOutcome::OverStorageQuota(StorageQuotaScope::MailAccount)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {MAIL_ACCOUNT_STORAGE_FULL}"));
             }
-            AppendResult::InstanceOverStorageQuota => {
+            Some(AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance)) => {
                 self.reply(format!("{tag} NO [OVERQUOTA] {INSTANCE_STORAGE_FULL}"));
             }
-            AppendResult::Unavailable => self.unavailable(&tag),
+            None => self.unavailable(&tag),
         }
     }
 
@@ -1564,9 +1484,7 @@ impl Session {
             return;
         }
         let uids = uid_set.map(|set| {
-            selected
-                .snapshot
-                .resolve(set, true)
+            mailbox::resolve(&selected.snapshot, set, true)
                 .into_iter()
                 .map(|target| target.message.uid)
                 .collect()
@@ -1707,9 +1625,7 @@ impl Session {
             self.reply(format!("{tag} NO [READ-ONLY] Mailbox is read-only"));
             return;
         }
-        let uids: Vec<Uid> = selected
-            .snapshot
-            .resolve(sequence_set, uid)
+        let uids: Vec<Uid> = mailbox::resolve(&selected.snapshot, sequence_set, uid)
             .into_iter()
             .map(|target| target.message.uid)
             .collect();
@@ -1761,9 +1677,7 @@ impl Session {
             self.reply(format!("{tag} NO [TRYCREATE] No such mailbox"));
             return;
         };
-        let uids: Vec<Uid> = selected
-            .snapshot
-            .resolve(sequence_set, uid)
+        let uids: Vec<Uid> = mailbox::resolve(&selected.snapshot, sequence_set, uid)
             .into_iter()
             .map(|target| target.message.uid)
             .collect();
@@ -2014,7 +1928,7 @@ impl Session {
         self.events.push_back(Event::ReadMailbox(name));
     }
 
-    fn select(&mut self, tag: &str, name: String, snapshot: MailboxSnapshot, read_only: bool) {
+    fn select(&mut self, tag: &str, name: String, snapshot: MailboxContents, read_only: bool) {
         let exists = snapshot.messages.len();
         let flags = mailbox::mailbox_flags(&snapshot);
         self.reply(format!("* FLAGS ({flags})"));
@@ -2072,7 +1986,7 @@ impl Session {
             self.reply(format!("{tag} BAD Unsupported FETCH item"));
             return;
         };
-        let mut messages = selected.snapshot.resolve(sequence_set, uid);
+        let mut messages = mailbox::resolve(&selected.snapshot, sequence_set, uid);
         for target in &mut messages {
             target.needs_content = items.needs_content(target);
         }

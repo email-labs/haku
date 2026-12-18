@@ -2,6 +2,7 @@
 
 use haku_core::{
     email_address::EmailAddress,
+    imap::{AppendOutcome, TransferOutcome},
     message::{MessageId, Uid},
     storage_quota::{
         StorageLimits,
@@ -9,10 +10,9 @@ use haku_core::{
     },
 };
 use haku_storage::{
-    AppendMessage, AppendResult, DeliveryFingerprint, EmailImportFailure, ImportEmailInput,
-    InstanceDatabases, InstanceId, MailAccountId, MessageDelivery, NewMessage, NewSubmission,
-    RecordSubmissionError, SendingLimits, SubmissionStorageCheck, TransferOutcome,
-    UPLOAD_RETENTION_SECONDS,
+    AppendMessage, DeliveryFingerprint, EmailImportFailure, ImportEmailInput, InstanceDatabases,
+    InstanceId, MailAccountId, MessageDelivery, NewMessage, NewSubmission, RecordSubmissionError,
+    SendingLimits, SubmissionStorageCheck, UPLOAD_RETENTION_SECONDS,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -273,9 +273,10 @@ async fn append(
             .append_message(instance, account, "INBOX", &append, limits, NOW)
             .await?
         {
-            AppendResult::Appended { .. } => None,
-            AppendResult::OverStorageQuota(scope) => Some(scope),
-            AppendResult::MailboxNotFound => panic!("INBOX exists"),
+            AppendOutcome::Appended { .. } => None,
+            AppendOutcome::OverStorageQuota(scope) => Some(scope),
+            AppendOutcome::MailboxNotFound => panic!("INBOX exists"),
+            AppendOutcome::MessageTooLarge => panic!("test message fits"),
         },
     )
 }
@@ -307,8 +308,8 @@ async fn copy(
             .await?
         {
             TransferOutcome::OverStorageQuota(scope) => Some(scope),
-            TransferOutcome::Completed { changed: true, .. } => None,
-            other @ (TransferOutcome::Completed { changed: false, .. }
+            TransferOutcome::Completed { source_uids, .. } if !source_uids.is_empty() => None,
+            other @ (TransferOutcome::Completed { .. }
             | TransferOutcome::SourceNotFound
             | TransferOutcome::DestinationNotFound) => {
                 panic!("unexpected COPY outcome: {other:?}")

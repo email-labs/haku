@@ -28,6 +28,13 @@ pub struct ImapMetadata {
 #[serde(transparent)]
 pub struct Uid(NonZeroU32);
 
+/// The UIDVALIDITY under which a mailbox's UIDs hold, never zero (RFC 3501 section 2.3.1.1).
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
+#[serde(transparent)]
+pub struct UidValidity(NonZeroU32);
+
 macro_rules! uuid_identifier {
     ($name:ident) => {
         impl From<Uuid> for $name {
@@ -59,25 +66,44 @@ impl From<MessageId> for ThreadId {
     }
 }
 
-impl Uid {
-    /// Returns the UID, or `None` for zero.
-    #[must_use]
-    pub fn new(value: u32) -> Option<Self> {
-        NonZeroU32::new(value).map(Self)
-    }
+macro_rules! nonzero_identifier {
+    ($name:ident) => {
+        impl $name {
+            /// Returns the value, or `None` for zero.
+            #[must_use]
+            pub fn new(value: u32) -> Option<Self> {
+                NonZeroU32::new(value).map(Self)
+            }
 
-    /// Returns the UID as a number.
-    #[must_use]
-    pub fn get(self) -> u32 {
-        self.0.get()
-    }
+            /// Returns the value as a number.
+            #[must_use]
+            pub fn get(self) -> u32 {
+                self.0.get()
+            }
+        }
+
+        impl From<NonZeroU32> for $name {
+            fn from(value: NonZeroU32) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$name> for NonZeroU32 {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(formatter)
+            }
+        }
+    };
 }
 
-impl fmt::Display for Uid {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
+nonzero_identifier!(Uid);
+nonzero_identifier!(UidValidity);
 
 #[cfg(test)]
 mod tests {

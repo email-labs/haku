@@ -11,17 +11,21 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use haku_contract::{
-    APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AppendMessageRequest, AppendOutcome,
-    COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH,
-    DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
-    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListSubscribedMailboxesResponse,
-    MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH, MailAccountStorageQuotaRequest,
-    MailAccountStorageQuotaResponse, MailboxMutationResponse, RENAME_MAILBOX_PATH,
-    RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
-    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
-    SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
+    APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AppendMessageRequest, COPY_MESSAGES_PATH,
+    CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest,
+    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, LIST_SUBSCRIBED_MAILBOXES_PATH,
+    ListMailboxesRequest, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+    MOVE_MESSAGES_PATH, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
+    MailboxMutationResponse, RENAME_MAILBOX_PATH, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+    STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
+    StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
 };
-use haku_core::{imap::MailboxMutationOutcome, message::MessageId};
+use haku_core::{
+    imap::{
+        AppendOutcome, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome, TransferOutcome,
+    },
+    message::MessageId,
+};
 use haku_storage::{
     self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId, NewMessage,
 };
@@ -200,10 +204,10 @@ pub(crate) async fn subscribe_mailbox(
 pub(crate) async fn store_flags(
     State(compute): State<Arc<Compute>>,
     request: JsonRequest<StoreFlagsRequest>,
-) -> Result<Json<StoreFlagsResponse>, StatusCode> {
+) -> Result<Json<StoreFlagsOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
-    let result = compute
+    let (outcome, changed) = compute
         .databases
         .store_flags(
             instance_id,
@@ -216,14 +220,10 @@ pub(crate) async fn store_flags(
         )
         .await
         .map_err(|cause| write_mail_error("cannot update message flags", &cause))?;
-    if result.changed {
+    if changed {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(StoreFlagsResponse {
-        found: result.found,
-        change_counter: result.change_counter,
-        messages: result.messages,
-    }))
+    Ok(Json(outcome))
 }
 
 pub(crate) async fn copy_messages(
@@ -253,7 +253,8 @@ pub(crate) async fn copy_messages(
         )
         .await
         .map_err(|cause| write_mail_error("cannot transfer messages", &cause))?;
-    transfer_response(&compute, instance_id, outcome).await
+    publish_transfer(&compute, instance_id, &outcome).await;
+    Ok(Json(outcome))
 }
 
 pub(crate) async fn move_messages(
@@ -275,7 +276,16 @@ pub(crate) async fn move_messages(
         )
         .await
         .map_err(|cause| write_mail_error("cannot transfer messages", &cause))?;
-    transfer_response(&compute, instance_id, outcome).await
+    publish_transfer(&compute, instance_id, &outcome).await;
+    Ok(Json(outcome))
+}
+
+/// Publishes a change unless the transfer was refused or matched no Messages.
+async fn publish_transfer(compute: &Compute, instance_id: InstanceId, outcome: &TransferOutcome) {
+    if matches!(outcome, TransferOutcome::Completed { source_uids, .. } if !source_uids.is_empty())
+    {
+        changes::publish(&compute.registry, instance_id).await;
+    }
 }
 
 /// Fresh IDs for the Messages a transfer duplicates, one for each UID it names.
@@ -283,42 +293,10 @@ fn fallback_message_ids(count: usize) -> Result<Vec<MessageId>, StatusCode> {
     (0..count).map(|_| new_message_id()).collect()
 }
 
-async fn transfer_response(
-    compute: &Compute,
-    instance_id: InstanceId,
-    outcome: storage::TransferOutcome,
-) -> Result<Json<TransferOutcome>, StatusCode> {
-    let response = match outcome {
-        storage::TransferOutcome::Completed {
-            destination_uid_validity,
-            source_uids,
-            destination_uids,
-            change_counter,
-            changed,
-        } => {
-            if changed {
-                changes::publish(&compute.registry, instance_id).await;
-            }
-            TransferOutcome::Completed {
-                destination_uid_validity,
-                source_uids,
-                destination_uids,
-                change_counter,
-            }
-        }
-        storage::TransferOutcome::SourceNotFound => TransferOutcome::SourceNotFound,
-        storage::TransferOutcome::DestinationNotFound => TransferOutcome::DestinationNotFound,
-        storage::TransferOutcome::OverStorageQuota(scope) => {
-            TransferOutcome::OverStorageQuota(scope)
-        }
-    };
-    Ok(Json(response))
-}
-
 pub(crate) async fn expunge_mailbox(
     State(compute): State<Arc<Compute>>,
     request: JsonRequest<ExpungeMailboxRequest>,
-) -> Result<Json<ExpungeMailboxResponse>, StatusCode> {
+) -> Result<Json<ExpungeOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
     let result = compute
@@ -334,11 +312,7 @@ pub(crate) async fn expunge_mailbox(
     if !result.expunged_uids.is_empty() {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(ExpungeMailboxResponse {
-        found: result.found,
-        change_counter: result.change_counter,
-        expunged_uids: result.expunged_uids,
-    }))
+    Ok(Json(result))
 }
 
 pub(crate) async fn append_message(
@@ -394,39 +368,20 @@ pub(crate) async fn append_message(
                     references: metadata.references,
                     headers: metadata.headers,
                     sent_date: metadata.sent_date,
-                    imap_metadata: imap_metadata.clone(),
+                    imap_metadata,
                 },
                 deleted: request.deleted,
-                keywords: request.keywords.clone(),
+                keywords: request.keywords,
             },
             storage_limits,
             now,
         )
         .await
         .map_err(|cause| write_mail_error("cannot append message metadata", &cause))?;
-    match outcome {
-        storage::AppendResult::Appended {
-            uid_validity,
-            uid,
-            change_counter,
-        } => {
-            changes::publish(&compute.registry, instance_id).await;
-            Ok(Json(AppendOutcome::Appended {
-                uid_validity,
-                uid,
-                change_counter,
-                size,
-                received_at,
-                deleted: request.deleted,
-                keywords: request.keywords,
-                imap_metadata,
-            }))
-        }
-        storage::AppendResult::MailboxNotFound => Ok(Json(AppendOutcome::MailboxNotFound)),
-        storage::AppendResult::OverStorageQuota(scope) => {
-            Ok(Json(AppendOutcome::OverStorageQuota(scope)))
-        }
+    if matches!(outcome, AppendOutcome::Appended { .. }) {
+        changes::publish(&compute.registry, instance_id).await;
     }
+    Ok(Json(outcome))
 }
 
 pub(crate) async fn search_mailbox(
@@ -500,13 +455,14 @@ mod tests {
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
     use haku_contract::{
-        APPEND_REQUEST_HEADER, AppendMessageRequest, AppendOutcome, CreateMailboxRequest,
-        ExpungeMailboxRequest, MailAccountAccess, SearchMailboxRequest, StoreFlagsRequest,
-        TransferMessagesRequest, TransferOutcome,
+        APPEND_REQUEST_HEADER, AppendMessageRequest, CreateMailboxRequest, ExpungeMailboxRequest,
+        MailAccountAccess, SearchMailboxRequest, StoreFlagsRequest, TransferMessagesRequest,
     };
     use haku_core::{
         email_address::EmailAddress,
-        imap::{FlagUpdateMode, MailboxMutationOutcome, MailboxSearch},
+        imap::{
+            AppendOutcome, FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, TransferOutcome,
+        },
         message::Uid,
         storage_quota::StorageLimits,
     };

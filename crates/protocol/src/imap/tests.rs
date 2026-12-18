@@ -1,18 +1,17 @@
-use std::num::NonZeroU32;
-
 use haku_core::{
     imap::{
-        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
-        SubscribedMailbox,
+        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMessage,
+        MailboxMutationOutcome, MailboxSearch, StoreFlagsOutcome, StoredMessageFlags,
+        SubscribedMailbox, TransferOutcome,
     },
-    message::Uid,
+    message::{Uid, UidValidity},
+    storage_quota::StorageQuotaScope,
 };
 use secrecy::ExposeSecret;
 
 use super::{
-    AppendRequest, AppendResult, Authentication, Event, ExpungeRequest, ExpungeResult,
-    FetchRequest, MailboxRead, MailboxSnapshot, MessageSummary, SearchRequest, SearchResult,
-    Session, StoreRequest, StoreResult, TransferRequest, TransferResult,
+    AppendRequest, Authentication, Event, ExpungeRequest, FetchRequest, MailboxRead, SearchRequest,
+    SearchResult, Session, StoreRequest, TransferRequest,
 };
 
 const PLAIN: &[u8] = b"From: Ana <ana@outside.example>\r\nTo: seed@example.test\r\n\
@@ -62,8 +61,8 @@ fn next(session: &mut Session, input: &str) -> Event {
     session.next_event().expect("an event")
 }
 
-fn summary(uid: u32, size: usize) -> MessageSummary {
-    MessageSummary {
+fn summary(uid: u32, size: usize) -> MailboxMessage {
+    MailboxMessage {
         uid: Uid::new(uid).expect("UID"),
         size: u64::try_from(size).expect("size"),
         received_at: 1_796_464_800,
@@ -74,11 +73,11 @@ fn summary(uid: u32, size: usize) -> MessageSummary {
     }
 }
 
-fn snapshot() -> MailboxSnapshot {
-    MailboxSnapshot {
+fn snapshot() -> MailboxContents {
+    MailboxContents {
         id: "inbox-id".to_owned(),
-        uid_validity: NonZeroU32::new(1_700_000_000).expect("UIDVALIDITY"),
-        uid_next: NonZeroU32::new(5).expect("UIDNEXT"),
+        uid_validity: UidValidity::new(1_700_000_000).expect("UIDVALIDITY"),
+        uid_next: Uid::new(5).expect("UIDNEXT"),
         change_counter: 0,
         messages: vec![summary(2, PLAIN.len()), summary(4, MULTIPART.len())],
     }
@@ -407,9 +406,9 @@ fn uid_fetch_names_messages_by_uid_and_reports_the_uid() {
 fn uid_fetch_resolves_a_wide_range_against_sparse_messages() {
     let mut session = logged_in();
     next(&mut session, "s SELECT INBOX\r\n");
-    session.mailbox_read(MailboxRead::Found(MailboxSnapshot {
+    session.mailbox_read(MailboxRead::Found(MailboxContents {
         messages: vec![summary(2, 0), summary(4_000_000_000, 0)],
-        uid_next: NonZeroU32::new(4_000_000_001).expect("UIDNEXT"),
+        uid_next: Uid::new(4_000_000_001).expect("UIDNEXT"),
         change_counter: 0,
         ..snapshot()
     }));
@@ -545,7 +544,7 @@ fn large_message_is_borrowed_not_copied() {
     body.resize(10 * 1024 * 1024, b'x');
     let mut session = logged_in();
     next(&mut session, "s SELECT INBOX\r\n");
-    session.mailbox_read(MailboxRead::Found(MailboxSnapshot {
+    session.mailbox_read(MailboxRead::Found(MailboxContents {
         messages: vec![summary(1, body.len())],
         ..snapshot()
     }));
@@ -599,7 +598,8 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
             ],
         }
     );
-    session.flags_stored(StoreResult::Completed {
+    session.flags_stored(Some(StoreFlagsOutcome {
+        found: true,
         change_counter: 1,
         messages: vec![StoredMessageFlags {
             uid: Uid::new(2).expect("uid"),
@@ -610,7 +610,7 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
                 "$Important".to_owned(),
             ],
         }],
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* 1 FETCH (FLAGS (\\Flagged \\Seen $Important))\r\na OK STORE completed\r\n"
@@ -624,7 +624,8 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
     };
     assert!(silent.deleted);
     assert_eq!(silent.uids.len(), 2);
-    session.flags_stored(StoreResult::Completed {
+    session.flags_stored(Some(StoreFlagsOutcome {
+        found: true,
         change_counter: 2,
         messages: vec![
             StoredMessageFlags {
@@ -638,20 +639,21 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
                 keywords: Vec::new(),
             },
         ],
-    });
+    }));
     assert_eq!(drain(&mut session), "b OK STORE completed\r\n");
 
     let Event::StoreFlags(_) = next(&mut session, "c UID STORE 4 -FLAGS (\\Deleted)\r\n") else {
         panic!("expected uid store");
     };
-    session.flags_stored(StoreResult::Completed {
+    session.flags_stored(Some(StoreFlagsOutcome {
+        found: true,
         change_counter: 3,
         messages: vec![StoredMessageFlags {
             uid: Uid::new(4).expect("uid"),
             deleted: false,
             keywords: Vec::new(),
         }],
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* 2 FETCH (UID 4 FLAGS ())\r\nc OK STORE completed\r\n"
@@ -672,12 +674,12 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
             uids: vec![Uid::new(2).expect("uid"), Uid::new(4).expect("uid")],
         }
     );
-    session.messages_copied(TransferResult::Completed {
-        destination_uid_validity: NonZeroU32::new(9).expect("uidvalidity"),
+    session.messages_copied(Some(TransferOutcome::Completed {
+        destination_uid_validity: UidValidity::new(9).expect("uidvalidity"),
         source_uids: vec![Uid::new(2).expect("uid"), Uid::new(4).expect("uid")],
         destination_uids: vec![Uid::new(10).expect("uid"), Uid::new(11).expect("uid")],
         change_counter: 1,
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "a OK [COPYUID 9 2,4 10:11] COPY completed\r\n"
@@ -687,12 +689,12 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
         panic!("expected move");
     };
     assert_eq!(mv.destination_name, "Trash");
-    session.messages_moved(TransferResult::Completed {
-        destination_uid_validity: NonZeroU32::new(12).expect("uidvalidity"),
+    session.messages_moved(Some(TransferOutcome::Completed {
+        destination_uid_validity: UidValidity::new(12).expect("uidvalidity"),
         source_uids: vec![Uid::new(2).expect("uid")],
         destination_uids: vec![Uid::new(1).expect("uid")],
         change_counter: 2,
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* OK [COPYUID 12 2 1] Moved\r\n* 1 EXPUNGE\r\nb OK MOVE completed\r\n"
@@ -708,10 +710,11 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
             uids: None,
         }
     );
-    session.mailbox_expunged(ExpungeResult::Completed {
+    session.mailbox_expunged(Some(ExpungeOutcome {
+        found: true,
         change_counter: 3,
         expunged_uids: vec![Uid::new(4).expect("uid")],
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* 1 EXPUNGE\r\nc OK EXPUNGE completed\r\n"
@@ -720,10 +723,11 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
     let Event::ExpungeMailbox(_) = next(&mut session, "d CLOSE\r\n") else {
         panic!("expected close expunge");
     };
-    session.mailbox_expunged(ExpungeResult::Completed {
+    session.mailbox_expunged(Some(ExpungeOutcome {
+        found: true,
         change_counter: 4,
         expunged_uids: vec![],
-    });
+    }));
     assert_eq!(drain(&mut session), "d OK CLOSE completed\r\n");
     assert_eq!(
         replies(&mut session, "e EXPUNGE\r\n"),
@@ -829,8 +833,8 @@ fn append_and_search_commands() {
             message: b"Subject: A\r\n".to_vec(),
         }
     );
-    session.message_appended(AppendResult::Appended {
-        uid_validity: NonZeroU32::new(7).expect("uidvalidity"),
+    session.message_appended(Some(AppendOutcome::Appended {
+        uid_validity: UidValidity::new(7).expect("uidvalidity"),
         uid: Uid::new(5).expect("uid"),
         change_counter: 5,
         size: 12,
@@ -838,7 +842,7 @@ fn append_and_search_commands() {
         deleted: false,
         keywords: vec!["$seen".to_owned()],
         imap_metadata: super::message_metadata(PLAIN),
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "e OK [APPENDUID 7 5] APPEND completed\r\n"
@@ -909,12 +913,12 @@ fn copy_and_move_into_selected_mailbox_keep_snapshot_and_noop_consistent() {
     let Event::CopyMessages(_) = next(&mut session, "a COPY 1 INBOX\r\n") else {
         panic!("expected copy");
     };
-    session.messages_copied(TransferResult::Completed {
-        destination_uid_validity: NonZeroU32::new(1_700_000_000).expect("uidvalidity"),
+    session.messages_copied(Some(TransferOutcome::Completed {
+        destination_uid_validity: UidValidity::new(1_700_000_000).expect("uidvalidity"),
         source_uids: vec![Uid::new(2).expect("uid")],
         destination_uids: vec![Uid::new(5).expect("uid")],
         change_counter: 1,
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* 3 EXISTS\r\na OK [COPYUID 1700000000 2 5] COPY completed\r\n"
@@ -926,7 +930,7 @@ fn copy_and_move_into_selected_mailbox_keep_snapshot_and_noop_consistent() {
     next(&mut session, "c NOOP\r\n");
     let mut after_copy = snapshot();
     after_copy.change_counter = 1;
-    after_copy.uid_next = NonZeroU32::new(6).expect("uidnext");
+    after_copy.uid_next = Uid::new(6).expect("uidnext");
     after_copy.messages.push(summary(5, PLAIN.len()));
     session.mailbox_refreshed(MailboxRead::Found(after_copy));
     assert_eq!(drain(&mut session), "c OK Completed\r\n");
@@ -934,12 +938,12 @@ fn copy_and_move_into_selected_mailbox_keep_snapshot_and_noop_consistent() {
     let Event::MoveMessages(_) = next(&mut session, "d UID MOVE 2 INBOX\r\n") else {
         panic!("expected move");
     };
-    session.messages_moved(TransferResult::Completed {
-        destination_uid_validity: NonZeroU32::new(1_700_000_000).expect("uidvalidity"),
+    session.messages_moved(Some(TransferOutcome::Completed {
+        destination_uid_validity: UidValidity::new(1_700_000_000).expect("uidvalidity"),
         source_uids: vec![Uid::new(2).expect("uid")],
         destination_uids: vec![Uid::new(6).expect("uid")],
         change_counter: 2,
-    });
+    }));
     assert_eq!(
         drain(&mut session),
         "* OK [COPYUID 1700000000 2 6] Moved\r\n* 1 EXPUNGE\r\n* 3 EXISTS\r\nd OK MOVE completed\r\n"
@@ -949,10 +953,10 @@ fn copy_and_move_into_selected_mailbox_keep_snapshot_and_noop_consistent() {
     assert_eq!(req.messages[0].message.uid, Uid::new(6).expect("uid"));
 
     next(&mut session, "f NOOP\r\n");
-    let after_move = MailboxSnapshot {
+    let after_move = MailboxContents {
         id: "inbox-id".to_owned(),
-        uid_validity: NonZeroU32::new(1_700_000_000).expect("uidvalidity"),
-        uid_next: NonZeroU32::new(7).expect("uidnext"),
+        uid_validity: UidValidity::new(1_700_000_000).expect("uidvalidity"),
+        uid_next: Uid::new(7).expect("uidnext"),
         change_counter: 2,
         messages: vec![
             summary(4, MULTIPART.len()),
@@ -1055,11 +1059,11 @@ fn copy_reports_storage_quota_and_scope() {
     let mut session = selected();
     for (outcome, reply) in [
         (
-            TransferResult::MailAccountOverStorageQuota,
+            TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount),
             "a NO [OVERQUOTA] The mail account's storage is full\r\n",
         ),
         (
-            TransferResult::InstanceOverStorageQuota,
+            TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance),
             "a NO [OVERQUOTA] The organization's storage is full\r\n",
         ),
     ] {
@@ -1067,7 +1071,7 @@ fn copy_reports_storage_quota_and_scope() {
             next(&mut session, "a COPY 1 Archive\r\n"),
             Event::CopyMessages(_)
         ));
-        session.messages_copied(outcome);
+        session.messages_copied(Some(outcome));
         assert_eq!(drain(&mut session), reply);
     }
 }
@@ -1077,11 +1081,11 @@ fn append_reports_storage_quota_and_scope() {
     let mut session = logged_in();
     for (outcome, reply) in [
         (
-            AppendResult::MailAccountOverStorageQuota,
+            AppendOutcome::OverStorageQuota(StorageQuotaScope::MailAccount),
             "a NO [OVERQUOTA] The mail account's storage is full\r\n",
         ),
         (
-            AppendResult::InstanceOverStorageQuota,
+            AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance),
             "a NO [OVERQUOTA] The organization's storage is full\r\n",
         ),
     ] {
@@ -1093,7 +1097,7 @@ fn append_reports_storage_quota_and_scope() {
             next(&mut session, "abc\r\n"),
             Event::AppendMessage(_)
         ));
-        session.message_appended(outcome);
+        session.message_appended(Some(outcome));
         assert_eq!(drain(&mut session), reply);
     }
 }

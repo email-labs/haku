@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
-use haku_core::{imap::SubscribedMailbox, message::Uid};
+use haku_core::imap::{MailboxContents, SubscribedMailbox};
 use imap_codec::{ResponseCodec, encode::Encoder};
 use imap_types::{
     core::QuotedChar,
@@ -18,116 +18,74 @@ use super::{FetchTarget, STORAGE_QUOTA_UNIT};
 /// The hierarchy delimiter in mailbox names.
 const DELIMITER: char = '/';
 
-/// What a mailbox holds when it is selected or its status is read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MailboxSnapshot {
-    /// The host's opaque mailbox ID, passed back in fetch requests.
-    pub id: String,
-    /// The mailbox's UIDVALIDITY.
-    pub uid_validity: NonZeroU32,
-    /// The UID the next message will get.
-    pub uid_next: NonZeroU32,
-    /// The persisted change counter of the mail account at this snapshot.
-    pub change_counter: u64,
-    /// The mailbox's messages in ascending UID order.
-    pub messages: Vec<MessageSummary>,
-}
-
-/// What a mailbox snapshot knows about one message.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageSummary {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Size of the stored message in octets.
-    pub size: u64,
-    /// When the message was received, in seconds since the Unix epoch.
-    pub received_at: i64,
-    /// Whether `\Deleted` is set in this mailbox.
-    pub deleted: bool,
-    /// Persistent keywords on the message.
-    pub keywords: Vec<String>,
-    /// Encoded IMAP envelope, if available.
-    pub envelope: Option<Vec<u8>>,
-    /// Encoded IMAP body structure, if available.
-    pub body_structure: Option<Vec<u8>>,
-}
-
-impl MessageSummary {
-    /// Whether the message has the `\Seen` flag (`$seen` keyword).
-    #[must_use]
-    pub fn has_seen(&self) -> bool {
-        self.keywords
-            .iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case("$seen"))
-    }
-}
-
 /// The answer to an [`Event::ReadMailbox`](super::Event::ReadMailbox).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MailboxRead {
     /// The mail account has the mailbox.
-    Found(MailboxSnapshot),
+    Found(MailboxContents),
     /// The mail account has no mailbox with that name.
     NotFound,
     /// The mailbox could not be read; the client should retry.
     Unavailable,
 }
 
-impl MailboxSnapshot {
-    /// Resolves a sequence set to the messages it names, ignoring numbers that name none.
-    pub(super) fn resolve(&self, set: &SequenceSet, uid: bool) -> Vec<FetchTarget> {
-        let targets = self
-            .messages
-            .iter()
-            .zip(1..)
-            .filter_map(|(message, sequence)| {
-                NonZeroU32::new(sequence).map(|sequence| FetchTarget {
-                    sequence,
-                    needs_content: false,
-                    message: message.clone(),
-                })
-            });
-        let Some(last) = self.messages.last() else {
-            return Vec::new();
-        };
-        let largest = if uid {
-            NonZeroU32::new(last.uid.get())
-        } else {
-            u32::try_from(self.messages.len())
-                .ok()
-                .and_then(NonZeroU32::new)
-        };
-        let Some(largest) = largest else {
-            return Vec::new();
-        };
-        // A UID range can span billions of values while naming only a few messages.
-        let ranges: Vec<_> = set
-            .0
-            .as_ref()
-            .iter()
-            .map(|sequence| match sequence {
-                Sequence::Single(value) => {
-                    let value = value.expand(largest).get();
-                    value..=value
-                }
-                Sequence::Range(first, last) => {
-                    let first = first.expand(largest).get();
-                    let last = last.expand(largest).get();
-                    first.min(last)..=first.max(last)
-                }
+/// Resolves a sequence set to the messages it names, ignoring numbers that name none.
+pub(super) fn resolve(
+    snapshot: &MailboxContents,
+    set: &SequenceSet,
+    uid: bool,
+) -> Vec<FetchTarget> {
+    let targets = snapshot
+        .messages
+        .iter()
+        .zip(1..)
+        .filter_map(|(message, sequence)| {
+            NonZeroU32::new(sequence).map(|sequence| FetchTarget {
+                sequence,
+                needs_content: false,
+                message: message.clone(),
             })
-            .collect();
-        targets
-            .filter(|target| {
-                let key = if uid {
-                    target.message.uid.get()
-                } else {
-                    target.sequence.get()
-                };
-                ranges.iter().any(|range| range.contains(&key))
-            })
-            .collect()
-    }
+        });
+    let Some(last) = snapshot.messages.last() else {
+        return Vec::new();
+    };
+    let largest = if uid {
+        NonZeroU32::new(last.uid.get())
+    } else {
+        u32::try_from(snapshot.messages.len())
+            .ok()
+            .and_then(NonZeroU32::new)
+    };
+    let Some(largest) = largest else {
+        return Vec::new();
+    };
+    // A UID range can span billions of values while naming only a few messages.
+    let ranges: Vec<_> = set
+        .0
+        .as_ref()
+        .iter()
+        .map(|sequence| match sequence {
+            Sequence::Single(value) => {
+                let value = value.expand(largest).get();
+                value..=value
+            }
+            Sequence::Range(first, last) => {
+                let first = first.expand(largest).get();
+                let last = last.expand(largest).get();
+                first.min(last)..=first.max(last)
+            }
+        })
+        .collect();
+    targets
+        .filter(|target| {
+            let key = if uid {
+                target.message.uid.get()
+            } else {
+                target.sequence.get()
+            };
+            ranges.iter().any(|range| range.contains(&key))
+        })
+        .collect()
 }
 
 /// Returns a mailbox name in Haku's form, with INBOX prefix in capitals and no trailing slash.
@@ -217,7 +175,7 @@ pub(super) fn format_flags(deleted: bool, keywords: &[String]) -> String {
 }
 
 /// Collects all distinct flag names present in a mailbox snapshot for `SELECT`'s `* FLAGS`.
-pub(super) fn mailbox_flags(snapshot: &MailboxSnapshot) -> String {
+pub(super) fn mailbox_flags(snapshot: &MailboxContents) -> String {
     let mut flags = vec![
         "\\Answered".to_owned(),
         "\\Flagged".to_owned(),
@@ -376,7 +334,7 @@ pub(super) fn delimiter_response(command: &str) -> Vec<u8> {
 
 pub(super) fn status_response(
     name: &str,
-    snapshot: &MailboxSnapshot,
+    snapshot: &MailboxContents,
     names: &[StatusDataItemName],
 ) -> Vec<u8> {
     let messages = u32::try_from(snapshot.messages.len()).unwrap_or(u32::MAX);
@@ -401,8 +359,10 @@ pub(super) fn status_response(
         .map(|name| match name {
             StatusDataItemName::Messages => StatusDataItem::Messages(messages),
             StatusDataItemName::Recent => StatusDataItem::Recent(0),
-            StatusDataItemName::UidNext => StatusDataItem::UidNext(snapshot.uid_next),
-            StatusDataItemName::UidValidity => StatusDataItem::UidValidity(snapshot.uid_validity),
+            StatusDataItemName::UidNext => StatusDataItem::UidNext(snapshot.uid_next.into()),
+            StatusDataItemName::UidValidity => {
+                StatusDataItem::UidValidity(snapshot.uid_validity.into())
+            }
             StatusDataItemName::Unseen => StatusDataItem::Unseen(unseen),
             StatusDataItemName::Deleted => StatusDataItem::Deleted(deleted),
             StatusDataItemName::DeletedStorage => {

@@ -3,7 +3,9 @@
 use haku_core::{imap::MailboxSearch, message::Uid};
 use imap_types::{core::AString, search::SearchKey};
 
-use super::{date::parse_naive_date, mailbox::MailboxSnapshot};
+use haku_core::imap::MailboxContents;
+
+use super::{date::parse_naive_date, mailbox::resolve};
 
 /// Unsupported `SEARCH` criterion (such as full-text body search).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11,7 +13,7 @@ pub(super) struct UnsupportedSearch;
 
 /// Converts an IMAP `SEARCH` key list into [`MailboxSearch`].
 pub(super) fn compile_search(
-    snapshot: &MailboxSnapshot,
+    snapshot: &MailboxContents,
     criteria: &[SearchKey<'_>],
 ) -> Result<MailboxSearch, UnsupportedSearch> {
     if criteria.len() == 1 {
@@ -25,7 +27,7 @@ pub(super) fn compile_search(
 }
 
 fn compile_key(
-    snapshot: &MailboxSnapshot,
+    snapshot: &MailboxContents,
     key: &SearchKey<'_>,
 ) -> Result<MailboxSearch, UnsupportedSearch> {
     match key {
@@ -76,7 +78,7 @@ fn compile_key(
 }
 
 fn compile_and(
-    snapshot: &MailboxSnapshot,
+    snapshot: &MailboxContents,
     keys: &[SearchKey<'_>],
 ) -> Result<MailboxSearch, UnsupportedSearch> {
     let compiled = keys
@@ -87,12 +89,11 @@ fn compile_and(
 }
 
 fn resolve_uids(
-    snapshot: &MailboxSnapshot,
+    snapshot: &MailboxContents,
     set: &imap_types::sequence::SequenceSet,
     uid: bool,
 ) -> MailboxSearch {
-    let uids: Vec<Uid> = snapshot
-        .resolve(set, uid)
+    let uids: Vec<Uid> = resolve(snapshot, set, uid)
         .into_iter()
         .map(|target| target.message.uid)
         .collect();

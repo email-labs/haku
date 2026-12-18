@@ -4,40 +4,41 @@ mod submission;
 
 pub(crate) use submission::SubmissionUpload;
 
-use std::{io, net::IpAddr, num::NonZeroU32};
+use std::{io, net::IpAddr};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::stream;
 use haku_contract::{
     APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AUTHENTICATE_MAIL_ACCOUNT_PATH,
-    AppendMessageRequest, AppendOutcome, AuthenticateMailAccountRequest,
-    AuthenticateMailAccountResponse, CHECK_RECIPIENT_PATH, CLIENT_IP_HEADER, COPY_MESSAGES_PATH,
-    CREATE_MAILBOX_PATH, CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest,
-    DELETE_MAILBOX_PATH, DELIVER_MESSAGE_PATH, DeleteMailboxRequest, DeliveryRecipient,
-    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse, HELO_HEADER,
-    INSTANCE_STORAGE_QUOTA_SCOPE, JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH,
-    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
-    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_AUTHORIZATION_HEADER,
-    MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
-    MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
-    RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH,
-    REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
-    ReadMailboxResponse, ReadMessageRequest, RecipientCheck, RenameMailboxRequest,
-    SEARCH_MAILBOX_PATH, STORAGE_QUOTA_SCOPE_HEADER, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
-    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
-    SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome, format_recipients,
+    AppendMessageRequest, AuthenticateMailAccountRequest, AuthenticateMailAccountResponse,
+    CHECK_RECIPIENT_PATH, CLIENT_IP_HEADER, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
+    CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH,
+    DELIVER_MESSAGE_PATH, DeleteMailboxRequest, DeliveryRecipient, EXPUNGE_MAILBOX_PATH,
+    ExpungeMailboxRequest, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE, JMAP_ORIGIN_HEADER,
+    LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
+    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+    MAIL_AUTHORIZATION_HEADER, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess,
+    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationResponse,
+    READ_MAILBOX_PATH, READ_MESSAGE_PATH, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER,
+    RECIPIENTS_HEADER, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT,
+    ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest,
+    RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORAGE_QUOTA_SCOPE_HEADER,
+    STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
+    StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest, format_recipients,
 };
 use haku_core::{
     email_address::EmailAddress,
-    imap::{MailboxMutationOutcome, SubscribedMailbox},
+    imap::{
+        AppendOutcome, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome,
+        SubscribedMailbox, TransferOutcome,
+    },
     message::Uid,
     storage_quota::StorageQuotaScope,
 };
 use haku_protocol::{
     imap::{
-        AppendRequest, AppendResult, Credentials, ExpungeRequest, ExpungeResult,
-        MailAccountStorageQuota, MailboxRead, MailboxSnapshot, MessageSummary, SearchRequest,
-        SearchResult, StoreRequest, StoreResult, TransferRequest, TransferResult,
+        AppendRequest, Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead,
+        SearchRequest, SearchResult, StoreRequest, TransferRequest,
     },
     smtp::TransmissionProtocol,
 };
@@ -336,37 +337,7 @@ impl Compute {
         let Some(mailbox) = response.mailbox else {
             return MailboxRead::NotFound;
         };
-        let messages: Vec<MessageSummary> = mailbox
-            .messages
-            .iter()
-            .map(|message| MessageSummary {
-                uid: message.uid,
-                size: message.size,
-                received_at: message.received_at,
-                deleted: message.deleted,
-                keywords: message.keywords.clone(),
-                envelope: message.envelope.clone(),
-                body_structure: message.body_structure.clone(),
-            })
-            .collect();
-        if let (Some(uid_validity), Some(uid_next)) = (
-            NonZeroU32::new(mailbox.uid_validity),
-            NonZeroU32::new(mailbox.uid_next),
-        ) {
-            MailboxRead::Found(MailboxSnapshot {
-                id: mailbox.id,
-                uid_validity,
-                uid_next,
-                change_counter: mailbox.change_counter,
-                messages,
-            })
-        } else {
-            tracing::warn!(
-                event = "compute.invalid_mailbox",
-                "Compute returned an invalid mailbox"
-            );
-            MailboxRead::Unavailable
-        }
+        MailboxRead::Found(mailbox)
     }
 
     /// Reads a stored message; `None` when it is gone or Compute could not answer.
@@ -396,7 +367,7 @@ impl Compute {
         &self,
         access: &MailAccountAccess,
         request: &StoreRequest,
-    ) -> StoreResult {
+    ) -> Option<StoreFlagsOutcome> {
         let body = StoreFlagsRequest {
             mail_account: access.clone(),
             mailbox_id: request.mailbox_id.clone(),
@@ -405,19 +376,7 @@ impl Compute {
             deleted: request.deleted,
             keywords: request.keywords.clone(),
         };
-        let Ok(response) = self
-            .call::<_, StoreFlagsResponse>(STORE_FLAGS_PATH, &body)
-            .await
-        else {
-            return StoreResult::Unavailable;
-        };
-        if !response.found {
-            return StoreResult::NotFound;
-        }
-        StoreResult::Completed {
-            change_counter: response.change_counter,
-            messages: response.messages,
-        }
+        self.call(STORE_FLAGS_PATH, &body).await.ok()
     }
 
     /// Copies messages from a selected mailbox to another mailbox.
@@ -425,7 +384,7 @@ impl Compute {
         &self,
         access: &MailAccountAccess,
         request: &TransferRequest,
-    ) -> TransferResult {
+    ) -> Option<TransferOutcome> {
         self.transfer_messages(COPY_MESSAGES_PATH, access, request)
             .await
     }
@@ -435,7 +394,7 @@ impl Compute {
         &self,
         access: &MailAccountAccess,
         request: &TransferRequest,
-    ) -> TransferResult {
+    ) -> Option<TransferOutcome> {
         self.transfer_messages(MOVE_MESSAGES_PATH, access, request)
             .await
     }
@@ -445,17 +404,14 @@ impl Compute {
         path: &str,
         access: &MailAccountAccess,
         request: &TransferRequest,
-    ) -> TransferResult {
+    ) -> Option<TransferOutcome> {
         let body = TransferMessagesRequest {
             mail_account: access.clone(),
             source_mailbox_id: request.source_mailbox_id.clone(),
             destination_name: request.destination_name.clone(),
             uids: request.uids.clone(),
         };
-        let Ok(outcome) = self.call::<_, TransferOutcome>(path, &body).await else {
-            return TransferResult::Unavailable;
-        };
-        map_transfer_outcome(outcome)
+        self.call(path, &body).await.ok()
     }
 
     /// Expunges `\Deleted` messages from a mailbox.
@@ -463,25 +419,13 @@ impl Compute {
         &self,
         access: &MailAccountAccess,
         request: &ExpungeRequest,
-    ) -> ExpungeResult {
+    ) -> Option<ExpungeOutcome> {
         let body = ExpungeMailboxRequest {
             mail_account: access.clone(),
             mailbox_id: request.mailbox_id.clone(),
             uids: request.uids.clone(),
         };
-        let Ok(response) = self
-            .call::<_, ExpungeMailboxResponse>(EXPUNGE_MAILBOX_PATH, &body)
-            .await
-        else {
-            return ExpungeResult::Unavailable;
-        };
-        if !response.found {
-            return ExpungeResult::NotFound;
-        }
-        ExpungeResult::Completed {
-            change_counter: response.change_counter,
-            expunged_uids: response.expunged_uids,
-        }
+        self.call(EXPUNGE_MAILBOX_PATH, &body).await.ok()
     }
 
     /// Appends a message to a mailbox.
@@ -489,7 +433,7 @@ impl Compute {
         &self,
         access: &MailAccountAccess,
         request: AppendRequest,
-    ) -> AppendResult {
+    ) -> Option<AppendOutcome> {
         let metadata = AppendMessageRequest {
             mail_account: access.clone(),
             mailbox_name: request.mailbox_name,
@@ -502,12 +446,9 @@ impl Compute {
                 event = "append.encode_failed",
                 "cannot encode append metadata"
             );
-            return AppendResult::Unavailable;
+            return None;
         };
-        match self.post_append(&header_json, request.message).await {
-            Some(outcome) => map_append_outcome(outcome),
-            None => AppendResult::Unavailable,
-        }
+        self.post_append(&header_json, request.message).await
     }
 
     async fn post_append(&self, header_json: &[u8], message: Vec<u8>) -> Option<AppendOutcome> {
@@ -719,82 +660,6 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
             Some(Route::InstanceOverStorageQuota)
         }
         (RecipientCheck::NotRouted, _) => Some(Route::NotRouted),
-    }
-}
-
-fn map_transfer_outcome(outcome: TransferOutcome) -> TransferResult {
-    match outcome {
-        TransferOutcome::Completed {
-            destination_uid_validity,
-            source_uids,
-            destination_uids,
-            change_counter,
-        } => {
-            if let Some(destination_uid_validity) = NonZeroU32::new(destination_uid_validity) {
-                TransferResult::Completed {
-                    destination_uid_validity,
-                    source_uids,
-                    destination_uids,
-                    change_counter,
-                }
-            } else {
-                tracing::warn!(
-                    event = "compute.invalid_uidvalidity",
-                    "Compute returned an invalid destination UIDVALIDITY"
-                );
-                TransferResult::Unavailable
-            }
-        }
-        TransferOutcome::SourceNotFound => TransferResult::SourceNotFound,
-        TransferOutcome::DestinationNotFound => TransferResult::DestinationNotFound,
-        TransferOutcome::OverStorageQuota(StorageQuotaScope::MailAccount) => {
-            TransferResult::MailAccountOverStorageQuota
-        }
-        TransferOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
-            TransferResult::InstanceOverStorageQuota
-        }
-    }
-}
-
-fn map_append_outcome(outcome: AppendOutcome) -> AppendResult {
-    match outcome {
-        AppendOutcome::Appended {
-            uid_validity,
-            uid,
-            change_counter,
-            size,
-            received_at,
-            deleted,
-            keywords,
-            imap_metadata,
-        } => {
-            if let Some(uid_validity) = NonZeroU32::new(uid_validity) {
-                AppendResult::Appended {
-                    uid_validity,
-                    uid,
-                    change_counter,
-                    size,
-                    received_at,
-                    deleted,
-                    keywords,
-                    imap_metadata,
-                }
-            } else {
-                tracing::warn!(
-                    event = "compute.invalid_uidvalidity",
-                    "Compute returned an invalid append UIDVALIDITY"
-                );
-                AppendResult::Unavailable
-            }
-        }
-        AppendOutcome::MailboxNotFound => AppendResult::MailboxNotFound,
-        AppendOutcome::MessageTooLarge => AppendResult::MessageTooLarge,
-        AppendOutcome::OverStorageQuota(StorageQuotaScope::MailAccount) => {
-            AppendResult::MailAccountOverStorageQuota
-        }
-        AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
-            AppendResult::InstanceOverStorageQuota
-        }
     }
 }
 

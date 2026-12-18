@@ -27,17 +27,14 @@ pub use dkim::{
     SelectorRecord, SelectorState,
 };
 pub use fingerprint::DeliveryFingerprint;
-pub use imap_write::{
-    AppendMessage, AppendResult, ExpungeResult, SearchResult, StoreFlagsResult, TransferOutcome,
-    WriteMailError, normalize_mailbox_name,
-};
+pub use imap_write::{AppendMessage, SearchResult, WriteMailError, normalize_mailbox_name};
 pub use jmap_write::{
     CreateMailboxInput, EmailImportFailure, EmailImportResult, EmailPatchInput, EmailSetFailure,
     EmailSetRequest, EmailSetResult, ImportEmailInput, ImportedEmail, JmapWriteError,
     MailboxSetFailure, MailboxSetRequest, MailboxSetResult, UPLOAD_RETENTION_SECONDS,
     UpdateEmailInput, UpdateMailboxInput,
 };
-pub use mailboxes::{MailboxContents, MailboxEntry, ReadMailboxError};
+pub use mailboxes::ReadMailboxError;
 pub use message_storage::{
     InvalidMessageObjectKey, MessageObjectKey, MessageStorage, MessageStorageError,
 };
