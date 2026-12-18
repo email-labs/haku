@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
-use haku_core::message::Uid;
+use haku_core::{imap::SubscribedMailbox, message::Uid};
 use imap_codec::{ResponseCodec, encode::Encoder};
 use imap_types::{
     core::QuotedChar,
@@ -60,15 +60,6 @@ impl MessageSummary {
             .iter()
             .any(|keyword| keyword.eq_ignore_ascii_case("$seen"))
     }
-}
-
-/// One entry in a mail account's IMAP subscription list.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubscribedMailbox {
-    /// The subscribed mailbox name.
-    pub name: String,
-    /// Whether an active mailbox with this name currently exists.
-    pub selectable: bool,
 }
 
 /// The answer to an [`Event::ReadMailbox`](super::Event::ReadMailbox).

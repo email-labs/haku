@@ -2,6 +2,9 @@
 
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
+use haku_core::imap::{
+    FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags, SubscribedMailbox,
+};
 use haku_core::message::Uid;
 use haku_core::storage_quota::{StorageLimits, StorageQuotaScope};
 use haku_core::submission::SubmissionId;
@@ -895,15 +898,6 @@ pub const APPEND_REQUEST_HEADER: &str = "haku-append-request";
 /// The Edge operation that searches a mailbox with plain SQL.
 pub const SEARCH_MAILBOX_PATH: &str = "/internal/mailboxes/search";
 
-/// One entry in a mail account's IMAP subscription list.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SubscribedMailbox {
-    /// The subscribed mailbox name.
-    pub name: String,
-    /// Whether an active mailbox with this name currently exists.
-    pub selectable: bool,
-}
-
 /// The answer to a [`LIST_SUBSCRIBED_MAILBOXES_PATH`] request.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ListSubscribedMailboxesResponse {
@@ -955,43 +949,11 @@ pub struct SubscribeMailboxRequest {
     pub subscribed: bool,
 }
 
-/// Outcome of a mailbox management operation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailboxMutationOutcome {
-    /// The operation completed.
-    Ok,
-    /// A mailbox with that name already exists.
-    AlreadyExists,
-    /// The named mailbox does not exist.
-    NotFound,
-    /// The mailbox name is invalid.
-    InvalidName,
-    /// `INBOX` cannot be created.
-    CannotCreateInbox,
-    /// `INBOX` cannot be deleted.
-    CannotDeleteInbox,
-    /// A mailbox cannot be renamed to `INBOX`.
-    CannotRenameToInbox,
-}
-
 /// Answer to a mailbox management request.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct MailboxMutationResponse {
     /// The outcome of the operation.
     pub outcome: MailboxMutationOutcome,
-}
-
-/// How [`StoreFlagsRequest`] updates flags.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlagUpdateMode {
-    /// Replace all flags with the provided set.
-    Replace,
-    /// Add the provided flags.
-    Add,
-    /// Remove the provided flags.
-    Remove,
 }
 
 /// Updates flags on a set of UIDs in one mailbox.
@@ -1009,17 +971,6 @@ pub struct StoreFlagsRequest {
     /// Whether `\Deleted` is in the argument flag list.
     pub deleted: bool,
     /// Keywords in the argument flag list.
-    pub keywords: Vec<String>,
-}
-
-/// Resulting flags of one message after `STORE`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct StoredMessageFlags {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Whether `\Deleted` is set in this mailbox.
-    pub deleted: bool,
-    /// Persistent keywords on the message.
     pub keywords: Vec<String>,
 }
 
@@ -1141,59 +1092,6 @@ pub enum AppendOutcome {
     /// A storage quota was reached. Its scope is the legacy wire outcome string.
     #[serde(untagged)]
     OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
-}
-
-/// Metadata and header search criteria sent to [`SEARCH_MAILBOX_PATH`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailboxSearch {
-    /// Matches every message.
-    All,
-    /// Matches when every child matches.
-    And(Vec<MailboxSearch>),
-    /// Matches when either child matches.
-    Or(Box<MailboxSearch>, Box<MailboxSearch>),
-    /// Matches when the child does not match.
-    Not(Box<MailboxSearch>),
-    /// Matches messages whose UID lies in any inclusive `(start, end)` range.
-    UidRanges(Vec<(u32, u32)>),
-    /// Matches messages with or without `\Deleted`.
-    Deleted(bool),
-    /// Matches messages with or without a keyword.
-    Keyword {
-        /// Keyword name.
-        keyword: String,
-        /// Whether the keyword must be present.
-        present: bool,
-    },
-    /// Matches messages strictly larger than this octet count.
-    Larger(u64),
-    /// Matches messages strictly smaller than this octet count.
-    Smaller(u64),
-    /// Matches messages with `received_at < bound`.
-    ReceivedBefore(i64),
-    /// Matches messages with `start <= received_at < end`.
-    ReceivedOn {
-        /// Inclusive UTC midnight start.
-        start: i64,
-        /// Exclusive UTC midnight end.
-        end: i64,
-    },
-    /// Matches messages with `received_at >= bound`.
-    ReceivedSince(i64),
-    /// Matches messages whose `Date` header calendar date `< date` (`YYYY-MM-DD`).
-    SentBefore(String),
-    /// Matches messages whose `Date` header calendar date `= date` (`YYYY-MM-DD`).
-    SentOn(String),
-    /// Matches messages whose `Date` header calendar date `>= date` (`YYYY-MM-DD`).
-    SentSince(String),
-    /// Matches messages having a header `name` whose decoded value contains `value`.
-    Header {
-        /// Header field name.
-        name: String,
-        /// Substring to match case-insensitively.
-        value: String,
-    },
 }
 
 /// Searches one mailbox for matching message UIDs.

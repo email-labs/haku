@@ -7,6 +7,10 @@ use std::{
 
 use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
+    imap::{
+        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
+        SubscribedMailbox,
+    },
     message::{MessageId, ThreadId, Uid},
     storage_quota::StorageLimits,
     thread::base_subject,
@@ -64,56 +68,6 @@ impl WriteMailError {
     pub fn is_conflict(&self) -> bool {
         matches!(self.0, WriteMailErrorKind::Conflict(_))
     }
-}
-
-/// One entry in a mail account's IMAP subscription list.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SubscribedMailbox {
-    /// The subscribed mailbox name.
-    pub name: String,
-    /// Whether an active mailbox with this name currently exists.
-    pub selectable: bool,
-}
-
-/// Outcome of a mailbox management command (`CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MailboxMutationOutcome {
-    /// The operation completed.
-    Ok,
-    /// A mailbox with the target name already exists.
-    AlreadyExists,
-    /// The named mailbox does not exist.
-    NotFound,
-    /// The mailbox name is empty, too long, or structurally invalid.
-    InvalidName,
-    /// `INBOX` cannot be created.
-    CannotCreateInbox,
-    /// `INBOX` cannot be deleted.
-    CannotDeleteInbox,
-    /// A mailbox cannot be renamed to `INBOX`.
-    CannotRenameToInbox,
-}
-
-/// How [`InstanceDatabases::store_flags`] updates a message's flags.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FlagUpdateMode {
-    /// Replace all flags (except `\Recent`) with the supplied set.
-    Replace,
-    /// Add the supplied flags to the existing set.
-    Add,
-    /// Remove the supplied flags from the existing set.
-    Remove,
-}
-
-/// Resulting flags of one message after `STORE`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredMessageFlags {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Whether `\Deleted` is set in this mailbox.
-    pub deleted: bool,
-    /// Persistent keywords on the message.
-    pub keywords: Vec<String>,
 }
 
 /// Result of [`InstanceDatabases::store_flags`].
@@ -209,58 +163,6 @@ pub enum AppendResult {
     MailboxNotFound,
     /// Adding the Message would exceed a Storage Quota.
     OverStorageQuota(StorageQuotaScope),
-}
-
-/// Metadata and header search tree evaluated in SQLite over one mailbox.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MailboxSearch {
-    /// Matches every message in the mailbox.
-    All,
-    /// Matches when every child matches (empty matches all).
-    And(Vec<MailboxSearch>),
-    /// Matches when either child matches.
-    Or(Box<MailboxSearch>, Box<MailboxSearch>),
-    /// Matches when the child does not match.
-    Not(Box<MailboxSearch>),
-    /// Matches messages whose UID lies in any inclusive `(start, end)` range.
-    UidRanges(Vec<(u32, u32)>),
-    /// Matches messages with or without `\Deleted` in this mailbox.
-    Deleted(bool),
-    /// Matches messages with or without the given keyword (case-insensitive).
-    Keyword {
-        /// Keyword name (e.g. `$seen`, `$flagged`, or custom atom).
-        keyword: String,
-        /// `true` to require the keyword, `false` to require its absence.
-        present: bool,
-    },
-    /// Matches messages strictly larger than this octet count.
-    Larger(u64),
-    /// Matches messages strictly smaller than this octet count.
-    Smaller(u64),
-    /// Matches messages with `received_at < bound`.
-    ReceivedBefore(i64),
-    /// Matches messages with `start <= received_at < end`.
-    ReceivedOn {
-        /// Inclusive UTC midnight start.
-        start: i64,
-        /// Exclusive UTC midnight end.
-        end: i64,
-    },
-    /// Matches messages with `received_at >= bound`.
-    ReceivedSince(i64),
-    /// Matches messages whose `Date` header calendar date `< date` (`YYYY-MM-DD`).
-    SentBefore(String),
-    /// Matches messages whose `Date` header calendar date `= date` (`YYYY-MM-DD`).
-    SentOn(String),
-    /// Matches messages whose `Date` header calendar date `>= date` (`YYYY-MM-DD`).
-    SentSince(String),
-    /// Matches messages having a header `name` whose decoded value contains `value`.
-    Header {
-        /// Header field name.
-        name: String,
-        /// Substring to match case-insensitively; empty matches presence of the header.
-        value: String,
-    },
 }
 
 /// Result of [`InstanceDatabases::search_mailbox`].

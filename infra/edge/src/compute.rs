@@ -14,13 +14,12 @@ use haku_contract::{
     AuthenticateMailAccountResponse, CHECK_RECIPIENT_PATH, CLIENT_IP_HEADER, COPY_MESSAGES_PATH,
     CREATE_MAILBOX_PATH, CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest,
     DELETE_MAILBOX_PATH, DELIVER_MESSAGE_PATH, DeleteMailboxRequest, DeliveryRecipient,
-    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
-    FlagUpdateMode as ContractFlagMode, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE,
-    JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
-    MAIL_AUTHORIZATION_HEADER, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess,
-    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationOutcome,
-    MailboxMutationResponse, MailboxSearch, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
+    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse, HELO_HEADER,
+    INSTANCE_STORAGE_QUOTA_SCOPE, JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH,
+    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
+    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_AUTHORIZATION_HEADER,
+    MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
+    MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
     RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH,
     REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
     ReadMailboxResponse, ReadMessageRequest, RecipientCheck, RenameMailboxRequest,
@@ -28,13 +27,17 @@ use haku_contract::{
     SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
     SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome, format_recipients,
 };
-use haku_core::{email_address::EmailAddress, message::Uid, storage_quota::StorageQuotaScope};
+use haku_core::{
+    email_address::EmailAddress,
+    imap::{MailboxMutationOutcome, SubscribedMailbox},
+    message::Uid,
+    storage_quota::StorageQuotaScope,
+};
 use haku_protocol::{
     imap::{
-        AppendRequest, AppendResult, Credentials, ExpungeRequest, ExpungeResult, FlagUpdateMode,
-        MailAccountStorageQuota, MailboxMutationResult, MailboxRead, MailboxSnapshot,
-        MessageSummary, SearchCriteria, SearchRequest, SearchResult, StoreRequest, StoreResult,
-        StoredFlags, SubscribedMailbox, TransferRequest, TransferResult,
+        AppendRequest, AppendResult, Credentials, ExpungeRequest, ExpungeResult,
+        MailAccountStorageQuota, MailboxRead, MailboxSnapshot, MessageSummary, SearchRequest,
+        SearchResult, StoreRequest, StoreResult, TransferRequest, TransferResult,
     },
     smtp::TransmissionProtocol,
 };
@@ -239,28 +242,18 @@ impl Compute {
         let request = ListMailboxesRequest {
             mail_account: access.clone(),
         };
-        let response = self
-            .call::<_, ListSubscribedMailboxesResponse>(LIST_SUBSCRIBED_MAILBOXES_PATH, &request)
+        self.call::<_, ListSubscribedMailboxesResponse>(LIST_SUBSCRIBED_MAILBOXES_PATH, &request)
             .await
-            .ok()?;
-        Some(
-            response
-                .mailboxes
-                .into_iter()
-                .map(|entry| SubscribedMailbox {
-                    name: entry.name,
-                    selectable: entry.selectable,
-                })
-                .collect(),
-        )
+            .ok()
+            .map(|response| response.mailboxes)
     }
 
-    /// Creates a mailbox for the mail account.
+    /// Creates a mailbox for the mail account; `None` when Compute could not answer.
     pub(crate) async fn create_mailbox(
         &self,
         access: &MailAccountAccess,
         name: String,
-    ) -> MailboxMutationResult {
+    ) -> Option<MailboxMutationOutcome> {
         let request = CreateMailboxRequest {
             mail_account: access.clone(),
             name,
@@ -268,12 +261,12 @@ impl Compute {
         self.mutate_mailbox(CREATE_MAILBOX_PATH, &request).await
     }
 
-    /// Deletes a mailbox of the mail account.
+    /// Deletes a mailbox of the mail account; `None` when Compute could not answer.
     pub(crate) async fn delete_mailbox(
         &self,
         access: &MailAccountAccess,
         name: String,
-    ) -> MailboxMutationResult {
+    ) -> Option<MailboxMutationOutcome> {
         let request = DeleteMailboxRequest {
             mail_account: access.clone(),
             name,
@@ -281,13 +274,13 @@ impl Compute {
         self.mutate_mailbox(DELETE_MAILBOX_PATH, &request).await
     }
 
-    /// Renames a mailbox of the mail account.
+    /// Renames a mailbox of the mail account; `None` when Compute could not answer.
     pub(crate) async fn rename_mailbox(
         &self,
         access: &MailAccountAccess,
         from: String,
         to: String,
-    ) -> MailboxMutationResult {
+    ) -> Option<MailboxMutationOutcome> {
         let request = RenameMailboxRequest {
             mail_account: access.clone(),
             from,
@@ -296,13 +289,13 @@ impl Compute {
         self.mutate_mailbox(RENAME_MAILBOX_PATH, &request).await
     }
 
-    /// Subscribes or unsubscribes a mailbox name.
+    /// Subscribes or unsubscribes a mailbox name; `None` when Compute could not answer.
     pub(crate) async fn subscribe_mailbox(
         &self,
         access: &MailAccountAccess,
         name: String,
         subscribed: bool,
-    ) -> MailboxMutationResult {
+    ) -> Option<MailboxMutationOutcome> {
         let request = SubscribeMailboxRequest {
             mail_account: access.clone(),
             name,
@@ -311,11 +304,15 @@ impl Compute {
         self.mutate_mailbox(SUBSCRIBE_MAILBOX_PATH, &request).await
     }
 
-    async fn mutate_mailbox<Q: Serialize>(&self, path: &str, request: &Q) -> MailboxMutationResult {
-        let Ok(response) = self.call::<_, MailboxMutationResponse>(path, request).await else {
-            return MailboxMutationResult::Unavailable;
-        };
-        map_mutation_outcome(response.outcome)
+    async fn mutate_mailbox<Q: Serialize>(
+        &self,
+        path: &str,
+        request: &Q,
+    ) -> Option<MailboxMutationOutcome> {
+        self.call::<_, MailboxMutationResponse>(path, request)
+            .await
+            .ok()
+            .map(|response| response.outcome)
     }
 
     /// Reads a mailbox of the mail account by name.
@@ -404,11 +401,7 @@ impl Compute {
             mail_account: access.clone(),
             mailbox_id: request.mailbox_id.clone(),
             uids: request.uids.clone(),
-            mode: match request.mode {
-                FlagUpdateMode::Replace => ContractFlagMode::Replace,
-                FlagUpdateMode::Add => ContractFlagMode::Add,
-                FlagUpdateMode::Remove => ContractFlagMode::Remove,
-            },
+            mode: request.mode,
             deleted: request.deleted,
             keywords: request.keywords.clone(),
         };
@@ -421,18 +414,9 @@ impl Compute {
         if !response.found {
             return StoreResult::NotFound;
         }
-        let messages = response
-            .messages
-            .into_iter()
-            .map(|entry| StoredFlags {
-                uid: entry.uid,
-                deleted: entry.deleted,
-                keywords: entry.keywords,
-            })
-            .collect();
         StoreResult::Completed {
             change_counter: response.change_counter,
-            messages,
+            messages: response.messages,
         }
     }
 
@@ -569,7 +553,7 @@ impl Compute {
         let body = SearchMailboxRequest {
             mail_account: access.clone(),
             mailbox_id: request.mailbox_id.clone(),
-            criteria: map_search(&request.criteria),
+            criteria: request.criteria.clone(),
         };
         let Ok(response) = self
             .call::<_, SearchMailboxResponse>(SEARCH_MAILBOX_PATH, &body)
@@ -738,18 +722,6 @@ fn route(response: &CheckRecipientResponse) -> Option<Route> {
     }
 }
 
-fn map_mutation_outcome(outcome: MailboxMutationOutcome) -> MailboxMutationResult {
-    match outcome {
-        MailboxMutationOutcome::Ok => MailboxMutationResult::Ok,
-        MailboxMutationOutcome::AlreadyExists => MailboxMutationResult::AlreadyExists,
-        MailboxMutationOutcome::NotFound => MailboxMutationResult::NotFound,
-        MailboxMutationOutcome::InvalidName => MailboxMutationResult::InvalidName,
-        MailboxMutationOutcome::CannotCreateInbox => MailboxMutationResult::CannotCreateInbox,
-        MailboxMutationOutcome::CannotDeleteInbox => MailboxMutationResult::CannotDeleteInbox,
-        MailboxMutationOutcome::CannotRenameToInbox => MailboxMutationResult::CannotRenameToInbox,
-    }
-}
-
 fn map_transfer_outcome(outcome: TransferOutcome) -> TransferResult {
     match outcome {
         TransferOutcome::Completed {
@@ -823,40 +795,6 @@ fn map_append_outcome(outcome: AppendOutcome) -> AppendResult {
         AppendOutcome::OverStorageQuota(StorageQuotaScope::Instance) => {
             AppendResult::InstanceOverStorageQuota
         }
-    }
-}
-
-fn map_search(criteria: &SearchCriteria) -> MailboxSearch {
-    match criteria {
-        SearchCriteria::All => MailboxSearch::All,
-        SearchCriteria::And(children) => {
-            MailboxSearch::And(children.iter().map(map_search).collect())
-        }
-        SearchCriteria::Or(left, right) => {
-            MailboxSearch::Or(Box::new(map_search(left)), Box::new(map_search(right)))
-        }
-        SearchCriteria::Not(inner) => MailboxSearch::Not(Box::new(map_search(inner))),
-        SearchCriteria::UidRanges(ranges) => MailboxSearch::UidRanges(ranges.clone()),
-        SearchCriteria::Deleted(deleted) => MailboxSearch::Deleted(*deleted),
-        SearchCriteria::Keyword { keyword, present } => MailboxSearch::Keyword {
-            keyword: keyword.clone(),
-            present: *present,
-        },
-        SearchCriteria::Larger(octets) => MailboxSearch::Larger(*octets),
-        SearchCriteria::Smaller(octets) => MailboxSearch::Smaller(*octets),
-        SearchCriteria::ReceivedBefore(bound) => MailboxSearch::ReceivedBefore(*bound),
-        SearchCriteria::ReceivedOn { start, end } => MailboxSearch::ReceivedOn {
-            start: *start,
-            end: *end,
-        },
-        SearchCriteria::ReceivedSince(bound) => MailboxSearch::ReceivedSince(*bound),
-        SearchCriteria::SentBefore(date) => MailboxSearch::SentBefore(date.clone()),
-        SearchCriteria::SentOn(date) => MailboxSearch::SentOn(date.clone()),
-        SearchCriteria::SentSince(date) => MailboxSearch::SentSince(date.clone()),
-        SearchCriteria::Header { name, value } => MailboxSearch::Header {
-            name: name.clone(),
-            value: value.clone(),
-        },
     }
 }
 

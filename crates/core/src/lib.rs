@@ -4,6 +4,7 @@
 
 pub mod delivery;
 pub mod email_address;
+pub mod imap;
 pub mod message;
 pub mod storage_quota;
 pub mod thread;

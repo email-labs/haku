@@ -3,12 +3,12 @@
 use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
+    imap::{MailboxMutationOutcome, MailboxSearch, SubscribedMailbox},
     message::{MessageId, Uid},
 };
 use haku_storage::{
     CreateMailboxInput, DeliveryFingerprint, EmailSetRequest, ImportEmailInput, InstanceDatabases,
-    InstanceId, MailAccountId, MailboxMutationOutcome, MailboxSearch, MailboxSetRequest,
-    MessageObjectKey, NewMessage, SubscribedMailbox, UpdateMailboxInput,
+    InstanceId, MailAccountId, MailboxSetRequest, MessageObjectKey, NewMessage, UpdateMailboxInput,
 };
 use sqlx::SqlitePool;
 

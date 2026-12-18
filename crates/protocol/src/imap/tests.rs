@@ -1,13 +1,18 @@
 use std::num::NonZeroU32;
 
-use haku_core::message::Uid;
+use haku_core::{
+    imap::{
+        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
+        SubscribedMailbox,
+    },
+    message::Uid,
+};
 use secrecy::ExposeSecret;
 
 use super::{
     AppendRequest, AppendResult, Authentication, Event, ExpungeRequest, ExpungeResult,
-    FetchRequest, FlagUpdateMode, MailboxMutationResult, MailboxRead, MailboxSnapshot,
-    MessageSummary, SearchCriteria, SearchRequest, SearchResult, Session, StoreRequest,
-    StoreResult, StoredFlags, SubscribedMailbox, TransferRequest, TransferResult,
+    FetchRequest, MailboxRead, MailboxSnapshot, MessageSummary, SearchRequest, SearchResult,
+    Session, StoreRequest, StoreResult, TransferRequest, TransferResult,
 };
 
 const PLAIN: &[u8] = b"From: Ana <ana@outside.example>\r\nTo: seed@example.test\r\n\
@@ -596,7 +601,7 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
     );
     session.flags_stored(StoreResult::Completed {
         change_counter: 1,
-        messages: vec![StoredFlags {
+        messages: vec![StoredMessageFlags {
             uid: Uid::new(2).expect("uid"),
             deleted: false,
             keywords: vec![
@@ -622,12 +627,12 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
     session.flags_stored(StoreResult::Completed {
         change_counter: 2,
         messages: vec![
-            StoredFlags {
+            StoredMessageFlags {
                 uid: Uid::new(2).expect("uid"),
                 deleted: true,
                 keywords: vec!["$seen".to_owned()],
             },
-            StoredFlags {
+            StoredMessageFlags {
                 uid: Uid::new(4).expect("uid"),
                 deleted: true,
                 keywords: Vec::new(),
@@ -641,7 +646,7 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
     };
     session.flags_stored(StoreResult::Completed {
         change_counter: 3,
-        messages: vec![StoredFlags {
+        messages: vec![StoredMessageFlags {
             uid: Uid::new(4).expect("uid"),
             deleted: false,
             keywords: Vec::new(),
@@ -733,7 +738,7 @@ fn mailbox_management_commands() {
         panic!("expected create");
     };
     assert_eq!(name, "Archive/2026");
-    session.mailbox_mutated(MailboxMutationResult::Ok);
+    session.mailbox_mutated(Some(MailboxMutationOutcome::Ok));
     assert_eq!(drain(&mut session), "a OK CREATE completed\r\n");
 
     let Event::RenameMailbox { from, to } = next(&mut session, "b RENAME Archive/2026 Old\r\n")
@@ -741,7 +746,7 @@ fn mailbox_management_commands() {
         panic!("expected rename");
     };
     assert_eq!((from.as_str(), to.as_str()), ("Archive/2026", "Old"));
-    session.mailbox_mutated(MailboxMutationResult::Ok);
+    session.mailbox_mutated(Some(MailboxMutationOutcome::Ok));
     assert_eq!(drain(&mut session), "b OK RENAME completed\r\n");
 
     let Event::SubscribeMailbox { name, subscribed } = next(&mut session, "c SUBSCRIBE Old\r\n")
@@ -749,15 +754,56 @@ fn mailbox_management_commands() {
         panic!("expected subscribe");
     };
     assert_eq!((name.as_str(), subscribed), ("Old", true));
-    session.mailbox_mutated(MailboxMutationResult::Ok);
+    session.mailbox_mutated(Some(MailboxMutationOutcome::Ok));
     assert_eq!(drain(&mut session), "c OK SUBSCRIBE completed\r\n");
 
     let Event::DeleteMailbox(name) = next(&mut session, "d DELETE Old\r\n") else {
         panic!("expected delete");
     };
     assert_eq!(name, "Old");
-    session.mailbox_mutated(MailboxMutationResult::Ok);
+    session.mailbox_mutated(Some(MailboxMutationOutcome::Ok));
     assert_eq!(drain(&mut session), "d OK DELETE completed\r\n");
+}
+
+#[test]
+fn refused_mailbox_management_commands_name_the_reason() {
+    let mut session = logged_in();
+    for (outcome, reply) in [
+        (
+            Some(MailboxMutationOutcome::AlreadyExists),
+            "a NO [ALREADYEXISTS] Mailbox already exists\r\n",
+        ),
+        (
+            Some(MailboxMutationOutcome::NotFound),
+            "a NO [NONEXISTENT] No such mailbox\r\n",
+        ),
+        (
+            Some(MailboxMutationOutcome::InvalidName),
+            "a NO Invalid mailbox name\r\n",
+        ),
+        (
+            Some(MailboxMutationOutcome::CannotCreateInbox),
+            "a NO Cannot create INBOX\r\n",
+        ),
+        (
+            Some(MailboxMutationOutcome::CannotDeleteInbox),
+            "a NO Cannot delete INBOX\r\n",
+        ),
+        (
+            Some(MailboxMutationOutcome::CannotRenameToInbox),
+            "a NO Cannot rename to INBOX\r\n",
+        ),
+        (
+            None,
+            "a NO [UNAVAILABLE] Mail data is unavailable, try again later\r\n",
+        ),
+    ] {
+        let Event::RenameMailbox { .. } = next(&mut session, "a RENAME Archive Old\r\n") else {
+            panic!("expected rename");
+        };
+        session.mailbox_mutated(outcome);
+        assert_eq!(drain(&mut session), reply);
+    }
 }
 
 #[test]
@@ -812,16 +858,16 @@ fn append_and_search_commands() {
         search,
         SearchRequest {
             mailbox_id: "inbox-id".to_owned(),
-            criteria: SearchCriteria::And(vec![
-                SearchCriteria::Header {
+            criteria: MailboxSearch::And(vec![
+                MailboxSearch::Header {
                     name: "from".to_owned(),
                     value: "ana".to_owned(),
                 },
-                SearchCriteria::Keyword {
+                MailboxSearch::Keyword {
                     keyword: "$seen".to_owned(),
                     present: false,
                 },
-                SearchCriteria::UidRanges(vec![(2, 2), (4, 4)]),
+                MailboxSearch::UidRanges(vec![(2, 2), (4, 4)]),
             ]),
         }
     );
