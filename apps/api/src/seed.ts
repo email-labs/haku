@@ -103,6 +103,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
 });
 
 const createMailAccount = Effect.fn("createMailAccount")(function* (
+  instanceId: string,
   configuration: Effect.Success<typeof seedConfig>,
 ) {
   const client = yield* HttpClient.HttpClient;
@@ -111,6 +112,7 @@ const createMailAccount = Effect.fn("createMailAccount")(function* (
   ).pipe(
     HttpClientRequest.bearerToken(configuration.secret),
     HttpClientRequest.bodyJson({
+      instance_id: instanceId,
       address: configuration.address,
       password: Redacted.value(configuration.password),
     }),
@@ -165,7 +167,7 @@ await runCommand(
       yield* registerDomain(instanceId, domain, storage);
     }).pipe(Effect.provide(registryLayer(url)));
 
-    const result = yield* createMailAccount(configuration);
+    const result = yield* createMailAccount(instanceId, configuration);
     yield* Effect.logInfo(
       result.created ? "Created the seed mail account" : "Seed mail account already exists",
     );
