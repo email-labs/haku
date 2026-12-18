@@ -19,7 +19,13 @@ mod structure;
 
 use std::{collections::VecDeque, fmt, mem, num::NonZeroU32};
 
-use haku_core::message::Uid;
+use haku_core::{
+    imap::{
+        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
+        SubscribedMailbox,
+    },
+    message::Uid,
+};
 use imap_codec::{
     AuthenticateDataCodec, CommandCodec, IdleDoneCodec, ResponseCodec,
     decode::Decoder,
@@ -44,8 +50,7 @@ use secrecy::SecretString;
 
 use fetch::FetchItems;
 pub use fetch::{Chunk, FetchResponse};
-pub use mailbox::{MailboxRead, MailboxSnapshot, MessageSummary, SubscribedMailbox};
-pub use search::SearchCriteria;
+pub use mailbox::{MailboxRead, MailboxSnapshot, MessageSummary};
 
 /// Largest non-`APPEND` command accepted, literals included.
 pub const MAX_COMMAND_SIZE: u32 = 64 * 1024;
@@ -129,38 +134,6 @@ pub struct FetchTarget {
     pub message: MessageSummary,
 }
 
-/// Outcome of `CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE` or `UNSUBSCRIBE`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MailboxMutationResult {
-    /// The operation completed.
-    Ok,
-    /// A mailbox with that name already exists.
-    AlreadyExists,
-    /// The named mailbox does not exist.
-    NotFound,
-    /// The mailbox name is invalid.
-    InvalidName,
-    /// `INBOX` cannot be created.
-    CannotCreateInbox,
-    /// `INBOX` cannot be deleted.
-    CannotDeleteInbox,
-    /// A mailbox cannot be renamed to `INBOX`.
-    CannotRenameToInbox,
-    /// Mail data was temporarily unavailable.
-    Unavailable,
-}
-
-/// How [`StoreRequest`] updates message flags.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FlagUpdateMode {
-    /// Replace all flags (except `\Recent`) with the provided set.
-    Replace,
-    /// Add the provided flags.
-    Add,
-    /// Remove the provided flags.
-    Remove,
-}
-
 /// Flag update requested by `STORE` or `UID STORE`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreRequest {
@@ -176,17 +149,6 @@ pub struct StoreRequest {
     pub keywords: Vec<String>,
 }
 
-/// Resulting flags of one message after `STORE`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredFlags {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Whether `\Deleted` is set in this mailbox.
-    pub deleted: bool,
-    /// Persistent keywords on the message.
-    pub keywords: Vec<String>,
-}
-
 /// Outcome of [`Event::StoreFlags`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoreResult {
@@ -195,7 +157,7 @@ pub enum StoreResult {
         /// The mail account's change counter after the operation.
         change_counter: u64,
         /// Resulting flags for each matching message.
-        messages: Vec<StoredFlags>,
+        messages: Vec<StoredMessageFlags>,
     },
     /// The mailbox no longer exists.
     NotFound,
@@ -320,7 +282,7 @@ pub struct SearchRequest {
     /// The selected mailbox ID.
     pub mailbox_id: String,
     /// Search criteria to evaluate.
-    pub criteria: SearchCriteria,
+    pub criteria: MailboxSearch,
 }
 
 /// Outcome of [`Event::SearchMailbox`].
@@ -762,37 +724,38 @@ impl Session {
         }
     }
 
-    /// Answers a pending mailbox mutation event (`CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE`).
-    pub fn mailbox_mutated(&mut self, outcome: MailboxMutationResult) {
+    /// Answers a pending Mailbox mutation event (`CREATE`, `DELETE`, `RENAME`, `SUBSCRIBE`);
+    /// `None` means unavailable.
+    pub fn mailbox_mutated(&mut self, outcome: Option<MailboxMutationOutcome>) {
         let State::AwaitingMailboxMutation(tag, kind) =
             mem::replace(&mut self.state, State::Command)
         else {
             return;
         };
         match outcome {
-            MailboxMutationResult::Ok => {
+            Some(MailboxMutationOutcome::Ok) => {
                 self.apply_local_mailbox_mutation(&kind);
                 self.reply(format!("{tag} OK {} completed", kind.command_name()));
             }
-            MailboxMutationResult::AlreadyExists => {
+            Some(MailboxMutationOutcome::AlreadyExists) => {
                 self.reply(format!("{tag} NO [ALREADYEXISTS] Mailbox already exists"));
             }
-            MailboxMutationResult::NotFound => {
+            Some(MailboxMutationOutcome::NotFound) => {
                 self.reply(format!("{tag} NO [NONEXISTENT] No such mailbox"));
             }
-            MailboxMutationResult::InvalidName => {
+            Some(MailboxMutationOutcome::InvalidName) => {
                 self.reply(format!("{tag} NO Invalid mailbox name"));
             }
-            MailboxMutationResult::CannotCreateInbox => {
+            Some(MailboxMutationOutcome::CannotCreateInbox) => {
                 self.reply(format!("{tag} NO Cannot create INBOX"));
             }
-            MailboxMutationResult::CannotDeleteInbox => {
+            Some(MailboxMutationOutcome::CannotDeleteInbox) => {
                 self.reply(format!("{tag} NO Cannot delete INBOX"));
             }
-            MailboxMutationResult::CannotRenameToInbox => {
+            Some(MailboxMutationOutcome::CannotRenameToInbox) => {
                 self.reply(format!("{tag} NO Cannot rename to INBOX"));
             }
-            MailboxMutationResult::Unavailable => self.unavailable(&tag),
+            None => self.unavailable(&tag),
         }
     }
 

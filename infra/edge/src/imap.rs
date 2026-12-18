@@ -3,10 +3,10 @@
 use std::{net::IpAddr, time::Duration};
 
 use haku_contract::MailAccountAccess;
+use haku_core::imap::FlagUpdateMode;
 use haku_protocol::imap::{
-    AppendResult, Authentication, Credentials, Event, ExpungeResult, FetchRequest, FlagUpdateMode,
-    MailboxMutationResult, MailboxRead, SearchResult, Session, StoreRequest, StoreResult,
-    TransferResult,
+    AppendResult, Authentication, Credentials, Event, ExpungeResult, FetchRequest, MailboxRead,
+    SearchResult, Session, StoreRequest, StoreResult, TransferResult,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -303,7 +303,7 @@ fn reject_without_access(event: &Event, session: &mut Session) {
         | Event::DeleteMailbox(_)
         | Event::RenameMailbox { .. }
         | Event::SubscribeMailbox { .. } => {
-            session.mailbox_mutated(MailboxMutationResult::Unavailable);
+            session.mailbox_mutated(None);
         }
         Event::StoreFlags(_) => session.flags_stored(StoreResult::Unavailable),
         Event::CopyMessages(_) => session.messages_copied(TransferResult::Unavailable),
@@ -411,13 +411,13 @@ mod tests {
         LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
         ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
         MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
-        MailboxContents, MailboxMessage, MailboxMutationOutcome, MailboxMutationResponse,
-        READ_MAILBOX_PATH, READ_MESSAGE_PATH, RENAME_MAILBOX_PATH, ReadMailboxRequest,
-        ReadMailboxResponse, ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
-        STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
-        StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags, SubscribeMailboxRequest,
-        SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
+        MailboxContents, MailboxMessage, MailboxMutationResponse, READ_MAILBOX_PATH,
+        READ_MESSAGE_PATH, RENAME_MAILBOX_PATH, ReadMailboxRequest, ReadMailboxResponse,
+        ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH,
+        SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest,
+        StoreFlagsResponse, SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
     };
+    use haku_core::imap::{MailboxMutationOutcome, StoredMessageFlags, SubscribedMailbox};
     use secrecy::{ExposeSecret, SecretString};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -663,6 +663,28 @@ mod tests {
         );
         let output = converse(compute, "a LOGIN mail@example.test secret\r\nb LOGOUT\r\n").await?;
         assert!(output.contains("a NO [UNAVAILABLE]"), "{output}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_mailbox_changes_are_temporary_failures() -> anyhow::Result<()> {
+        // This stand-in serves no Mailbox changes, so each call to it fails.
+        let output = converse(
+            fake_compute().await?,
+            "a LOGIN mail@example.test secret\r\n\
+             b CREATE Archive\r\n\
+             c RENAME Archive Old\r\n\
+             d SUBSCRIBE Old\r\n\
+             e UNSUBSCRIBE Old\r\n\
+             f DELETE Old\r\n\
+             g LOGOUT\r\n",
+        )
+        .await?;
+        for tag in ["b", "c", "d", "e", "f"] {
+            let reply =
+                format!("{tag} NO [UNAVAILABLE] Mail data is unavailable, try again later\r\n");
+            assert!(output.contains(&reply), "{output}");
+        }
         Ok(())
     }
 

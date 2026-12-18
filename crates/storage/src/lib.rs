@@ -27,9 +27,8 @@ pub use dkim::{
 };
 pub use fingerprint::DeliveryFingerprint;
 pub use imap_write::{
-    AppendMessage, AppendResult, ExpungeResult, FlagUpdateMode, MailboxMutationOutcome,
-    MailboxSearch, SearchResult, StoreFlagsResult, StoredMessageFlags, SubscribedMailbox,
-    TransferOutcome, WriteMailError, normalize_mailbox_name,
+    AppendMessage, AppendResult, ExpungeResult, SearchResult, StoreFlagsResult, TransferOutcome,
+    WriteMailError, normalize_mailbox_name,
 };
 pub use jmap_write::{
     CreateMailboxInput, EmailImportFailure, EmailImportResult, EmailPatchInput, EmailSetFailure,

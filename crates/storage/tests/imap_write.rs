@@ -5,12 +5,15 @@ mod support;
 use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
+    imap::{
+        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
+        SubscribedMailbox,
+    },
     message::{MessageId, ThreadId, Uid},
 };
 use haku_storage::{
-    AppendMessage, AppendResult, DataType, DeliveryFingerprint, ExpungeResult, FlagUpdateMode,
-    InstanceDatabases, InstanceId, MailAccountId, MailboxMutationOutcome, MailboxSearch,
-    NewMessage, StoreFlagsResult, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
+    AppendMessage, AppendResult, DataType, DeliveryFingerprint, ExpungeResult, InstanceDatabases,
+    InstanceId, MailAccountId, NewMessage, StoreFlagsResult, TransferOutcome,
 };
 use support::make_every_change_counter_guard_lose;
 

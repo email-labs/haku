@@ -392,15 +392,15 @@ async fn seed_upload(fixture: &Fixture, raw: &[u8]) -> Result<String> {
 
 async fn assert_imported_searchable(fixture: &Fixture, mailbox_id: &str) -> Result<()> {
     for criteria in [
-        haku_storage::MailboxSearch::Header {
+        haku_core::imap::MailboxSearch::Header {
             name: "From".into(),
             value: "ada@outside.test".into(),
         },
-        haku_storage::MailboxSearch::Header {
+        haku_core::imap::MailboxSearch::Header {
             name: "Subject".into(),
             value: "Imported thread".into(),
         },
-        haku_storage::MailboxSearch::SentOn("2026-12-05".into()),
+        haku_core::imap::MailboxSearch::SentOn("2026-12-05".into()),
     ] {
         let found = fixture
             .databases

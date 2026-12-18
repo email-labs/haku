@@ -14,15 +14,14 @@ use haku_contract::{
     APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AppendMessageRequest, AppendOutcome,
     COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH,
     DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, ExpungeMailboxResponse,
-    FlagUpdateMode, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
-    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationOutcome,
-    MailboxMutationResponse, MailboxSearch, RENAME_MAILBOX_PATH, RenameMailboxRequest,
-    SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
-    SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse, StoredMessageFlags,
-    SubscribeMailboxRequest, SubscribedMailbox, TransferMessagesRequest, TransferOutcome,
+    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListSubscribedMailboxesResponse,
+    MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH, MailAccountStorageQuotaRequest,
+    MailAccountStorageQuotaResponse, MailboxMutationResponse, RENAME_MAILBOX_PATH,
+    RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
+    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, StoreFlagsResponse,
+    SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
 };
-use haku_core::message::MessageId;
+use haku_core::{imap::MailboxMutationOutcome, message::MessageId};
 use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
 
 use crate::{
@@ -120,15 +119,7 @@ pub(crate) async fn list_subscribed_mailboxes(
         .subscribed_mailboxes(instance_id, &mail_account_id)
         .await
         .map_err(|cause| internal_error_caused_by("cannot list subscribed mailboxes", cause))?;
-    Ok(Json(ListSubscribedMailboxesResponse {
-        mailboxes: mailboxes
-            .into_iter()
-            .map(|entry| SubscribedMailbox {
-                name: entry.name,
-                selectable: entry.selectable,
-            })
-            .collect(),
-    }))
+    Ok(Json(ListSubscribedMailboxesResponse { mailboxes }))
 }
 
 pub(crate) async fn create_mailbox(
@@ -142,12 +133,10 @@ pub(crate) async fn create_mailbox(
         .create_mailbox(instance_id, &mail_account_id, &request.name)
         .await
         .map_err(|cause| write_mail_error("cannot create mailbox", &cause))?;
-    if outcome == storage::MailboxMutationOutcome::Ok {
+    if outcome == MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(MailboxMutationResponse {
-        outcome: map_mutation_outcome(outcome),
-    }))
+    Ok(Json(MailboxMutationResponse { outcome }))
 }
 
 pub(crate) async fn delete_mailbox(
@@ -161,12 +150,10 @@ pub(crate) async fn delete_mailbox(
         .delete_mailbox(instance_id, &mail_account_id, &request.name)
         .await
         .map_err(|cause| write_mail_error("cannot delete mailbox", &cause))?;
-    if outcome == storage::MailboxMutationOutcome::Ok {
+    if outcome == MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(MailboxMutationResponse {
-        outcome: map_mutation_outcome(outcome),
-    }))
+    Ok(Json(MailboxMutationResponse { outcome }))
 }
 
 pub(crate) async fn rename_mailbox(
@@ -180,12 +167,10 @@ pub(crate) async fn rename_mailbox(
         .rename_mailbox(instance_id, &mail_account_id, &request.from, &request.to)
         .await
         .map_err(|cause| write_mail_error("cannot rename mailbox", &cause))?;
-    if outcome == storage::MailboxMutationOutcome::Ok {
+    if outcome == MailboxMutationOutcome::Ok {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(MailboxMutationResponse {
-        outcome: map_mutation_outcome(outcome),
-    }))
+    Ok(Json(MailboxMutationResponse { outcome }))
 }
 
 pub(crate) async fn subscribe_mailbox(
@@ -207,9 +192,7 @@ pub(crate) async fn subscribe_mailbox(
     if changed {
         changes::publish(&compute.registry, instance_id).await;
     }
-    Ok(Json(MailboxMutationResponse {
-        outcome: map_mutation_outcome(outcome),
-    }))
+    Ok(Json(MailboxMutationResponse { outcome }))
 }
 
 pub(crate) async fn store_flags(
@@ -218,11 +201,6 @@ pub(crate) async fn store_flags(
 ) -> Result<Json<StoreFlagsResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
-    let mode = match request.mode {
-        FlagUpdateMode::Replace => storage::FlagUpdateMode::Replace,
-        FlagUpdateMode::Add => storage::FlagUpdateMode::Add,
-        FlagUpdateMode::Remove => storage::FlagUpdateMode::Remove,
-    };
     let result = compute
         .databases
         .store_flags(
@@ -230,7 +208,7 @@ pub(crate) async fn store_flags(
             &mail_account_id,
             &request.mailbox_id,
             &request.uids,
-            mode,
+            request.mode,
             request.deleted,
             &request.keywords,
         )
@@ -242,15 +220,7 @@ pub(crate) async fn store_flags(
     Ok(Json(StoreFlagsResponse {
         found: result.found,
         change_counter: result.change_counter,
-        messages: result
-            .messages
-            .into_iter()
-            .map(|entry| StoredMessageFlags {
-                uid: entry.uid,
-                deleted: entry.deleted,
-                keywords: entry.keywords,
-            })
-            .collect(),
+        messages: result.messages,
     }))
 }
 
@@ -461,14 +431,13 @@ pub(crate) async fn search_mailbox(
 ) -> Result<Json<SearchMailboxResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
     let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
-    let criteria = map_search(request.criteria);
     let result = compute
         .databases
         .search_mailbox(
             instance_id,
             &mail_account_id,
             &request.mailbox_id,
-            &criteria,
+            &request.criteria,
         )
         .await
         .map_err(|cause| internal_error_caused_by("cannot search mailbox", cause))?;
@@ -505,53 +474,6 @@ fn parse_append_header(headers: &HeaderMap) -> Result<AppendMessageRequest, Stat
     serde_json::from_slice(&json).map_err(|_json_error| StatusCode::BAD_REQUEST)
 }
 
-fn map_mutation_outcome(outcome: storage::MailboxMutationOutcome) -> MailboxMutationOutcome {
-    match outcome {
-        storage::MailboxMutationOutcome::Ok => MailboxMutationOutcome::Ok,
-        storage::MailboxMutationOutcome::AlreadyExists => MailboxMutationOutcome::AlreadyExists,
-        storage::MailboxMutationOutcome::NotFound => MailboxMutationOutcome::NotFound,
-        storage::MailboxMutationOutcome::InvalidName => MailboxMutationOutcome::InvalidName,
-        storage::MailboxMutationOutcome::CannotCreateInbox => {
-            MailboxMutationOutcome::CannotCreateInbox
-        }
-        storage::MailboxMutationOutcome::CannotDeleteInbox => {
-            MailboxMutationOutcome::CannotDeleteInbox
-        }
-        storage::MailboxMutationOutcome::CannotRenameToInbox => {
-            MailboxMutationOutcome::CannotRenameToInbox
-        }
-    }
-}
-
-fn map_search(criteria: MailboxSearch) -> storage::MailboxSearch {
-    match criteria {
-        MailboxSearch::All => storage::MailboxSearch::All,
-        MailboxSearch::And(children) => {
-            storage::MailboxSearch::And(children.into_iter().map(map_search).collect())
-        }
-        MailboxSearch::Or(left, right) => {
-            storage::MailboxSearch::Or(Box::new(map_search(*left)), Box::new(map_search(*right)))
-        }
-        MailboxSearch::Not(inner) => storage::MailboxSearch::Not(Box::new(map_search(*inner))),
-        MailboxSearch::UidRanges(ranges) => storage::MailboxSearch::UidRanges(ranges),
-        MailboxSearch::Deleted(present) => storage::MailboxSearch::Deleted(present),
-        MailboxSearch::Keyword { keyword, present } => {
-            storage::MailboxSearch::Keyword { keyword, present }
-        }
-        MailboxSearch::Larger(size) => storage::MailboxSearch::Larger(size),
-        MailboxSearch::Smaller(size) => storage::MailboxSearch::Smaller(size),
-        MailboxSearch::ReceivedBefore(bound) => storage::MailboxSearch::ReceivedBefore(bound),
-        MailboxSearch::ReceivedOn { start, end } => {
-            storage::MailboxSearch::ReceivedOn { start, end }
-        }
-        MailboxSearch::ReceivedSince(bound) => storage::MailboxSearch::ReceivedSince(bound),
-        MailboxSearch::SentBefore(date) => storage::MailboxSearch::SentBefore(date),
-        MailboxSearch::SentOn(date) => storage::MailboxSearch::SentOn(date),
-        MailboxSearch::SentSince(date) => storage::MailboxSearch::SentSince(date),
-        MailboxSearch::Header { name, value } => storage::MailboxSearch::Header { name, value },
-    }
-}
-
 /// Maps a failed mail write to the status to send: temporary either way, more precise for a conflict.
 fn write_mail_error(message: &'static str, error: &storage::WriteMailError) -> StatusCode {
     if error.is_conflict() {
@@ -575,11 +497,15 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
     use haku_contract::{
         APPEND_REQUEST_HEADER, AppendMessageRequest, AppendOutcome, CreateMailboxRequest,
-        ExpungeMailboxRequest, FlagUpdateMode, MailAccountAccess, MailboxMutationOutcome,
-        MailboxSearch, SearchMailboxRequest, StoreFlagsRequest, TransferMessagesRequest,
-        TransferOutcome,
+        ExpungeMailboxRequest, MailAccountAccess, SearchMailboxRequest, StoreFlagsRequest,
+        TransferMessagesRequest, TransferOutcome,
     };
-    use haku_core::{email_address::EmailAddress, message::Uid, storage_quota::StorageLimits};
+    use haku_core::{
+        email_address::EmailAddress,
+        imap::{FlagUpdateMode, MailboxMutationOutcome, MailboxSearch},
+        message::Uid,
+        storage_quota::StorageLimits,
+    };
     use haku_storage::{DataType, InstanceDatabases, InstanceId, MailAccountId, MessageStorage};
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::broadcast;
