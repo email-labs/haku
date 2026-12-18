@@ -1,34 +1,17 @@
 /** Exercises Better Auth through the management API: credentials, closed routes, fixed owners. */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { OrganizationId, RequestId, SessionId } from "@haku/id";
+import { type OrganizationId, RequestId, SessionId } from "@haku/id";
 import { eq } from "drizzle-orm";
-import { Authorization } from "@haku/contract/authorization";
-import { organization } from "@haku/contract/organizations";
-import { NotFound, ServerError } from "@haku/contract/problems";
-import { Effect, Layer, Option, Schema } from "effect";
-import { HttpRouter, HttpServer } from "effect/http";
-import {
-  HttpApi,
-  HttpApiBuilder,
-  HttpApiEndpoint,
-  HttpApiGroup,
-  HttpApiMiddleware,
-} from "effect/http-api";
+import { Effect, Option, Schema } from "effect";
 
 import { callAuth } from "../src/auth";
-import { authorizeCallers } from "../src/caller";
 import { Registry } from "../src/database";
-import { operationFailed } from "../src/failures";
-import { requestBoundary } from "../src/management-api";
-import { readOrganization } from "../src/organizations";
 import { apiKeys, memberships, organizations, sessions, users } from "../src/schema";
-import { accessTests } from "./access";
 import {
   type Credentials,
   expectProblem,
   origin,
-  requester,
   startManagementApi,
   type TestUser,
 } from "./management";
@@ -52,56 +35,6 @@ async function createKey(user: TestUser, body: object) {
   const { id, key } = Schema.decodeUnknownSync(createdKey)(await response.json());
   return { id, bearer: { authorization: `Bearer ${key}` } };
 }
-
-/** An endpoint that changes something, declared as a management API resource would be. */
-const changeApi = HttpApi.make("change")
-  .add(
-    HttpApiGroup.make("organizations")
-      .add(
-        HttpApiEndpoint.post("change", "/v1/organizations/:organizationId/change", {
-          params: { organizationId: OrganizationId.schema },
-          success: organization,
-          error: [NotFound, ServerError],
-        }),
-      )
-      .middleware(Authorization),
-  )
-  .middleware(HttpApiMiddleware.ProblemDetails);
-
-const changing = HttpRouter.toWebHandler(
-  HttpApiBuilder.layer(changeApi).pipe(
-    Layer.provide(
-      HttpApiBuilder.group(changeApi, "organizations", (handlers) =>
-        handlers.handle("change", ({ params }) =>
-          readOrganization(params.organizationId).pipe(
-            Effect.catchTag("EffectDrizzleQueryError", operationFailed),
-          ),
-        ),
-      ),
-    ),
-    Layer.provide(authorizeCallers(Option.none())),
-    Layer.provideMerge(
-      Layer.mergeAll(
-        Layer.succeedContext(await api.runtime.context()),
-        HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
-        requestBoundary,
-        HttpServer.layerServices,
-      ),
-    ),
-  ),
-  { disableLogger: true },
-);
-afterAll(changing.dispose);
-const changeRequest = requester((request) => changing.handler(request));
-
-accessTests(
-  { ...api, request: changeRequest },
-  "an endpoint that changes something",
-  async (owner) => ({
-    path: `/v1/organizations/${await api.createOrganization(owner)}/change`,
-    payload: {},
-  }),
-);
 
 const owners = (organizationId: OrganizationId) =>
   api.runtime.runPromise(
@@ -153,7 +86,15 @@ describe("sessions", () => {
     });
     try {
       const user = await deployed.createUser();
+      const id = await deployed.createOrganization(user);
       expect(user.session.cookie).toStartWith("__Secure-");
+      const rename = (from: string) =>
+        deployed.request(
+          { path: `/v1/organizations/${id}`, method: "PATCH", payload: { name: "Renamed" } },
+          { ...user.session, origin: from },
+        );
+      await expectProblem(await rename(origin), 403, "forbidden");
+      expect((await rename("https://haku.example.test")).status).toBe(200);
       const signOut = (from: string) =>
         deployed.request(
           { path: "/api/auth/sign-out", payload: {} },
@@ -267,9 +208,13 @@ describe("a read key cannot obtain more access", () => {
 
   test("an unknown configuration gives a read key", async () => {
     const user = await api.createUser();
-    const path = `/v1/organizations/${await api.createOrganization(user)}/change`;
+    const path = `/v1/organizations/${await api.createOrganization(user)}`;
     const { bearer } = await createKey(user, { configId: "administrator" });
-    await expectProblem(await changeRequest({ path, payload: {} }, bearer), 403, "forbidden");
+    await expectProblem(
+      await api.request({ path, method: "PATCH", payload: { name: "Renamed" } }, bearer),
+      403,
+      "forbidden",
+    );
   });
 
   test("a User cannot revoke another User's key or create one from another origin", async () => {
