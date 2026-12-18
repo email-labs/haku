@@ -25,6 +25,7 @@ import type {
   InstanceStorageQuota,
   InstanceStorageQuotaSettings,
   MailAccountStorageQuota,
+  Organization,
 } from "../src/management";
 import { managementClient } from "../src/management";
 
@@ -33,9 +34,12 @@ type Equal<A, B> =
 type Assert<T extends true> = T;
 
 type Client = ReturnType<typeof managementClient>["storageQuotas"];
+type OrganizationsClient = ReturnType<typeof managementClient>["organizations"];
 
 /** Every method's type names only plain data and `Promise`, so no Effect type can appear. */
 export type MainExportIsPlain = [
+  Assert<Equal<ReturnType<OrganizationsClient["create"]>, Promise<Organization>>>,
+  Assert<Equal<ReturnType<OrganizationsClient["update"]>, Promise<Organization>>>,
   Assert<Equal<ReturnType<Client["readInstance"]>, Promise<InstanceStorageQuota>>>,
   Assert<Equal<Parameters<Client["updateInstance"]>[0]["payload"], InstanceStorageQuotaSettings>>,
   Assert<Equal<ReturnType<Client["updateInstance"]>, Promise<InstanceStorageQuota>>>,

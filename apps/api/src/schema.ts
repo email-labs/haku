@@ -585,3 +585,13 @@ export const completedJobs = pgTable(
     index("completed_jobs_outbox_version").on(table.instanceId, table.outboxVersion),
   ],
 );
+
+/** Deployment-wide settings changed without a restart, read on each request. */
+export const deploymentSettings = pgTable(
+  "deployment_settings",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    usersCanCreateOrganizations: boolean("users_can_create_organizations").default(true).notNull(),
+  },
+  (table) => [check("deployment_settings_singleton", sql`${table.singleton}`)],
+);
