@@ -9,8 +9,8 @@ use haku_core::{
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
-    InstanceDatabases, InstanceId, MessageObjectKey, ReadStorageUsageError,
-    mail_account_write::counter_u64,
+    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, NewMessage,
+    ReadStorageUsageError, mail_account_write::counter_u64,
 };
 
 /// What the write adds to the Mail Account and Instance.
@@ -160,6 +160,89 @@ impl InstanceDatabases {
         let used = live_instance_storage_usage(&mut transaction, now).await?;
         transaction.commit().await?;
         Ok(used)
+    }
+
+    /// Checks the same Storage Quotas as the guarded Message write before storing its object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Instance Database cannot be opened, migrated or checked.
+    pub async fn check_message_storage(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+        message: &NewMessage,
+        limits: StorageLimits,
+        now: i64,
+    ) -> Result<Option<StorageQuotaScope>, ReadStorageUsageError> {
+        self.check_storage_addition(
+            instance_id,
+            mail_account_id,
+            limits,
+            now,
+            StorageAddition::Message {
+                object: &message.message_object,
+                size: message.size,
+            },
+        )
+        .await
+    }
+
+    /// Checks the Instance Storage Quota for a blob before storing its object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Instance Database cannot be opened, migrated or checked.
+    pub async fn check_upload_storage(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+        blob_id: &MessageObjectKey,
+        size: u64,
+        limits: StorageLimits,
+        now: i64,
+    ) -> Result<Option<StorageQuotaScope>, ReadStorageUsageError> {
+        self.check_storage_addition(
+            instance_id,
+            mail_account_id,
+            // An upload never counts towards the Mail Account, so its limit alone needs no check.
+            StorageLimits {
+                mail_account: None,
+                instance: limits.instance,
+            },
+            now,
+            StorageAddition::Reference {
+                object: blob_id,
+                size,
+            },
+        )
+        .await
+    }
+
+    async fn check_storage_addition(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+        limits: StorageLimits,
+        now: i64,
+        addition: StorageAddition<'_>,
+    ) -> Result<Option<StorageQuotaScope>, ReadStorageUsageError> {
+        if limits.is_unlimited() {
+            return Ok(None);
+        }
+        let mut connection = self.open(instance_id).await?;
+        // Use the same view of expired uploads as the guarded write.
+        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let scope = charge(
+            &mut transaction,
+            limits,
+            now,
+            mail_account_id.as_str(),
+            addition,
+        )
+        .await?;
+        transaction.rollback().await?;
+        Ok(scope)
     }
 
     /// Estimates whether a recipient can store the declared message size.

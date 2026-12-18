@@ -271,15 +271,33 @@ pub(crate) async fn upload(
         .await
         .map_err(IntoResponse::into_response)?;
     let media_type = upload_media_type(&headers);
-    let key = compute
+    let key = MessageObjectKey::of(&bytes);
+    let uploaded_at = crate::delivery::received_at()
+        .ok_or_else(|| internal_error("system clock is before the Unix epoch").into_response())?;
+    if let Some(scope) = compute
+        .databases
+        .check_upload_storage(
+            signed_in.instance_id,
+            &signed_in.mail_account_id,
+            &key,
+            size,
+            storage_limits,
+            uploaded_at,
+        )
+        .await
+        .map_err(|cause| {
+            internal_error_caused_by("cannot check storage limits", cause).into_response()
+        })?
+    {
+        return Err(upload_over_quota(scope));
+    }
+    compute
         .message_storage
         .put(signed_in.instance_id, &bytes)
         .await
         .map_err(|cause| {
             internal_error_caused_by("cannot store uploaded blob", cause).into_response()
         })?;
-    let uploaded_at = crate::delivery::received_at()
-        .ok_or_else(|| internal_error("system clock is before the Unix epoch").into_response())?;
     compute
         .databases
         .record_upload(
@@ -294,16 +312,7 @@ pub(crate) async fn upload(
         .await
         .map_err(|cause| {
             if let Some(scope) = cause.storage_quota_scope() {
-                let status = StatusCode::INSUFFICIENT_STORAGE;
-                let error = over_quota(scope);
-                return problem_response(
-                    status,
-                    serde_json::json!({
-                        "type": format!("urn:ietf:params:jmap:error:{}", error.kind),
-                        "status": status.as_u16(),
-                        "detail": error.description,
-                    }),
-                );
+                return upload_over_quota(scope);
             }
             internal_error_caused_by("cannot record uploaded blob", cause).into_response()
         })?;
@@ -374,6 +383,19 @@ fn limit_exceeded(status: StatusCode, limit: &'static str, detail: &'static str)
             "status": status.as_u16(),
             "detail": detail,
             "limit": limit,
+        }),
+    )
+}
+
+fn upload_over_quota(scope: StorageQuotaScope) -> Response {
+    let status = StatusCode::INSUFFICIENT_STORAGE;
+    let error = over_quota(scope);
+    problem_response(
+        status,
+        serde_json::json!({
+            "type": format!("urn:ietf:params:jmap:error:{}", error.kind),
+            "status": status.as_u16(),
+            "detail": error.description,
         }),
     )
 }
@@ -939,8 +961,27 @@ mod tests {
         assert_eq!(body["type"], "urn:ietf:params:jmap:error:overQuota");
         assert_eq!(body["detail"], "The organization's storage is full");
 
+        let key = haku_storage::MessageObjectKey::of(b"four");
+        assert!(
+            !harness
+                .compute
+                .message_storage
+                .object_path(harness.mail_account_one.instance_id, &key)
+                .try_exists()?
+        );
+
         let fits = upload_with_limits("fit", instance_limit(3)).await?;
         assert_eq!(unwrap_response(fits).status(), StatusCode::CREATED);
+
+        let repeated = upload_with_limits(
+            "fit",
+            haku_core::storage_quota::StorageLimits {
+                mail_account: Some(0),
+                instance: Some(3),
+            },
+        )
+        .await?;
+        assert_eq!(unwrap_response(repeated).status(), StatusCode::CREATED);
 
         // A Mail Account's limit applies to its Messages, not to its uploads.
         let account_limit = haku_core::storage_quota::StorageLimits {

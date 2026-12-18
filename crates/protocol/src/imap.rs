@@ -12,7 +12,7 @@
 
 pub mod date;
 mod fetch;
-pub use fetch::message_metadata;
+pub use fetch::{message_metadata, parsed_message_metadata};
 mod mailbox;
 mod search;
 mod structure;

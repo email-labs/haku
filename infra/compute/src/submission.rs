@@ -29,10 +29,8 @@ use haku_storage::{
 use tracing::Instrument as _;
 
 use crate::{
-    Compute,
-    access::parse_access,
-    delivery::{MessageMetadata, received_at},
-    dkim::signing::PreparedOutbound,
+    Compute, access::parse_access, delivery::received_at, dkim::signing::PreparedOutbound,
+    message_index::MessageHeaders,
 };
 
 /// How often acceptance can retry after flag closure or a lost commit reply with no stored ID.
@@ -323,7 +321,7 @@ impl Compute {
             .await?;
         let message_size =
             i64::try_from(bytes.len()).map_err(|_overflow| SubmissionRejection::TooLarge)?;
-        let original = MessageMetadata::parse(&bytes);
+        let original = MessageHeaders::parse(&bytes);
         let stored = StoredSubmission {
             id,
             recipients,
