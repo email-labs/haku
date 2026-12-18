@@ -5,16 +5,17 @@ import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { InstanceId } from "@haku/id";
-import { storageQuotaApi, StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
+import { StorageQuotaAuthorization, storageQuotasGroup } from "@haku/contract/storage-quotas";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
+import { HttpApi, HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 
-import { storageQuotaEffects } from "../src/storage-quotas-effect";
+import { managementEffects } from "../src/management-effect";
 
 import {
   BadRequestError,
   BillingManagedError,
+  ForbiddenError,
   NotFoundError,
   ServerError,
   UnauthorizedError,
@@ -24,14 +25,14 @@ import type {
   InstanceStorageQuota,
   InstanceStorageQuotaSettings,
   MailAccountStorageQuota,
-} from "../src/storage-quotas";
-import { storageQuotaClient } from "../src/storage-quotas";
+} from "../src/management";
+import { managementClient } from "../src/management";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
 
-type Client = ReturnType<typeof storageQuotaClient>["storageQuotas"];
+type Client = ReturnType<typeof managementClient>["storageQuotas"];
 
 /** Every method's type names only plain data and `Promise`, so no Effect type can appear. */
 export type MainExportIsPlain = [
@@ -99,7 +100,7 @@ for (const [label, status, body, expected] of refusals) {
   await test(`${label} rejects the Promise with ${expected.name}`, async () => {
     const api = await answering(status, body);
     try {
-      const users = storageQuotaClient(api.origin, "secret").storageQuotas;
+      const users = managementClient(api.origin, "secret").storageQuotas;
       await assert.rejects(
         users.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "1" } }),
         expected,
@@ -111,11 +112,24 @@ for (const [label, status, body, expected] of refusals) {
   });
 }
 
+await test("credentials that do not allow a request reject with ForbiddenError", async () => {
+  const api = await answering(403, problem("forbidden", 403));
+  try {
+    await assert.rejects(
+      managementClient(api.origin, "key").organizations.list({ query: {} }),
+      ForbiddenError,
+    );
+    assert.deepEqual(api.seen, ["Bearer key"]);
+  } finally {
+    await api.close();
+  }
+});
+
 await test("an unreadable answer rejects with ServerError", async () => {
   const api = await answering(200, { unexpected: true });
   try {
     await assert.rejects(
-      storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+      managementClient(api.origin, "secret").storageQuotas.readInstance({
         params: { instanceId: instance },
       }),
       ServerError,
@@ -129,7 +143,7 @@ await test("an unreachable API rejects with UnavailableError", async () => {
   const api = await answering(200, {});
   await api.close();
   await assert.rejects(
-    storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+    managementClient(api.origin, "secret").storageQuotas.readInstance({
       params: { instanceId: instance },
     }),
     UnavailableError,
@@ -146,7 +160,7 @@ await test("a successful answer resolves with plain data", async () => {
   const api = await answering(200, usage);
   try {
     assert.deepEqual(
-      await storageQuotaClient(api.origin, "secret").storageQuotas.readInstance({
+      await managementClient(api.origin, "secret").storageQuotas.readInstance({
         params: { instanceId: instance },
       }),
       usage,
@@ -166,7 +180,10 @@ await test("the Effect client round-trips each declared quota operation", async 
   };
   const mailQuota = { limitBytes: null, effectiveLimitBytes: "1000", usageBytes: "17" };
   const address = "box+test@example.test";
-  const handlers = HttpApiBuilder.group(storageQuotaApi, "storageQuotas", (group) =>
+  const quotaApi = HttpApi.make("quotas")
+    .add(storageQuotasGroup)
+    .middleware(HttpApiMiddleware.ProblemDetails);
+  const handlers = HttpApiBuilder.group(quotaApi, "storageQuotas", (group) =>
     group
       .handle("readInstance", ({ params }) => {
         assert.equal(params.instanceId, instance);
@@ -187,7 +204,7 @@ await test("the Effect client round-trips each declared quota operation", async 
       }),
   );
   const app = HttpRouter.toWebHandler(
-    HttpApiBuilder.layer(storageQuotaApi).pipe(
+    HttpApiBuilder.layer(quotaApi).pipe(
       Layer.provide(handlers),
       Layer.provideMerge(
         Layer.mergeAll(
@@ -233,7 +250,7 @@ await test("the Effect client round-trips each declared quota operation", async 
   assert.ok(bound && typeof bound === "object");
   try {
     const { storageQuotas: client } = Effect.runSync(
-      storageQuotaEffects(new URL(`http://127.0.0.1:${bound.port}`), Redacted.make("secret")),
+      managementEffects(new URL(`http://127.0.0.1:${bound.port}`), Redacted.make("secret")),
     );
     assert.deepEqual(
       await Effect.runPromise(client.readInstance({ params: { instanceId: instance } })),

@@ -19,6 +19,13 @@ export class Unauthorized extends HttpApiError.Problem<Unauthorized>()("Unauthor
   title: "The credentials are missing or were not accepted",
 }) {}
 
+/** The caller is known, but may not do this with the credentials it sent. */
+export class Forbidden extends HttpApiError.Problem<Forbidden>()("Forbidden", {
+  type: problemType("forbidden"),
+  status: 403,
+  title: "The credentials do not allow this request",
+}) {}
+
 /** The resource does not exist, or the caller may not know that it does. */
 export class NotFound extends HttpApiError.Problem<NotFound>()("NotFound", {
   type: problemType("not-found"),

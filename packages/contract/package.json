@@ -4,6 +4,10 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./authorization": "./src/authorization.ts",
+    "./lists": "./src/lists.ts",
+    "./management-api": "./src/management-api.ts",
+    "./organizations": "./src/organizations.ts",
     "./problems": "./src/problems.ts",
     "./storage-quotas": "./src/storage-quotas.ts"
   },

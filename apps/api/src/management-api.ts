@@ -2,8 +2,9 @@
 
 import { STATUS_CODES } from "node:http";
 
+import { managementApi as contract } from "@haku/contract/management-api";
 import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
-import { StorageQuotaAuthorization, storageQuotaApi } from "@haku/contract/storage-quotas";
+import { StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { RequestId } from "@haku/id";
 import { ByteSize, Cause, Effect, Layer, Option, Redacted } from "effect";
 import {
@@ -20,11 +21,14 @@ import {
 } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 
+import { type Auth, authRoutes, isAuthPath } from "./auth";
 import { bearerCheck } from "./authorization";
 import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
 import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
+import { authorizeCallers } from "./caller";
 import type { controlPlaneConfig } from "./config";
 import type { Registry } from "./database";
+import { organizationHandlers } from "./organizations";
 import { storageQuotaHandlers } from "./storage-quotas";
 
 /** The response header that carries the Request ID. */
@@ -65,6 +69,14 @@ function toProblem(response: HttpServerResponse.HttpServerResponse) {
   }
 }
 
+/** Whether Better Auth answered with its own error body, which its browser client reads. */
+const isAuthError = (
+  request: HttpServerRequest.HttpServerRequest,
+  response: HttpServerResponse.HttpServerResponse,
+) =>
+  isAuthPath(request.url) &&
+  response.headers["content-type"]?.startsWith("application/json") === true;
+
 /**
  * Logs a failure that escaped the handlers, unless the request itself caused it. Only the
  * failure's name is logged: its message can carry request data.
@@ -88,12 +100,12 @@ const logFailure = Effect.fn("logManagementApiFailure")(function* (cause: Cause.
  * turns every error response into a problem. The pre-response handler sees the final response,
  * so unknown paths, refused bodies and defects are covered too.
  */
-const requestBoundary = HttpRouter.middleware(
+export const requestBoundary = HttpRouter.middleware(
   Effect.succeed((httpEffect) =>
     Effect.gen(function* () {
       const requestId = yield* Effect.sync(RequestId.make);
-      yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-        toProblem(response).pipe(
+      yield* HttpEffect.appendPreResponseHandler((request, response) =>
+        (isAuthError(request, response) ? Effect.succeed(response) : toProblem(response)).pipe(
           Effect.map(HttpServerResponse.setHeader(requestIdHeader, requestId)),
         ),
       );
@@ -107,28 +119,35 @@ const requestBoundary = HttpRouter.middleware(
   { global: true },
 );
 
-/** Builds the handler, which owns the Registry connection until it is disposed. */
-export function managementApi<E>({
+/** Builds the handler, which owns the registry connections until it is disposed. */
+export function managementApi<E, AuthE>({
   compute,
   registry,
+  auth,
+  publicUrl,
   billingSecret,
 }: {
   readonly compute: Effect.Success<typeof controlPlaneConfig>;
   readonly registry: Layer.Layer<Registry, E>;
+  readonly auth: Layer.Layer<Auth, AuthE>;
+  readonly publicUrl: Option.Option<URL>;
   readonly billingSecret: Option.Option<Redacted.Redacted<string>>;
 }) {
   const routes = Layer.mergeAll(
-    HttpApiBuilder.layer(storageQuotaApi, { openapiPath: "/openapi.json" }).pipe(
-      Layer.provide(storageQuotaHandlers(compute)),
+    HttpApiBuilder.layer(contract, { openapiPath: "/openapi.json" }).pipe(
+      Layer.provide(Layer.mergeAll(organizationHandlers, storageQuotaHandlers(compute))),
     ),
     HttpApiBuilder.layer(billingStorageQuotaApi, { openapiPath: "/billing/openapi.json" }).pipe(
       Layer.provide(billingStorageQuotaHandlers),
     ),
+    authRoutes,
     requestBoundary,
   ).pipe(
+    Layer.provide(authorizeCallers(publicUrl)),
     Layer.provideMerge(
       Layer.mergeAll(
         registry,
+        auth,
         FetchHttpClient.layer,
         HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
         Layer.succeed(StorageQuotaAuthorization, {

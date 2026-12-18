@@ -7,13 +7,15 @@ import { Effect, ManagedRuntime, Option, Redacted, Schema } from "effect";
 
 import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
+import { authLayer } from "../src/auth";
 import { managementApi } from "../src/management-api";
 import { instances, mailAccountStorageLimits } from "../src/schema";
 
 const instance = InstanceId.make();
 const billingInstance = InstanceId.make();
 const secret = Redacted.make("a".repeat(64));
-const registry = registryLayer(await Effect.runPromise(registryUrl));
+const url = await Effect.runPromise(registryUrl);
+const registry = registryLayer(url);
 const database = ManagedRuntime.make(registry);
 const address = "box+test@example.test";
 const computeRequest = Schema.Struct({ address: Schema.optionalKey(Schema.String) });
@@ -40,6 +42,12 @@ const billingSecret = Redacted.make("b".repeat(64));
 const app = managementApi({
   compute: { computeUrl: compute.url, secret },
   registry,
+  auth: authLayer({
+    registryUrl: url,
+    secret: Redacted.make("c".repeat(64)),
+    publicUrl: Option.none(),
+  }),
+  publicUrl: Option.none(),
   billingSecret: Option.some(billingSecret),
 });
 

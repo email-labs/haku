@@ -1,11 +1,11 @@
 /** Manages registry Storage Quota settings and reports usage from Compute. */
 
 import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
+import { managementApi } from "@haku/contract/management-api";
 import {
   BillingManaged,
   instanceStorageQuotaUpdate,
   storageBytes,
-  storageQuotaApi,
 } from "@haku/contract/storage-quotas";
 import type { InstanceId } from "@haku/id";
 import { and, eq } from "drizzle-orm";
@@ -242,7 +242,7 @@ export function storageQuotas(config: ComputeConfig) {
 /** Implements the Storage Quota management endpoints. */
 export function storageQuotaHandlers(config: ComputeConfig) {
   const quotas = storageQuotas(config);
-  return HttpApiBuilder.group(storageQuotaApi, "storageQuotas", (handlers) =>
+  return HttpApiBuilder.group(managementApi, "storageQuotas", (handlers) =>
     handlers
       .handle("readInstance", ({ params }) => quotas.readInstance(params.instanceId))
       .handle("updateInstance", ({ params, payload }) =>

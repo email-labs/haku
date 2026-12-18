@@ -56,7 +56,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts
+          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
@@ -67,6 +67,8 @@ jobs:
           HAKU_CONTROL_PLANE_SECRET=$(openssl rand -hex 32)
           export HAKU_BILLING_SECRET
           HAKU_BILLING_SECRET=$(openssl rand -hex 32)
+          export HAKU_AUTH_SECRET
+          HAKU_AUTH_SECRET=$(openssl rand -hex 32)
           export HAKU_WORKER_SECRET
           HAKU_WORKER_SECRET=$(openssl rand -hex 32)
           export HAKU_EDGE_SECRET
