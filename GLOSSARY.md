@@ -9,16 +9,24 @@ The top-level owner of **Instances**, owned by the **User** it belongs to (the *
 _Avoid_: Team, workspace, tenant
 
 **User**:
-A person who signs in to the console, API or **CLI** to manage the **Organizations** they own.
+A person who signs in to the console or **CLI** to manage the **Organizations** they own.
 _Avoid_: Member, account
 
 **Instance**:
-An independent email environment owned by an **Organization**, with its own **Domains**, **Mail Accounts**, settings and isolated data.
+An independent email environment owned by an **Organization**, with its own **Domains** (always at least one, which may be a **Pending Domain**), **Mail Accounts**, settings and isolated data.
 _Avoid_: Server, tenant, environment
 
 **Control Plane**:
 The console, management API, **CLI** and SDK, through which **Users** manage **Organizations**, **Instances**, **Domains** and **Mail Accounts**.
 _Avoid_: Product layer, management layer, dashboard
+
+**Management API**:
+The HTTP API of the **Control Plane**, for developers' own applications as much as the console, **CLI** and SDK. It manages resources and never reads or sends **Messages**, which is what JMAP is for.
+_Avoid_: Public API, REST API, email API
+
+**API Key**:
+A revocable credential for the **Management API**, belonging either to one **Organization**, for an application, or to a **User**, for the **CLI** and their own scripts.
+_Avoid_: Access token, service account
 
 **Platform Registry**:
 The PostgreSQL database that holds **Organizations**, **Instances**, their routing and the job queue.
@@ -57,9 +65,25 @@ _Avoid_: Operator command, CLI
 **Domain**:
 An internet domain connected to and verified for one **Instance**, under which **Mail Accounts** have addresses.
 
+**Primary Domain**:
+The one **Domain** or **Pending Domain** by which an **Instance** is named: the first one added, until another is made primary.
+_Avoid_: Main domain, default domain
+
+**Pending Domain**:
+An internet domain added to an **Instance** whose ownership TXT record has not yet passed its **Record Check**; it becomes a **Domain** once it does.
+_Avoid_: Domain claim, unverified domain
+
 **Mail Account**:
 An email address with credentials that a mail client or application uses to send and receive over JMAP, IMAP and SMTP, belonging to one **Instance**.
 _Avoid_: Account, user, mailbox
+
+**Suspended Mail Account**:
+A **Mail Account** that cannot sign in or send, but still receives and keeps its mail.
+_Avoid_: Disabled account, blocked account
+
+**Mail Account Setup Link**:
+A single-use link that lets the person using a **Mail Account** set its password.
+_Avoid_: Invitation, invite link, password reset link
 
 **Message**:
 A single email held by a **Mail Account**, which keeps one identity while it is in one or more **Mailboxes**.

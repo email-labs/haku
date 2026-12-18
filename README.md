@@ -26,11 +26,11 @@ Each instance contains domains, mail accounts, mailboxes, messages and settings.
 
 ``` text
 Organization
-├── production
+├── Instance: example.com
 │   ├── example.com
 │   └── Mail accounts
 │       └── Mailboxes
-└── development
+└── Instance: dev.example.com
     ├── dev.example.com
     └── Mail accounts
         └── Mailboxes
