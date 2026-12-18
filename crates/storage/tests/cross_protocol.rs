@@ -8,7 +8,8 @@ use haku_core::{
 };
 use haku_storage::{
     CreateMailboxInput, DeliveryFingerprint, EmailSetRequest, ImportEmailInput, InstanceDatabases,
-    InstanceId, MailAccountId, MailboxSetRequest, MessageObjectKey, NewMessage, UpdateMailboxInput,
+    InstanceId, MailAccountId, MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage,
+    UpdateMailboxInput,
 };
 use sqlx::SqlitePool;
 
@@ -76,22 +77,24 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
             &account,
             None,
             &[ImportEmailInput {
-                imap_metadata: haku_core::message::ImapMetadata::default(),
+                message: NewMessage {
+                    imap_metadata: haku_core::message::ImapMetadata::default(),
+                    id: msg_id(1),
+                    message_object: blob,
+                    size: 512,
+                    received_at: now,
+                    subject: Some("Quarterly Budget Review".into()),
+                    header_message_id: Some("1@import.test".into()),
+                    references: Vec::new(),
+                    headers: vec![
+                        ("from".into(), "Ada <ada@outside.test>".into()),
+                        ("subject".into(), "Quarterly Budget Review".into()),
+                    ],
+                    sent_date: Some("2026-12-05".into()),
+                },
                 creation_id: "e1".into(),
-                assigned_id: msg_id(1),
-                blob_id: blob,
                 mailbox_ids: vec![inbox_id.clone()],
                 keywords: vec!["$seen".into()],
-                size: 512,
-                received_at: now,
-                subject: Some("Quarterly Budget Review".into()),
-                header_message_id: Some("1@import.test".into()),
-                references: Vec::new(),
-                headers: vec![
-                    ("from".into(), "Ada <ada@outside.test>".into()),
-                    ("subject".into(), "Quarterly Budget Review".into()),
-                ],
-                sent_date: Some("2026-12-05".into()),
             }],
             StorageLimits::default(),
             NOW,
@@ -124,21 +127,23 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
 async fn jmap_email_destroy_cleans_up_search_headers_and_sent_dates() -> TestResult {
     let (dir, db, account, inbox_id) = setup().await?;
     let message_id = msg_id(42);
-    let message = NewMessage {
-        id: message_id,
-        message_object: key(42),
+    let message = MessageDelivery {
+        message: NewMessage {
+            id: message_id,
+            message_object: key(42),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: 256,
+            received_at: 1_700_000_000,
+            subject: Some("Ephemeral".into()),
+            header_message_id: Some("42@example.test".into()),
+            references: Vec::new(),
+            headers: vec![
+                ("from".into(), "Sender <sender@outside.test>".into()),
+                ("subject".into(), "Ephemeral".into()),
+            ],
+            sent_date: Some("2026-12-05".into()),
+        },
         fingerprint: DeliveryFingerprint::of(b"destroy-me"),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: 256,
-        received_at: 1_700_000_000,
-        subject: Some("Ephemeral".into()),
-        header_message_id: Some("42@example.test".into()),
-        references: Vec::new(),
-        headers: vec![
-            ("from".into(), "Sender <sender@outside.test>".into()),
-            ("subject".into(), "Ephemeral".into()),
-        ],
-        sent_date: Some("2026-12-05".into()),
     };
     db.deliver_message(instance(1), &address(), &message, StorageLimits::default())
         .await?

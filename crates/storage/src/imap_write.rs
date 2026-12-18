@@ -13,18 +13,19 @@ use haku_core::{
     },
     message::{MessageId, ThreadId, Uid},
     storage_quota::StorageLimits,
-    thread::base_subject,
 };
 use sqlx::{Connection, SqliteConnection, Transaction};
 
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, ReadMailboxError,
-    delivery::{
-        counter_u64, find_thread_for_message, increment_uid_next, insert_message_headers,
-        insert_sent_date, next_uid_validity,
-    },
+    DataType, InstanceDatabases, InstanceId, MailAccountId, NewMessage, ReadMailboxError,
     mail_account_write::{
-        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, write_mail_account,
+        Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
+        write_mail_account,
+    },
+    mailboxes::next_uid_validity,
+    message_write::{
+        MessageInsert, Placement, assign_thread, copy_message, delete_unplaced_messages,
+        insert_keywords, insert_message, place_message, reserve_uids,
     },
     storage_quota_charge::{StorageAddition, charge},
 };
@@ -121,26 +122,8 @@ pub struct ExpungeResult {
 /// A message uploaded via IMAP `APPEND`.
 #[derive(Clone, Debug)]
 pub struct AppendMessage {
-    /// Newly allocated message ID.
-    pub id: MessageId,
-    /// Key of the stored message object.
-    pub message_object: MessageObjectKey,
-    /// Size in octets.
-    pub size: u64,
-    /// Internal date in seconds since the Unix epoch.
-    pub received_at: i64,
-    /// Decoded `Subject` header, if any.
-    pub subject: Option<String>,
-    /// `Message-ID` header without angle brackets, if any.
-    pub header_message_id: Option<String>,
-    /// Message-IDs from `In-Reply-To` and `References`, without angle brackets.
-    pub references: Vec<String>,
-    /// Decoded headers `(lowercase name, value)` indexed for search.
-    pub headers: Vec<(String, String)>,
-    /// Encoded IMAP envelope and body structure.
-    pub imap_metadata: haku_core::message::ImapMetadata,
-    /// Calendar date `YYYY-MM-DD` from the `Date` header, if valid.
-    pub sent_date: Option<String>,
+    /// The message to store.
+    pub message: NewMessage,
     /// Whether `\Deleted` is initially set in the target mailbox.
     pub deleted: bool,
     /// Initial persistent keywords on the message.
@@ -627,10 +610,7 @@ impl InstanceDatabases {
                         expunged_uids: Vec::new(),
                     }));
                 };
-                Ok(
-                    try_expunge_mailbox(connection, mail_account_id, &account, mailbox_id, uids)
-                        .await?,
-                )
+                Ok(try_expunge_mailbox(connection, &account, mailbox_id, uids).await?)
             }
         })
         .await
@@ -639,7 +619,7 @@ impl InstanceDatabases {
     /// Appends a message to the named mailbox, assigning its next UID and updating the change log.
     ///
     /// The same guarded write checks `storage_limits` and charges the Message. `now` expires
-    /// uploads, since `message.received_at` can be a date the client chose.
+    /// uploads, since the message's `received_at` can be a date the client chose.
     ///
     /// # Errors
     ///
@@ -668,15 +648,8 @@ impl InstanceDatabases {
                 else {
                     return Ok(Some(AppendResult::MailboxNotFound));
                 };
-                let thread_id = find_thread_for_message(
-                    connection,
-                    mail_account_id.as_str(),
-                    message.subject.as_deref(),
-                    message.header_message_id.as_deref(),
-                    &message.references,
-                )
-                .await?
-                .unwrap_or_else(|| ThreadId::from(message.id));
+                let thread_id =
+                    assign_thread(connection, mail_account_id, &message.message).await?;
                 Ok(try_append_message(
                     connection,
                     mail_account_id,
@@ -983,7 +956,7 @@ async fn delete_mailbox_rows(
     )
     .await?;
     change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Destroyed);
-    cleanup_removed_messages(transaction, mail_account_id, change, &removed).await?;
+    delete_unplaced_messages(transaction, change, removed).await?;
     Ok(Attempt::Commit(()))
 }
 
@@ -1156,17 +1129,12 @@ async fn rename_inbox(
         .await?;
     for (index, (message_id, deleted)) in rows.iter().enumerate() {
         let uid = i64::try_from(index + 1).expect("UID count fits in i64");
-        sqlx::query(
-            "INSERT INTO mailbox_messages (mailbox_id, message_id, uid, change, deleted)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(&destination_id)
-        .bind(message_id)
-        .bind(uid)
-        .bind(change.number())
-        .bind(i64::from(*deleted))
-        .execute(&mut **transaction)
-        .await?;
+        let placement = Placement {
+            mailbox_id: &destination_id,
+            uid,
+            deleted: *deleted,
+        };
+        place_message(transaction, change, message_id, placement).await?;
         change.record(DataType::Email, message_id, ChangeKind::Updated);
     }
     let next_uid = i64::try_from(rows.len() + 1).expect("UID count fits in i64");
@@ -1527,20 +1495,11 @@ async fn try_transfer_messages(
                     return Ok(Attempt::Abandon(TransferOutcome::OverStorageQuota(scope)));
                 }
             }
-            let uid_guard = sqlx::query(
-                "UPDATE mailboxes SET uid_next = uid_next + ? WHERE id = ? AND uid_next = ?",
-            )
-            .bind(count)
-            .bind(&destination.id)
-            .bind(destination.uid_next)
-            .execute(&mut **transaction)
-            .await?;
-            if uid_guard.rows_affected() != 1 {
+            if !reserve_uids(transaction, &destination.id, destination.uid_next, count).await? {
                 return Ok(Attempt::Conflict);
             }
             let (source_uids, destination_uids) = apply_transfer(
                 transaction,
-                mail_account_id,
                 change,
                 source,
                 destination,
@@ -1652,7 +1611,6 @@ async fn load_mailbox_message_ids(
 )]
 async fn apply_transfer(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
     change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     destination: &MailboxRowInfo,
@@ -1669,7 +1627,6 @@ async fn apply_transfer(
         let new_uid = decode_uid(new_uid_i64)?;
         let target_message_id = transfer_single_entry(
             transaction,
-            mail_account_id,
             change,
             source,
             destination,
@@ -1680,17 +1637,12 @@ async fn apply_transfer(
             remove_source,
         )
         .await?;
-        sqlx::query(
-            "INSERT INTO mailbox_messages (mailbox_id, message_id, uid, change, deleted)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(&destination.id)
-        .bind(&target_message_id)
-        .bind(new_uid_i64)
-        .bind(change.number())
-        .bind(i64::from(entry.deleted))
-        .execute(&mut **transaction)
-        .await?;
+        let placement = Placement {
+            mailbox_id: &destination.id,
+            uid: new_uid_i64,
+            deleted: entry.deleted,
+        };
+        place_message(transaction, change, &target_message_id, placement).await?;
         source_uids.push(entry.uid);
         destination_uids.push(new_uid);
     }
@@ -1704,7 +1656,6 @@ async fn apply_transfer(
 )]
 async fn transfer_single_entry(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
     change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     destination: &MailboxRowInfo,
@@ -1729,10 +1680,7 @@ async fn transfer_single_entry(
         .next()
         .ok_or_else(|| sqlx::Error::Protocol("missing fallback message ID".into()))?;
     let new_id_str = duplicate_id.to_string();
-    let thread_id =
-        duplicate_message(transaction, mail_account_id, &entry.message_id, &new_id_str).await?;
-    change.record(DataType::Email, &new_id_str, ChangeKind::Created);
-    change.record(DataType::Thread, &thread_id, ChangeKind::Updated);
+    copy_message(transaction, change, &entry.message_id, &new_id_str).await?;
     if remove_source {
         change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
     }
@@ -1753,71 +1701,8 @@ fn record_transfer_mailbox_changes(
     }
 }
 
-async fn duplicate_message(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    source_id: &str,
-    new_id: &str,
-) -> Result<String, sqlx::Error> {
-    let thread_id = sqlx::query_scalar::<_, String>(
-        "SELECT thread_id FROM messages WHERE id = ? AND mail_account_id = ?",
-    )
-    .bind(source_id)
-    .bind(mail_account_id.as_str())
-    .fetch_one(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "INSERT INTO messages (id, mail_account_id, thread_id, message_object, size,
-                               received_at, subject, base_subject, header_message_id,
-                               delivery_fingerprint, imap_envelope, imap_body_structure)
-         SELECT ?, mail_account_id, thread_id, message_object, size,
-                received_at, subject, base_subject, header_message_id, NULL,
-                imap_envelope, imap_body_structure
-         FROM messages WHERE id = ?",
-    )
-    .bind(new_id)
-    .bind(source_id)
-    .execute(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "INSERT INTO message_keywords (message_id, keyword)
-         SELECT ?, keyword FROM message_keywords WHERE message_id = ?",
-    )
-    .bind(new_id)
-    .bind(source_id)
-    .execute(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "INSERT INTO message_headers (message_id, position, name, value)
-         SELECT ?, position, name, value FROM message_headers WHERE message_id = ?",
-    )
-    .bind(new_id)
-    .bind(source_id)
-    .execute(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "INSERT INTO message_sent_dates (message_id, sent_date)
-         SELECT ?, sent_date FROM message_sent_dates WHERE message_id = ?",
-    )
-    .bind(new_id)
-    .bind(source_id)
-    .execute(&mut **transaction)
-    .await?;
-    sqlx::query(
-        "INSERT INTO message_thread_keys (mail_account_id, header_message_id, message_id)
-         SELECT mail_account_id, header_message_id, ?
-         FROM message_thread_keys WHERE message_id = ?",
-    )
-    .bind(new_id)
-    .bind(source_id)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(thread_id)
-}
-
 async fn try_expunge_mailbox(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     mailbox_id: &str,
     uids: Option<&[Uid]>,
@@ -1844,8 +1729,7 @@ async fn try_expunge_mailbox(
                 expunged_uids.push(uid);
                 removed_messages.push((message_id, thread_id));
             }
-            cleanup_removed_messages(transaction, mail_account_id, change, &removed_messages)
-                .await?;
+            delete_unplaced_messages(transaction, change, removed_messages).await?;
             change.record(DataType::Mailbox, mailbox_id, ChangeKind::Counts);
             Ok(Attempt::Commit(ExpungeResult {
                 found: true,
@@ -1898,65 +1782,6 @@ async fn load_expunge_targets(
         .collect()
 }
 
-async fn cleanup_removed_messages(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    change: &mut MailAccountChange,
-    removed: &[(String, String)],
-) -> Result<(), sqlx::Error> {
-    let mut affected_threads = BTreeSet::new();
-    for (message_id, thread_id) in removed {
-        let still_in_mailbox = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM mailbox_messages WHERE message_id = ?)",
-        )
-        .bind(message_id)
-        .fetch_one(&mut **transaction)
-        .await?;
-        if still_in_mailbox {
-            change.record(DataType::Email, message_id, ChangeKind::Updated);
-            continue;
-        }
-        delete_message_rows(transaction, message_id).await?;
-        change.record(DataType::Email, message_id, ChangeKind::Destroyed);
-        affected_threads.insert(thread_id.clone());
-    }
-    for thread_id in affected_threads {
-        let thread_remains = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM messages WHERE mail_account_id = ? AND thread_id = ?)",
-        )
-        .bind(mail_account_id.as_str())
-        .bind(&thread_id)
-        .fetch_one(&mut **transaction)
-        .await?;
-        let kind = if thread_remains {
-            ChangeKind::Updated
-        } else {
-            ChangeKind::Destroyed
-        };
-        change.record(DataType::Thread, &thread_id, kind);
-    }
-    Ok(())
-}
-
-async fn delete_message_rows(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    message_id: &str,
-) -> Result<(), sqlx::Error> {
-    for sql in [
-        "DELETE FROM message_keywords WHERE message_id = ?",
-        "DELETE FROM message_headers WHERE message_id = ?",
-        "DELETE FROM message_sent_dates WHERE message_id = ?",
-        "DELETE FROM message_thread_keys WHERE message_id = ?",
-        "DELETE FROM messages WHERE id = ?",
-    ] {
-        sqlx::query(sql)
-            .bind(message_id)
-            .execute(&mut **transaction)
-            .await?;
-    }
-    Ok(())
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "single transaction attempt for APPEND, with the storage check it makes"
@@ -1973,7 +1798,7 @@ async fn try_append_message(
 ) -> Result<Option<AppendResult>, sqlx::Error> {
     let uid_validity = u32::try_from(mailbox.uid_validity).map_err(|_err| invalid_value())?;
     let uid = decode_uid(mailbox.uid_next)?;
-    let message_id = message.id.to_string();
+    let keywords = canonicalize_keywords(&message.keywords);
     account
         .counter
         .write(connection, async |transaction, change| {
@@ -1983,30 +1808,33 @@ async fn try_append_message(
                 now,
                 mail_account_id.as_str(),
                 StorageAddition::Message {
-                    object: &message.message_object,
-                    size: message.size,
+                    object: &message.message.message_object,
+                    size: message.message.size,
                 },
             )
             .await?
             {
                 return Ok(Attempt::Abandon(AppendResult::OverStorageQuota(scope)));
             }
-            let uid_guard = increment_uid_next(transaction, &mailbox.id, mailbox.uid_next).await?;
-            if uid_guard.rows_affected() != 1 {
+            if !reserve_uids(transaction, &mailbox.id, mailbox.uid_next, 1).await? {
                 return Ok(Attempt::Conflict);
             }
-            insert_appended_message_rows(
+            insert_message(
                 transaction,
-                mail_account_id,
-                &mailbox.id,
-                mailbox.uid_next,
-                change.number(),
-                thread_id,
-                &message_id,
-                message,
+                change,
+                &MessageInsert {
+                    message: &message.message,
+                    thread_id,
+                    fingerprint: None,
+                    keywords: &keywords,
+                    placements: &[Placement {
+                        mailbox_id: &mailbox.id,
+                        uid: mailbox.uid_next,
+                        deleted: message.deleted,
+                    }],
+                },
             )
             .await?;
-            record_append_changes(change, &mailbox.id, thread_id, message.id, &message_id);
             Ok(Attempt::Commit(AppendResult::Appended {
                 uid_validity,
                 uid,
@@ -2014,104 +1842,6 @@ async fn try_append_message(
             }))
         })
         .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "inserts message, thread keys, headers, keywords and mailbox entry in one transaction"
-)]
-async fn insert_appended_message_rows(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    mailbox_id: &str,
-    uid_next: i64,
-    new_change: i64,
-    thread_id: ThreadId,
-    message_id: &str,
-    message: &AppendMessage,
-) -> Result<(), sqlx::Error> {
-    let size = i64::try_from(message.size).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    sqlx::query(
-        "INSERT INTO messages (id, mail_account_id, thread_id, message_object, size,
-                               received_at, subject, base_subject, header_message_id,
-                               delivery_fingerprint, imap_envelope, imap_body_structure)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-    )
-    .bind(message_id)
-    .bind(mail_account_id.as_str())
-    .bind(thread_id.to_string())
-    .bind(message.message_object.as_str())
-    .bind(size)
-    .bind(message.received_at)
-    .bind(message.subject.as_deref())
-    .bind(base_subject(message.subject.as_deref().unwrap_or_default()))
-    .bind(message.header_message_id.as_deref())
-    .bind(&message.imap_metadata.envelope)
-    .bind(&message.imap_metadata.body_structure)
-    .execute(&mut **transaction)
-    .await?;
-    for key in message.header_message_id.iter().chain(&message.references) {
-        sqlx::query(
-            "INSERT INTO message_thread_keys (mail_account_id, header_message_id, message_id)
-             VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-        )
-        .bind(mail_account_id.as_str())
-        .bind(key)
-        .bind(message_id)
-        .execute(&mut **transaction)
-        .await?;
-    }
-    insert_message_headers(transaction, message_id, &message.headers).await?;
-    insert_sent_date(transaction, message_id, message.sent_date.as_deref()).await?;
-    let keywords = canonicalize_keywords(&message.keywords);
-    insert_keywords(transaction, message_id, &keywords).await?;
-    sqlx::query(
-        "INSERT INTO mailbox_messages (mailbox_id, message_id, uid, change, deleted)
-         VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(mailbox_id)
-    .bind(message_id)
-    .bind(uid_next)
-    .bind(new_change)
-    .bind(i64::from(message.deleted))
-    .execute(&mut **transaction)
-    .await?;
-    Ok(())
-}
-
-fn record_append_changes(
-    change: &mut MailAccountChange,
-    mailbox_id: &str,
-    thread_id: ThreadId,
-    raw_message_id: MessageId,
-    message_id: &str,
-) {
-    let thread_kind = if thread_id == ThreadId::from(raw_message_id) {
-        ChangeKind::Created
-    } else {
-        ChangeKind::Updated
-    };
-    change.record(DataType::Email, message_id, ChangeKind::Created);
-    change.record(DataType::Thread, thread_id.to_string(), thread_kind);
-    change.record(DataType::Mailbox, mailbox_id, ChangeKind::Counts);
-}
-
-async fn insert_keywords(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    message_id: &str,
-    keywords: &[String],
-) -> Result<(), sqlx::Error> {
-    for keyword in keywords {
-        sqlx::query(
-            "INSERT INTO message_keywords (message_id, keyword) VALUES (?, ?)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(message_id)
-        .bind(keyword)
-        .execute(&mut **transaction)
-        .await?;
-    }
-    Ok(())
 }
 
 fn canonicalize_keywords(keywords: &[String]) -> Vec<String> {

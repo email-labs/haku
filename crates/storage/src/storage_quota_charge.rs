@@ -9,7 +9,8 @@ use haku_core::{
 use sqlx::{Connection, SqliteConnection};
 
 use crate::{
-    InstanceDatabases, InstanceId, MessageObjectKey, ReadStorageUsageError, delivery::counter_u64,
+    InstanceDatabases, InstanceId, MessageObjectKey, ReadStorageUsageError,
+    mail_account_write::counter_u64,
 };
 
 /// What the write adds to the Mail Account and Instance.

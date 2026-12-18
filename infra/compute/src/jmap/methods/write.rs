@@ -20,7 +20,7 @@ use haku_protocol::jmap::{
 use haku_storage::{
     CreateMailboxInput, EmailImportFailure, EmailPatchInput, EmailSetFailure, EmailSetRequest,
     ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest, MessageObjectKey,
-    UpdateEmailInput, UpdateMailboxInput,
+    NewMessage, UpdateEmailInput, UpdateMailboxInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -510,8 +510,8 @@ fn assigned_email_id() -> Result<MessageId, ImportPrepError> {
 
 fn email_input(
     creation_id: &str,
-    assigned_id: MessageId,
-    blob_id: MessageObjectKey,
+    id: MessageId,
+    message_object: MessageObjectKey,
     bytes: &[u8],
     mailbox_ids: Vec<String>,
     keywords: Vec<String>,
@@ -519,19 +519,21 @@ fn email_input(
 ) -> ImportEmailInput {
     let metadata = crate::delivery::MessageMetadata::parse(bytes);
     ImportEmailInput {
+        message: NewMessage {
+            id,
+            message_object,
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            received_at,
+            subject: metadata.subject,
+            header_message_id: metadata.message_id,
+            references: metadata.references,
+            headers: metadata.headers,
+            sent_date: metadata.sent_date,
+            imap_metadata: haku_protocol::imap::message_metadata(bytes),
+        },
         creation_id: creation_id.to_owned(),
-        assigned_id,
-        blob_id,
         mailbox_ids,
         keywords,
-        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        received_at,
-        subject: metadata.subject,
-        header_message_id: metadata.message_id,
-        references: metadata.references,
-        headers: metadata.headers,
-        sent_date: metadata.sent_date,
-        imap_metadata: haku_protocol::imap::message_metadata(bytes),
     }
 }
 
@@ -567,8 +569,8 @@ fn collect_created_emails(
         created_ids.insert(key.clone(), Value::String(id.clone()));
         if let Some(input) = inputs.get(key.as_str()) {
             created.insert(key, json!({
-                "id": id, "blobId": input.blob_id.as_str(), "threadId": imported.thread_id.to_string(),
-                "size": input.size, "receivedAt": utc_date(input.received_at),
+                "id": id, "blobId": input.message.message_object.as_str(), "threadId": imported.thread_id.to_string(),
+                "size": input.message.size, "receivedAt": utc_date(input.message.received_at),
             }));
         }
     }

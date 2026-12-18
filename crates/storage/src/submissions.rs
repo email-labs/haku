@@ -10,7 +10,7 @@ use sqlx::{Connection, SqliteConnection};
 
 use crate::{
     InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
-    delivery::counter_u64,
+    mail_account_write::counter_u64,
     storage_quota_charge::{StorageAddition, StorageQuotaCharge},
 };
 

@@ -22,7 +22,9 @@ use haku_contract::{
     SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
 };
 use haku_core::{imap::MailboxMutationOutcome, message::MessageId};
-use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
+use haku_storage::{
+    self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId, NewMessage,
+};
 
 use crate::{
     Compute,
@@ -382,16 +384,18 @@ pub(crate) async fn append_message(
             &mail_account_id,
             &request.mailbox_name,
             &AppendMessage {
-                id: new_message_id()?,
-                message_object,
-                size,
-                received_at,
-                subject: metadata.subject,
-                header_message_id: metadata.message_id,
-                references: metadata.references,
-                headers: metadata.headers,
-                sent_date: metadata.sent_date,
-                imap_metadata: imap_metadata.clone(),
+                message: NewMessage {
+                    id: new_message_id()?,
+                    message_object,
+                    size,
+                    received_at,
+                    subject: metadata.subject,
+                    header_message_id: metadata.message_id,
+                    references: metadata.references,
+                    headers: metadata.headers,
+                    sent_date: metadata.sent_date,
+                    imap_metadata: imap_metadata.clone(),
+                },
                 deleted: request.deleted,
                 keywords: request.keywords.clone(),
             },

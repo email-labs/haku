@@ -7,7 +7,7 @@ use haku_core::{
 };
 use haku_storage::{
     DataType, DeliveryFingerprint, EmailFilter, EmailQuery, EmailSort, EmailSortProperty,
-    InstanceDatabases, InstanceId, MailAccountId, NewMessage,
+    InstanceDatabases, InstanceId, MailAccountId, MessageDelivery, NewMessage,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -24,19 +24,21 @@ fn id(value: u128) -> MessageId {
     MessageId::from(uuid::Uuid::from_u128(value))
 }
 
-fn message(value: u128, subject: &str, received_at: i64, references: &[&str]) -> NewMessage {
-    NewMessage {
-        id: id(value),
-        message_object: format!("{value:064x}").parse().expect("test key is valid"),
+fn message(value: u128, subject: &str, received_at: i64, references: &[&str]) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: id(value),
+            message_object: format!("{value:064x}").parse().expect("test key is valid"),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: u64::try_from(value).expect("small test ID") * 100,
+            received_at,
+            subject: Some(subject.to_owned()),
+            header_message_id: Some(format!("{value}@x")),
+            references: references.iter().map(|&id| id.to_owned()).collect(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         fingerprint: DeliveryFingerprint::of(&value.to_be_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: u64::try_from(value).expect("small test ID") * 100,
-        received_at,
-        subject: Some(subject.to_owned()),
-        header_message_id: Some(format!("{value}@x")),
-        references: references.iter().map(|&id| id.to_owned()).collect(),
-        headers: Vec::new(),
-        sent_date: None,
     }
 }
 

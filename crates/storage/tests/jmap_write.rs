@@ -10,8 +10,8 @@ use haku_core::{
 use haku_storage::{
     CreateMailboxInput, DataType, DeliveryFingerprint, EmailPatchInput, EmailSetFailure,
     EmailSetRequest, ImportEmailInput, InstanceDatabases, InstanceId, MailAccountId,
-    MailboxSetFailure, MailboxSetRequest, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS,
-    UpdateEmailInput, UpdateMailboxInput,
+    MailboxSetFailure, MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage,
+    UPLOAD_RETENTION_SECONDS, UpdateEmailInput, UpdateMailboxInput,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -70,19 +70,21 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
     })
 }
 
-fn sample_message(id: u128, subject: &str, header_id: &str, refs: &[&str]) -> NewMessage {
-    NewMessage {
-        id: msg_id(id),
-        message_object: key(id),
+fn sample_message(id: u128, subject: &str, header_id: &str, refs: &[&str]) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: msg_id(id),
+            message_object: key(id),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: 128,
+            received_at: 1_700_000_000 + i64::try_from(id).expect("small id"),
+            subject: Some(subject.to_owned()),
+            header_message_id: Some(header_id.to_owned()),
+            references: refs.iter().map(|s| (*s).to_owned()).collect(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         fingerprint: DeliveryFingerprint::of(header_id.as_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: 128,
-        received_at: 1_700_000_000 + i64::try_from(id).expect("small id"),
-        subject: Some(subject.to_owned()),
-        header_message_id: Some(header_id.to_owned()),
-        references: refs.iter().map(|s| (*s).to_owned()).collect(),
-        headers: Vec::new(),
-        sent_date: None,
     }
 }
 
@@ -530,34 +532,38 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
             Some(0),
             &[
                 ImportEmailInput {
-                    imap_metadata: haku_core::message::ImapMetadata::default(),
+                    message: NewMessage {
+                        imap_metadata: haku_core::message::ImapMetadata::default(),
+                        id: msg_id(101),
+                        message_object: blob.clone(),
+                        size: 512,
+                        received_at: uploaded_at,
+                        subject: Some("Imported".into()),
+                        header_message_id: Some("101@import".into()),
+                        references: Vec::new(),
+                        headers: Vec::new(),
+                        sent_date: None,
+                    },
                     creation_id: "e1".into(),
-                    assigned_id: msg_id(101),
-                    blob_id: blob.clone(),
                     mailbox_ids: vec![s.inbox_id.clone()],
                     keywords: vec!["$seen".into()],
-                    size: 512,
-                    received_at: uploaded_at,
-                    subject: Some("Imported".into()),
-                    header_message_id: Some("101@import".into()),
-                    references: Vec::new(),
-                    headers: Vec::new(),
-                    sent_date: None,
                 },
                 ImportEmailInput {
-                    imap_metadata: haku_core::message::ImapMetadata::default(),
+                    message: NewMessage {
+                        imap_metadata: haku_core::message::ImapMetadata::default(),
+                        id: msg_id(102),
+                        message_object: blob.clone(),
+                        size: 512,
+                        received_at: uploaded_at + 1,
+                        subject: Some("Re: Imported".into()),
+                        header_message_id: Some("102@import".into()),
+                        references: vec!["101@import".into()],
+                        headers: Vec::new(),
+                        sent_date: None,
+                    },
                     creation_id: "e2".into(),
-                    assigned_id: msg_id(102),
-                    blob_id: blob.clone(),
                     mailbox_ids: vec![s.inbox_id.clone()],
                     keywords: Vec::new(),
-                    size: 512,
-                    received_at: uploaded_at + 1,
-                    subject: Some("Re: Imported".into()),
-                    header_message_id: Some("102@import".into()),
-                    references: vec!["101@import".into()],
-                    headers: Vec::new(),
-                    sent_date: None,
                 },
             ],
             StorageLimits::default(),
@@ -766,19 +772,21 @@ async fn email_creates_charge_per_message_and_per_distinct_object() -> TestResul
     let s = seeded().await?;
     let instance = instance(1);
     let item = |id, blob| ImportEmailInput {
-        imap_metadata: haku_core::message::ImapMetadata::default(),
+        message: NewMessage {
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            id: msg_id(id),
+            message_object: key(blob),
+            size: 512,
+            received_at: 1_700_000_000,
+            subject: None,
+            header_message_id: None,
+            references: Vec::new(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         creation_id: format!("e{id}"),
-        assigned_id: msg_id(id),
-        blob_id: key(blob),
         mailbox_ids: vec![s.inbox_id.clone()],
         keywords: Vec::new(),
-        size: 512,
-        received_at: 1_700_000_000,
-        subject: None,
-        header_message_id: None,
-        references: Vec::new(),
-        headers: Vec::new(),
-        sent_date: None,
     };
     let limits = StorageLimits {
         mail_account: Some(1024),

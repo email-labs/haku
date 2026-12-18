@@ -13,7 +13,7 @@ use haku_core::{
 };
 use haku_storage::{
     AppendMessage, AppendResult, DataType, DeliveryFingerprint, ExpungeResult, InstanceDatabases,
-    InstanceId, MailAccountId, NewMessage, StoreFlagsResult, TransferOutcome,
+    InstanceId, MailAccountId, MessageDelivery, NewMessage, StoreFlagsResult, TransferOutcome,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -33,24 +33,26 @@ fn uid(value: u32) -> Uid {
     Uid::new(value).expect("valid UID")
 }
 
-fn message(id: u128, subject: &str, received_at: i64) -> NewMessage {
-    NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(id)),
-        message_object: format!("{id:064x}").parse().expect("test key is valid"),
+fn message(id: u128, subject: &str, received_at: i64) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            message_object: format!("{id:064x}").parse().expect("test key is valid"),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size: u64::try_from(id).expect("small id") * 100,
+            received_at,
+            subject: Some(subject.to_owned()),
+            header_message_id: Some(format!("{id}@example.test")),
+            references: Vec::new(),
+            headers: vec![
+                ("from".into(), format!("Sender{id} <s{id}@outside.test>")),
+                ("to".into(), "mail@example.test".into()),
+                ("subject".into(), subject.to_owned()),
+                ("x-tag".into(), format!("tag-{id}")),
+            ],
+            sent_date: Some(format!("2026-12-0{id}")),
+        },
         fingerprint: DeliveryFingerprint::of(&id.to_be_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size: u64::try_from(id).expect("small id") * 100,
-        received_at,
-        subject: Some(subject.to_owned()),
-        header_message_id: Some(format!("{id}@example.test")),
-        references: Vec::new(),
-        headers: vec![
-            ("from".into(), format!("Sender{id} <s{id}@outside.test>")),
-            ("to".into(), "mail@example.test".into()),
-            ("subject".into(), subject.to_owned()),
-            ("x-tag".into(), format!("tag-{id}")),
-        ],
-        sent_date: Some(format!("2026-12-0{id}")),
     }
 }
 
@@ -436,21 +438,23 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
 
 fn append_sample(id: u128) -> AppendMessage {
     AppendMessage {
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        id: MessageId::from(uuid::Uuid::from_u128(id)),
-        message_object: format!("{id:064x}").parse().expect("test key is valid"),
-        size: 512,
-        received_at: 1_796_500_000,
-        subject: Some("Re: Quarterly Plan".into()),
-        header_message_id: Some(format!("{id}@example.test")),
-        references: vec!["1@example.test".into()],
-        headers: vec![
-            ("from".into(), "Bob <bob@outside.test>".into()),
-            ("to".into(), "mail@example.test".into()),
-            ("subject".into(), "Re: Quarterly Plan".into()),
-            ("x-empty".into(), String::new()),
-        ],
-        sent_date: Some("2026-12-06".into()),
+        message: NewMessage {
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            message_object: format!("{id:064x}").parse().expect("test key is valid"),
+            size: 512,
+            received_at: 1_796_500_000,
+            subject: Some("Re: Quarterly Plan".into()),
+            header_message_id: Some(format!("{id}@example.test")),
+            references: vec!["1@example.test".into()],
+            headers: vec![
+                ("from".into(), "Bob <bob@outside.test>".into()),
+                ("to".into(), "mail@example.test".into()),
+                ("subject".into(), "Re: Quarterly Plan".into()),
+                ("x-empty".into(), String::new()),
+            ],
+            sent_date: Some("2026-12-06".into()),
+        },
         deleted: false,
         keywords: vec!["$seen".into(), "Important".into()],
     }
@@ -483,7 +487,7 @@ async fn append_threads_with_existing_conversation() -> TestResult {
     let thread = db
         .threads(instance(1), &account, &[ThreadId::from(first.id)])
         .await?;
-    assert_eq!(thread.threads[0].1, [first.id, appended_sample.id]);
+    assert_eq!(thread.threads[0].1, [first.id, appended_sample.message.id]);
     Ok(())
 }
 
@@ -719,7 +723,7 @@ async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
 /// Delivers to the test Mail Account's INBOX, with no Storage Quota.
 async fn deliver(
     db: &InstanceDatabases,
-    message: &NewMessage,
+    message: &MessageDelivery,
 ) -> Result<haku_storage::StoredMessage, Box<dyn std::error::Error>> {
     Ok(db
         .deliver_message(instance(1), &address(), message, StorageLimits::default())
@@ -931,5 +935,99 @@ async fn a_move_is_never_refused_for_storage() -> TestResult {
         outcome,
         TransferOutcome::Completed { changed: true, .. }
     ));
+    Ok(())
+}
+
+/// Reads one text column per row, so a test can compare what two Messages store.
+async fn stored_values(
+    connection: &mut sqlx::SqliteConnection,
+    sql: &'static str,
+    id: MessageId,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sql)
+        .bind(id.to_string())
+        .fetch_all(connection)
+        .await
+}
+
+#[tokio::test]
+async fn a_copied_message_stores_what_its_source_stores() -> TestResult {
+    for metadata_stored in [true, false] {
+        let (dir, db, account) = setup().await?;
+        let mut source = append_sample(1);
+        source.message.imap_metadata = haku_core::message::ImapMetadata {
+            envelope: b"envelope".to_vec(),
+            body_structure: b"body structure".to_vec(),
+        };
+        db.append_message(
+            instance(1),
+            &account,
+            "INBOX",
+            &source,
+            StorageLimits::default(),
+            NOW,
+        )
+        .await?;
+        let mut connection = support::open_instance_database(dir.path(), instance(1)).await?;
+        if !metadata_stored {
+            // Messages stored before IMAP metadata existed have none.
+            sqlx::query("UPDATE messages SET imap_envelope = NULL, imap_body_structure = NULL")
+                .execute(&mut connection)
+                .await?;
+        }
+        let inbox = db
+            .mailbox_contents(instance(1), &account, "INBOX")
+            .await?
+            .ok_or("INBOX exists")?;
+        let copy = MessageId::from(uuid::Uuid::from_u128(2));
+        db.copy_messages(
+            instance(1),
+            &account,
+            &inbox.id,
+            "INBOX",
+            &[uid(1)],
+            &[copy],
+            StorageLimits::default(),
+            NOW,
+        )
+        .await?;
+
+        for (sql, rows) in [
+            (
+                "SELECT json_array(mail_account_id, thread_id, message_object, size, received_at,
+                                   subject, base_subject, header_message_id, delivery_fingerprint,
+                                   hex(imap_envelope), imap_envelope IS NULL,
+                                   hex(imap_body_structure), imap_body_structure IS NULL)
+                 FROM messages WHERE id = ?",
+                1,
+            ),
+            (
+                "SELECT json_array(position, name, value) FROM message_headers
+                 WHERE message_id = ? ORDER BY position",
+                4,
+            ),
+            (
+                "SELECT sent_date FROM message_sent_dates WHERE message_id = ?",
+                1,
+            ),
+            (
+                "SELECT header_message_id FROM message_thread_keys
+                 WHERE message_id = ? ORDER BY header_message_id",
+                1,
+            ),
+            (
+                "SELECT keyword FROM message_keywords WHERE message_id = ? ORDER BY keyword",
+                2,
+            ),
+        ] {
+            let expected = stored_values(&mut connection, sql, source.message.id).await?;
+            assert_eq!(expected.len(), rows, "{sql}");
+            assert_eq!(
+                stored_values(&mut connection, sql, copy).await?,
+                expected,
+                "IMAP metadata stored {metadata_stored}: {sql}"
+            );
+        }
+    }
     Ok(())
 }

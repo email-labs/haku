@@ -13,8 +13,7 @@ use super::{
 };
 use crate::{
     DataType, InstanceDatabases, InstanceId, MailAccountId,
-    delivery::counter_u64,
-    mail_account_write::{ChangeKind, MailAccountChange},
+    mail_account_write::{ChangeKind, MailAccountChange, counter_u64},
 };
 
 /// The client's Email and Thread IDs, retained after either object is destroyed.

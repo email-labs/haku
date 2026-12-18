@@ -5,7 +5,9 @@ use haku_core::{
     email_address::EmailAddress,
     message::{MessageId, Uid},
 };
-use haku_storage::{DeliveryFingerprint, InstanceDatabases, InstanceId, NewMessage};
+use haku_storage::{
+    DeliveryFingerprint, InstanceDatabases, InstanceId, MessageDelivery, NewMessage,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -17,19 +19,21 @@ fn address() -> EmailAddress {
     "mail@example.test".parse().expect("test address is valid")
 }
 
-fn message(id: u128, size: u64) -> NewMessage {
-    NewMessage {
-        id: MessageId::from(uuid::Uuid::from_u128(id)),
-        message_object: format!("{id:064x}").parse().expect("test key is valid"),
+fn message(id: u128, size: u64) -> MessageDelivery {
+    MessageDelivery {
+        message: NewMessage {
+            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            message_object: format!("{id:064x}").parse().expect("test key is valid"),
+            imap_metadata: haku_core::message::ImapMetadata::default(),
+            size,
+            received_at: 1_700_000_000 + i64::try_from(id).expect("small id"),
+            subject: None,
+            header_message_id: None,
+            references: Vec::new(),
+            headers: Vec::new(),
+            sent_date: None,
+        },
         fingerprint: DeliveryFingerprint::of(&id.to_be_bytes()),
-        imap_metadata: haku_core::message::ImapMetadata::default(),
-        size,
-        received_at: 1_700_000_000 + i64::try_from(id).expect("small id"),
-        subject: None,
-        header_message_id: None,
-        references: Vec::new(),
-        headers: Vec::new(),
-        sent_date: None,
     }
 }
 

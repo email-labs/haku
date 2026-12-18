@@ -287,6 +287,11 @@ impl MailAccountChange {
         }
     }
 
+    /// The Mail Account this change belongs to.
+    pub(crate) fn mail_account_id(&self) -> &MailAccountId {
+        &self.mail_account_id
+    }
+
     /// The change number this batch writes at.
     pub(crate) fn number(&self) -> i64 {
         self.number
@@ -336,4 +341,9 @@ impl MailAccountChange {
         }
         Ok(())
     }
+}
+
+/// Reads a counter or size that the schema keeps at zero or more.
+pub(crate) fn counter_u64(value: i64) -> Result<u64, sqlx::Error> {
+    u64::try_from(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
