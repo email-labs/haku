@@ -7,6 +7,7 @@ use haku_core::{
     message::{Uid, UidValidity},
     storage_quota::StorageQuotaScope,
 };
+use haku_id::MailboxId;
 use secrecy::ExposeSecret;
 
 use super::{
@@ -14,6 +15,7 @@ use super::{
     SearchResult, Session, StoreRequest, TransferRequest,
 };
 
+const INBOX_ID: MailboxId = MailboxId::from_u128(1);
 const PLAIN: &[u8] = b"From: Ana <ana@outside.example>\r\nTo: seed@example.test\r\n\
 Subject: Hello\r\nDate: Fri, 4 Dec 2026 10:00:00 +0000\r\nMessage-ID: <1@outside.example>\r\n\r\nHello\r\n";
 
@@ -75,7 +77,7 @@ fn summary(uid: u32, size: usize) -> MailboxMessage {
 
 fn snapshot() -> MailboxContents {
     MailboxContents {
-        id: "inbox-id".to_owned(),
+        id: INBOX_ID,
         uid_validity: UidValidity::new(1_700_000_000).expect("UIDVALIDITY"),
         uid_next: Uid::new(5).expect("UIDNEXT"),
         change_counter: 0,
@@ -372,7 +374,7 @@ fn fetch_of_metadata_needs_no_content() {
         &mut session,
         "a FETCH 1:* (UID FLAGS RFC822.SIZE INTERNALDATE)\r\n",
     );
-    assert_eq!(request.mailbox_id, "inbox-id");
+    assert_eq!(request.mailbox_id, INBOX_ID);
     assert!(request.messages.iter().all(|target| !target.needs_content));
     assert_eq!(
         text,
@@ -587,7 +589,7 @@ fn store_updates_flags_and_respects_silent_and_uid_mode() {
     assert_eq!(
         request,
         StoreRequest {
-            mailbox_id: "inbox-id".to_owned(),
+            mailbox_id: INBOX_ID,
             uids: vec![Uid::new(2).expect("uid")],
             mode: FlagUpdateMode::Add,
             deleted: false,
@@ -669,7 +671,7 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
     assert_eq!(
         copy,
         TransferRequest {
-            source_mailbox_id: "inbox-id".to_owned(),
+            source_mailbox_id: INBOX_ID,
             destination_name: "Archive".to_owned(),
             uids: vec![Uid::new(2).expect("uid"), Uid::new(4).expect("uid")],
         }
@@ -706,7 +708,7 @@ fn copy_move_expunge_and_close_emit_rfc_responses() {
     assert_eq!(
         exp,
         ExpungeRequest {
-            mailbox_id: "inbox-id".to_owned(),
+            mailbox_id: INBOX_ID,
             uids: None,
         }
     );
@@ -861,7 +863,7 @@ fn append_and_search_commands() {
     assert_eq!(
         search,
         SearchRequest {
-            mailbox_id: "inbox-id".to_owned(),
+            mailbox_id: INBOX_ID,
             criteria: MailboxSearch::And(vec![
                 MailboxSearch::Header {
                     name: "from".to_owned(),
@@ -954,7 +956,7 @@ fn copy_and_move_into_selected_mailbox_keep_snapshot_and_noop_consistent() {
 
     next(&mut session, "f NOOP\r\n");
     let after_move = MailboxContents {
-        id: "inbox-id".to_owned(),
+        id: INBOX_ID,
         uid_validity: UidValidity::new(1_700_000_000).expect("uidvalidity"),
         uid_next: Uid::new(7).expect("uidnext"),
         change_counter: 2,

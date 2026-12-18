@@ -1,8 +1,8 @@
 //! Setup shared by the storage integration tests.
 
+use haku_id::InstanceId;
 use std::path::Path;
 
-use haku_storage::InstanceId;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
 /// Opens an instance's database directly, bypassing `InstanceDatabases`.

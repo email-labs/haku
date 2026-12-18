@@ -1,14 +1,17 @@
 //! Publishes the redacted projection of Worker's startup configuration.
 
-use sqlx::{PgPool, types::Json};
-use uuid::Uuid;
+use haku_id::WorkerId;
+use sqlx::{
+    PgPool,
+    types::{Json, Text},
+};
 
 use crate::config::SendingConfig;
 
 pub(crate) async fn publish(
     registry: &PgPool,
     sending: &SendingConfig,
-    worker_id: Uuid,
+    worker_id: WorkerId,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO sending_catalog (singleton, connections, assignments, refreshed_at, worker_id)
@@ -19,7 +22,7 @@ pub(crate) async fn publish(
     )
     .bind(Json(sending.connection_settings()))
     .bind(Json(&sending.assignments))
-    .bind(worker_id)
+    .bind(Text(worker_id))
     .execute(registry)
     .await?;
     Ok(())

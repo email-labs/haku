@@ -42,7 +42,7 @@ def check_before_activation():
 
 def queued_id(response):
     reply = check_code(response, 250)
-    assert re.fullmatch(rb"2\.0\.0 OK queued as [a-f0-9-]{36}", reply), reply
+    assert re.fullmatch(rb"2\.0\.0 OK queued as sub_[0-7][0-9a-hjkmnp-tv-z]{25}", reply), reply
     return reply.split()[-1]
 
 

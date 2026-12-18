@@ -9,11 +9,12 @@
 //!
 //! [ADR 0011]: ../../../docs/adr/0011-one-change-counter-per-mail-account.md
 
-use std::{collections::BTreeMap, ops::ControlFlow};
+use std::{collections::BTreeMap, fmt::Display, ops::ControlFlow};
 
-use sqlx::{Connection, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Connection, Sqlite, SqliteConnection, Transaction, types::Text};
 
-use crate::{DataType, MailAccountId};
+use crate::DataType;
+use haku_id::MailAccountId;
 
 /// How many times a write rereads and retries after another write moved the Change Counter.
 ///
@@ -115,11 +116,11 @@ impl ChangeCounter {
     ) -> Result<Option<Self>, sqlx::Error> {
         let value =
             sqlx::query_scalar::<_, i64>("SELECT change_counter FROM mail_accounts WHERE id = ?")
-                .bind(mail_account_id.as_str())
+                .bind(Text(mail_account_id))
                 .fetch_optional(connection)
                 .await?;
         Ok(value.map(|value| Self {
-            mail_account_id: mail_account_id.clone(),
+            mail_account_id: *mail_account_id,
             value,
         }))
     }
@@ -209,7 +210,7 @@ impl ChangeCounter {
             "UPDATE mail_accounts SET change_counter = change_counter + 1
              WHERE id = ? AND change_counter = ?",
         )
-        .bind(self.mail_account_id.as_str())
+        .bind(Text(self.mail_account_id))
         .bind(self.value)
         .execute(&mut **transaction)
         .await?;
@@ -273,7 +274,7 @@ impl MailAccountChange {
             "UPDATE mail_accounts SET change_counter = change_counter + 1
              WHERE id = ? RETURNING change_counter",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_one(&mut **transaction)
         .await?;
         Ok(Self::at(mail_account_id, number))
@@ -281,7 +282,7 @@ impl MailAccountChange {
 
     fn at(mail_account_id: &MailAccountId, number: i64) -> Self {
         Self {
-            mail_account_id: mail_account_id.clone(),
+            mail_account_id: *mail_account_id,
             number,
             entries: BTreeMap::new(),
         }
@@ -304,10 +305,10 @@ impl MailAccountChange {
     pub(crate) fn record(
         &mut self,
         data_type: DataType,
-        entity_id: impl Into<String>,
+        entity_id: impl Display,
         kind: ChangeKind,
     ) {
-        let entity_id = entity_id.into();
+        let entity_id = entity_id.to_string();
         let key = (data_type_rank(data_type), entity_id.clone());
         match self.entries.get_mut(&key) {
             Some((_, _, existing)) => {
@@ -331,7 +332,7 @@ impl MailAccountChange {
                 "INSERT INTO changes (mail_account_id, change, data_type, entity_id, kind)
                  VALUES (?, ?, ?, ?, ?)",
             )
-            .bind(self.mail_account_id.as_str())
+            .bind(Text(self.mail_account_id))
             .bind(self.number)
             .bind(data_type.as_str())
             .bind(entity_id)

@@ -61,7 +61,7 @@ jobs:
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
           export HAKU_INSTANCE_DIRECTORY="$RUNNER_TEMP/instances"
-          export HAKU_SEED_INSTANCE_ID=ddd38c02-be36-4a2e-a537-b104ddebeea0
+          export HAKU_SEED_INSTANCE_ID=inst_6xte605fhp98qaadxh0keyqvn0
           export HAKU_SEED_MAIL_ADDRESS=seed-mail@EXAMPLE.test
           export HAKU_CONTROL_PLANE_SECRET
           HAKU_CONTROL_PLANE_SECRET=$(openssl rand -hex 32)
@@ -331,14 +331,13 @@ jobs:
           import time
           import urllib.error
           import urllib.request
-          import uuid
           from pathlib import Path
 
           domain = "routing-test.example"
           address = "mail@" + domain
           password = secrets.token_hex(32)
           instance = os.environ["HAKU_SEED_INSTANCE_ID"]
-          other_instance = str(uuid.uuid4())
+          other_instance = "inst_01hzy0f2m8e9rb6w4t7kq3xv5n"
 
           def sql(statement):
               subprocess.run(

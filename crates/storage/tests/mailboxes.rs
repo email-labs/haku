@@ -1,18 +1,14 @@
 //! Read mailboxes and their messages the way IMAP serves them.
 
 use haku_core::storage_quota::StorageLimits;
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, Uid},
-};
-use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MessageDelivery, NewMessage,
-};
+use haku_core::{email_address::EmailAddress, message::Uid};
+use haku_id::{InstanceId, MessageId};
+use haku_storage::{DeliveryFingerprint, InstanceDatabases, MessageDelivery, NewMessage};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address() -> EmailAddress {
@@ -22,7 +18,7 @@ fn address() -> EmailAddress {
 fn message(id: u128, size: u64) -> MessageDelivery {
     MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            id: MessageId::from_u128(id),
             message_object: format!("{id:064x}").parse().expect("test key is valid"),
             imap_metadata: haku_core::message::ImapMetadata::default(),
             size,
@@ -105,14 +101,14 @@ async fn mailbox_contents_list_messages_by_uid() -> TestResult {
 
     let uid = Uid::new(2).ok_or("valid UID")?;
     let stored = databases
-        .mailbox_message(instance(1), &account, &inbox.id, uid)
+        .mailbox_message(instance(1), &account, inbox.id, uid)
         .await?
         .ok_or("message exists")?;
     assert_eq!(stored.as_str(), format!("{:064x}", 2));
     let missing = Uid::new(9).ok_or("valid UID")?;
     assert!(
         databases
-            .mailbox_message(instance(1), &account, &inbox.id, missing)
+            .mailbox_message(instance(1), &account, inbox.id, missing)
             .await?
             .is_none()
     );
@@ -143,7 +139,7 @@ async fn another_mail_account_cannot_read_the_mailbox() -> TestResult {
     let uid = Uid::new(1).ok_or("valid UID")?;
     assert!(
         databases
-            .mailbox_message(instance(1), &intruder, &inbox.id, uid)
+            .mailbox_message(instance(1), &intruder, inbox.id, uid)
             .await?
             .is_none()
     );

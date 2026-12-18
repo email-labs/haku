@@ -1,6 +1,8 @@
 //! Compose draft MIME from JMAP Email creation properties.
 
-use haku_core::{email_address::EmailAddress, message::MessageId};
+use haku_core::email_address::EmailAddress;
+use haku_id::MessageId;
+
 use haku_protocol::{
     jmap::{
         email::{part_content, split_blob_id},

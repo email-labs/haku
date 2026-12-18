@@ -1,6 +1,15 @@
 /** Platform registry tables and their mail routing projection. */
 
-import { sql } from "drizzle-orm";
+import {
+  AttemptId,
+  InstanceId,
+  JobId,
+  MailAccountId,
+  SubmissionId,
+  TestSendId,
+  WorkerId,
+} from "@haku/id";
+import { type AnyColumn, sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -17,14 +26,20 @@ import {
   text,
   timestamp,
   uniqueIndex,
-  uuid,
 } from "drizzle-orm/pg-core";
+
+/**
+ * Refuses text that is not an ID of the given type. A column that references another table needs
+ * no check of its own. The suffix pattern is the one `@haku/id` accepts.
+ */
+const isId = (column: AnyColumn, { prefix }: { readonly prefix: string }) =>
+  sql`${column} ~ ${sql.raw(`'^${prefix}_[0-7][0-9a-hjkmnp-tv-z]{25}$'`)}`;
 
 /** Stable identities for isolated email environments. */
 export const instances = pgTable(
   "instances",
   {
-    id: uuid("id").primaryKey(),
+    id: text("id").$type<InstanceId>().primaryKey(),
     storageLimitBytes: bigint("storage_limit", { mode: "bigint" }),
     mailAccountStorageDefaultBytes: bigint("mail_account_storage_default_bytes", {
       mode: "bigint",
@@ -32,6 +47,7 @@ export const instances = pgTable(
     storageLimitBillingManaged: boolean("storage_limit_billing_managed").notNull().default(false),
   },
   (table) => [
+    check("instances_id_type", isId(table.id, InstanceId)),
     check("instance_storage_limit_nonnegative", sql`${table.storageLimitBytes} >= 0`),
     check(
       "mail_account_storage_default_nonnegative",
@@ -44,7 +60,8 @@ export const instances = pgTable(
 export const mailAccountStorageLimits = pgTable(
   "mail_account_storage_limits",
   {
-    instanceId: uuid("instance_id")
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id),
     address: text("address").notNull(),
@@ -59,7 +76,8 @@ export const mailAccountStorageLimits = pgTable(
 /** Domains admitted to mail routing, each owned by exactly one instance. */
 export const domains = pgTable("domains", {
   name: text("name").primaryKey(),
-  instanceId: uuid("instance_id")
+  instanceId: text("instance_id")
+    .$type<InstanceId>()
     .notNull()
     .references(() => instances.id),
 });
@@ -76,7 +94,8 @@ export const domainClaims = pgTable(
   "domain_claims",
   {
     domain: text("domain").notNull(),
-    instanceId: uuid("instance_id")
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id, { onDelete: "cascade" }),
     token: text("token").notNull().unique(),
@@ -101,7 +120,7 @@ export const recordChecks = pgTable(
   "record_checks",
   {
     domain: text("domain").notNull(),
-    instanceId: uuid("instance_id").notNull(),
+    instanceId: text("instance_id").$type<InstanceId>().notNull(),
     purpose: recordCheckPurpose("purpose").notNull(),
     recordType: text("record_type").notNull(),
     recordName: text("record_name").notNull(),
@@ -145,9 +164,12 @@ export const sendingCatalog = pgTable(
     connections: jsonb("connections").notNull(),
     assignments: jsonb("assignments").notNull(),
     refreshedAt: timestamp("refreshed_at", { withTimezone: true }).notNull(),
-    workerId: uuid("worker_id").notNull(),
+    workerId: text("worker_id").$type<WorkerId>().notNull(),
   },
-  (table) => [check("sending_catalog_singleton", sql`${table.singleton}`)],
+  (table) => [
+    check("sending_catalog_singleton", sql`${table.singleton}`),
+    check("sending_catalog_worker_id_type", isId(table.workerId, WorkerId)),
+  ],
 );
 
 /** A Domain's last passing Test Send for its current owner and verification of that generation. */
@@ -158,7 +180,8 @@ export const sendingActivations = pgTable(
     domain: text("domain")
       .notNull()
       .references(() => domains.name, { onDelete: "cascade" }),
-    instanceId: uuid("instance_id")
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id),
     connectionName: text("connection_name").notNull(),
@@ -171,10 +194,11 @@ export const sendingActivations = pgTable(
     verifiedGeneration: bigint("verified_generation", { mode: "bigint" }),
     verifiedStatus: verificationStatus("verified_status"),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
-    verifiedWorkerId: uuid("verified_worker_id"),
+    verifiedWorkerId: text("verified_worker_id").$type<WorkerId>(),
   },
   (table) => [
     primaryKey({ columns: [table.domain, table.instanceId] }),
+    check("sending_activations_verified_worker_id_type", isId(table.verifiedWorkerId, WorkerId)),
     check("sending_activations_positive_generation", sql`${table.activationGeneration} > 0`),
   ],
 );
@@ -205,9 +229,10 @@ export const sendingReadiness = pgView("sending_readiness").as((query) =>
 export const testSendResults = pgTable(
   "test_send_results",
   {
-    testId: uuid("test_id").primaryKey(),
+    testId: text("test_id").$type<TestSendId>().primaryKey(),
     domain: text("domain").notNull(),
-    instanceId: uuid("instance_id")
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id),
     connectionName: text("connection_name").notNull(),
@@ -230,6 +255,7 @@ export const testSendResults = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table) => [
+    check("test_send_results_test_id_type", isId(table.testId, TestSendId)),
     uniqueIndex("test_send_results_open_domain")
       .on(table.domain)
       .where(sql`${table.state} IN ('queued', 'running')`),
@@ -243,7 +269,8 @@ export const outboxFlagVersion = pgSequence("outbox_flag_version");
 export const instanceOutboxFlags = pgTable(
   "instance_outbox_flags",
   {
-    instanceId: uuid("instance_id")
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .primaryKey()
       .references(() => instances.id),
     version: bigint("version", { mode: "bigint" })
@@ -262,14 +289,17 @@ export const instanceOutboxFlags = pgTable(
 export const jobs = pgTable(
   "jobs",
   {
-    jobId: uuid("job_id").primaryKey(),
-    instanceId: uuid("instance_id")
+    jobId: text("job_id").$type<JobId>().primaryKey(),
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id),
     domain: text("domain").notNull(),
-    mailAccountId: text("mail_account_id").notNull(),
-    submissionId: text("submission_id"),
-    testId: uuid("test_id").references(() => testSendResults.testId),
+    mailAccountId: text("mail_account_id").$type<MailAccountId>().notNull(),
+    submissionId: text("submission_id").$type<SubmissionId>(),
+    testId: text("test_id")
+      .$type<TestSendId>()
+      .references(() => testSendResults.testId),
     outboxVersion: bigint("outbox_version", { mode: "bigint" }),
     formatVersion: integer("format_version").default(1).notNull(),
     messageObject: text("message_object"),
@@ -280,7 +310,7 @@ export const jobs = pgTable(
     recipients: jsonb("recipients").notNull(),
     pendingComputeUpdates: jsonb("pending_compute_updates").default([]).notNull(),
     possibleHandoff: jsonb("possible_handoff"),
-    checkpointedAttemptId: uuid("checkpointed_attempt_id"),
+    checkpointedAttemptId: text("checkpointed_attempt_id").$type<AttemptId>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     dueAt: timestamp("due_at", { withTimezone: true }).defaultNow().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -288,7 +318,7 @@ export const jobs = pgTable(
       .default(sql`0`)
       .notNull(),
     claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
-    claimedBy: uuid("claimed_by"),
+    claimedBy: text("claimed_by").$type<WorkerId>(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table) => [
@@ -323,6 +353,11 @@ export const jobs = pgTable(
       .where(
         sql`${table.testId} IS NOT NULL AND ${table.completedAt} IS NOT NULL AND ${table.messageObject} IS NOT NULL`,
       ),
+    check("jobs_job_id_type", isId(table.jobId, JobId)),
+    check("jobs_mail_account_id_type", isId(table.mailAccountId, MailAccountId)),
+    check("jobs_submission_id_type", isId(table.submissionId, SubmissionId)),
+    check("jobs_checkpointed_attempt_id_type", isId(table.checkpointedAttemptId, AttemptId)),
+    check("jobs_claimed_by_type", isId(table.claimedBy, WorkerId)),
     check("jobs_one_source", sql`num_nonnulls(${table.submissionId}, ${table.testId}) = 1`),
     check(
       "jobs_claim_owner_expiry",
@@ -339,11 +374,15 @@ export const jobs = pgTable(
 export const completedJobs = pgTable(
   "completed_jobs",
   {
-    jobId: uuid("job_id").primaryKey(),
-    instanceId: uuid("instance_id")
+    jobId: text("job_id").$type<JobId>().primaryKey(),
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
       .notNull()
       .references(() => instances.id),
     outboxVersion: bigint("outbox_version", { mode: "bigint" }).notNull(),
   },
-  (table) => [index("completed_jobs_outbox_version").on(table.instanceId, table.outboxVersion)],
+  (table) => [
+    check("completed_jobs_job_id_type", isId(table.jobId, JobId)),
+    index("completed_jobs_outbox_version").on(table.instanceId, table.outboxVersion),
+  ],
 );

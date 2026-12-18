@@ -7,7 +7,8 @@ use std::fmt;
 
 use sqlx::{Connection, Row, Sqlite, Transaction};
 
-use crate::{InstanceDatabases, InstanceId};
+use crate::InstanceDatabases;
+use haku_id::InstanceId;
 
 /// The state of a DKIM selector, as the lifecycle in the architecture defines it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

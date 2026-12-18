@@ -1,9 +1,9 @@
 //! Registry locks and selection shared by Test Send and Submission Job claims.
 
+use haku_id::{InstanceId, JobId};
 use std::time::Duration;
 
-use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
+use sqlx::{Postgres, Transaction, types::Text};
 
 use crate::test_send::CLAIM_SECONDS;
 
@@ -58,12 +58,13 @@ pub(crate) struct Eligibility {
 /// decides whether it can still be claimed.
 pub(crate) async fn candidate(
     tx: &mut Transaction<'_, Postgres>,
-    skipped: &[Uuid],
+    skipped: &[InstanceId],
     instance_limit: i64,
     kind: JobKind,
     eligibility: Eligibility,
-) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
-    sqlx::query_as(concat!(
+) -> Result<Option<(JobId, InstanceId)>, sqlx::Error> {
+    let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
+    let picked: Option<(Text<JobId>, Text<InstanceId>)> = sqlx::query_as(concat!(
         "SELECT j.job_id, j.instance_id FROM jobs AS j
          WHERE (CASE WHEN $3 THEN j.test_id IS NOT NULL
                      ELSE j.submission_id IS NOT NULL AND j.format_version = 1 END)
@@ -87,7 +88,8 @@ pub(crate) async fn candidate(
     .bind(eligibility.now)
     .bind(eligibility.window)
     .fetch_optional(&mut **tx)
-    .await
+    .await?;
+    Ok(picked.map(|(Text(job), Text(instance))| (job, instance)))
 }
 
 /// Locks a candidate for claiming. This check is authoritative: another transaction can hold,
@@ -95,19 +97,18 @@ pub(crate) async fn candidate(
 /// of the row is checked again once both locks are held.
 pub(crate) async fn reserve(
     tx: &mut Transaction<'_, Postgres>,
-    job_id: Uuid,
-    instance: Uuid,
+    job_id: JobId,
+    instance: InstanceId,
     eligibility: Eligibility,
 ) -> Result<bool, sqlx::Error> {
     // All allocators for one Instance acquire this lock before the Job's row lock and
     // recount live claims with a fresh snapshot after locking.
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1::uuid::text, $2))",
-    )
-    .bind(instance)
-    .bind(INSTANCE_CLAIM_LOCK_NAMESPACE)
-    .fetch_one(&mut **tx)
-    .await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))")
+            .bind(Text(instance))
+            .bind(INSTANCE_CLAIM_LOCK_NAMESPACE)
+            .fetch_one(&mut **tx)
+            .await?;
     if !locked {
         return Ok(false);
     }
@@ -124,7 +125,7 @@ pub(crate) async fn reserve(
         "
          FOR UPDATE SKIP LOCKED"
     ))
-    .bind(job_id)
+    .bind(Text(job_id))
     .bind(eligibility.now)
     .bind(eligibility.window)
     .fetch_optional(&mut **tx)
@@ -135,10 +136,10 @@ pub(crate) async fn reserve(
 /// Shares the allocator's Instance lock before renewing under the Job row lock.
 pub(crate) async fn lock_renewal(
     tx: &mut Transaction<'_, Postgres>,
-    instance: Uuid,
+    instance: InstanceId,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1::uuid::text, $2))")
-        .bind(instance)
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, $2))")
+        .bind(Text(instance))
         .bind(INSTANCE_CLAIM_LOCK_NAMESPACE)
         .execute(&mut **tx)
         .await?;
@@ -152,7 +153,7 @@ pub(crate) fn claim_seconds() -> f64 {
 pub(crate) async fn owns_domain(
     tx: &mut Transaction<'_, Postgres>,
     domain: &str,
-    instance: Uuid,
+    instance: InstanceId,
 ) -> Result<bool, sqlx::Error> {
     Ok(lock_domain(tx, domain).await? == Some(instance))
 }
@@ -161,16 +162,17 @@ pub(crate) async fn owns_domain(
 pub(crate) async fn lock_domain(
     tx: &mut Transaction<'_, Postgres>,
     domain: &str,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar("SELECT lock_sending_domain($1)")
+) -> Result<Option<InstanceId>, sqlx::Error> {
+    let owner: Option<Text<InstanceId>> = sqlx::query_scalar("SELECT lock_sending_domain($1)")
         .bind(domain)
         .fetch_one(&mut **tx)
-        .await
+        .await?;
+    Ok(owner.map(|Text(owner)| owner))
 }
 
 #[cfg(test)]
 mod tests {
-    use sqlx::AssertSqlSafe;
+    use sqlx::{AssertSqlSafe, types::Text};
 
     use super::{Eligibility, JobKind, candidate, reserve};
     use crate::test_registry::{
@@ -228,7 +230,7 @@ mod tests {
                 sqlx::query(AssertSqlSafe(format!(
                     "UPDATE jobs SET {change} WHERE job_id = $1"
                 )))
-                .bind(job)
+                .bind(Text(job))
                 .execute(&registry)
                 .await?;
                 assert!(

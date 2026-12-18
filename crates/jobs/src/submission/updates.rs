@@ -6,11 +6,19 @@
 use std::time::Duration;
 
 use haku_contract::{RecipientStatus, SubmissionStatusUpdate};
-use sqlx::types::Json;
-use uuid::Uuid;
+use haku_id::{InstanceId, JobId, SubmissionId};
+use sqlx::types::{Json, Text};
 
 use super::{DeliveryQueue, checkpoint::DeliveryState};
 use crate::{claims::now_sql, test_send::JobRegistryError};
+
+/// The Submission, its Instance, the claim generation and the recipients' state.
+type PendingRow = (
+    Text<SubmissionId>,
+    Text<InstanceId>,
+    i64,
+    Json<DeliveryState>,
+);
 
 /// Wait before offering a refused or unanswered update again.
 const UPDATE_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -50,8 +58,8 @@ impl DeliveryQueue<'_> {
     /// Returns a PostgreSQL error when the pending updates cannot be read.
     pub async fn due_updates(&self) -> Result<Vec<SubmissionStatusUpdate>, JobRegistryError> {
         // The predicate and the order match the `jobs_pending_compute_updates` index.
-        let rows: Vec<(Uuid, Uuid, i64, Json<DeliveryState>)> = sqlx::query_as(concat!(
-            "SELECT job_id, instance_id, (pending_compute_updates -> 0 ->> 'version')::bigint,
+        let rows: Vec<PendingRow> = sqlx::query_as(concat!(
+            "SELECT submission_id, instance_id, (pending_compute_updates -> 0 ->> 'version')::bigint,
                     recipients
              FROM jobs
              WHERE pending_compute_updates <> '[]'::jsonb
@@ -68,19 +76,21 @@ impl DeliveryQueue<'_> {
         Ok(rows
             .into_iter()
             .map(
-                |(job_id, instance_id, version, Json(state))| SubmissionStatusUpdate {
-                    instance_id,
-                    submission_id: job_id.into(),
-                    version: version.unsigned_abs(),
-                    recipients: (0..)
-                        .zip(&state.progress)
-                        .filter_map(|(position, progress)| {
-                            Some(RecipientStatus {
-                                position,
-                                delivery: progress.as_ref()?.into(),
+                |(Text(submission_id), Text(instance_id), version, Json(state))| {
+                    SubmissionStatusUpdate {
+                        instance_id,
+                        submission_id,
+                        version: version.unsigned_abs(),
+                        recipients: (0..)
+                            .zip(&state.progress)
+                            .filter_map(|(position, progress)| {
+                                Some(RecipientStatus {
+                                    position,
+                                    delivery: progress.as_ref()?.into(),
+                                })
                             })
-                        })
-                        .collect(),
+                            .collect(),
+                    }
                 },
             )
             .collect())
@@ -99,7 +109,7 @@ impl DeliveryQueue<'_> {
             "UPDATE jobs SET pending_compute_updates = '[]'
              WHERE job_id = $1 AND (pending_compute_updates -> 0 ->> 'version')::bigint = $2",
         )
-        .bind(Uuid::from(update.submission_id))
+        .bind(Text(JobId::for_submission(update.submission_id)))
         .bind(i64::try_from(update.version).unwrap_or(i64::MAX))
         .execute(self.registry)
         .await?;
@@ -122,7 +132,7 @@ impl DeliveryQueue<'_> {
             " + make_interval(secs => $4)) * 1000000)::bigint))
              WHERE job_id = $1 AND (pending_compute_updates -> 0 ->> 'version')::bigint = $2"
         ))
-        .bind(Uuid::from(update.submission_id))
+        .bind(Text(JobId::for_submission(update.submission_id)))
         .bind(i64::try_from(update.version).unwrap_or(i64::MAX))
         .bind(self.now)
         .bind(UPDATE_RETRY_DELAY.as_secs_f64())

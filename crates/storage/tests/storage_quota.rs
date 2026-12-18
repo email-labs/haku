@@ -3,16 +3,17 @@
 use haku_core::{
     email_address::EmailAddress,
     imap::{AppendOutcome, TransferOutcome},
-    message::{MessageId, Uid},
+    message::Uid,
     storage_quota::{
         StorageLimits,
         StorageQuotaScope::{self, Instance, MailAccount},
     },
 };
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, SubmissionId};
 use haku_storage::{
     AppendMessage, DeliveryFingerprint, EmailImportFailure, ImportEmailInput, InstanceDatabases,
-    InstanceId, MailAccountId, MessageDelivery, NewMessage, NewSubmission, RecordSubmissionError,
-    SendingLimits, SubmissionStorageCheck, UPLOAD_RETENTION_SECONDS,
+    MessageDelivery, NewMessage, NewSubmission, RecordSubmissionError, SendingLimits,
+    SubmissionStorageCheck, UPLOAD_RETENTION_SECONDS,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -29,7 +30,7 @@ enum Write {
 fn message(id: u128, object: u128) -> MessageDelivery {
     MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            id: MessageId::from_u128(id),
             message_object: format!("{object:064x}").parse().expect("valid object key"),
             imap_metadata: haku_core::message::ImapMetadata::default(),
             size: 100,
@@ -150,7 +151,7 @@ async fn assert_write(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db = InstanceDatabases::new(dir.path().to_owned());
-    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let address = "mail@example.test".parse()?;
     db.create_mail_account(instance, &address, "hash").await?;
     let account = db
@@ -236,7 +237,7 @@ async fn deliver_and_retry(
                     address,
                     &MessageDelivery {
                         message: NewMessage {
-                            id: MessageId::from(uuid::Uuid::from_u128(3)),
+                            id: MessageId::from_u128(3),
                             ..candidate.message.clone()
                         },
                         fingerprint: candidate.fingerprint.clone(),
@@ -298,7 +299,7 @@ async fn copy(
             .copy_messages(
                 instance,
                 account,
-                &inbox.id,
+                inbox.id,
                 "INBOX",
                 &[uid],
                 &[new_id],
@@ -359,7 +360,7 @@ async fn import_one(
             instance,
             account,
             None,
-            &[import_input("one", candidate, &inbox.id)],
+            &[import_input("one", candidate, inbox.id)],
             limits,
             NOW,
         )
@@ -390,7 +391,7 @@ async fn import_charges_shared_objects_once_and_each_message_in_full()
     ] {
         let dir = tempfile::tempdir()?;
         let db = InstanceDatabases::new(dir.path().to_owned());
-        let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+        let instance = InstanceId::from_u128(1);
         let address = "mail@example.test".parse()?;
         db.create_mail_account(instance, &address, "hash").await?;
         let account = db
@@ -409,8 +410,8 @@ async fn import_charges_shared_objects_once_and_each_message_in_full()
                 &account,
                 None,
                 &[
-                    import_input("one", message(1, 1), &inbox.id),
-                    import_input("two", message(2, 1), &inbox.id),
+                    import_input("one", message(1, 1), inbox.id),
+                    import_input("two", message(2, 1), inbox.id),
                 ],
                 StorageLimits {
                     mail_account: Some(account_limit),
@@ -441,7 +442,7 @@ async fn assert_submission(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db = InstanceDatabases::new(dir.path().to_owned());
-    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let address: EmailAddress = "mail@example.test".parse()?;
     db.create_mail_account(instance, &address, "hash").await?;
     let account = db
@@ -458,7 +459,7 @@ async fn assert_submission(
         .message
         .message_object;
     let submission = NewSubmission {
-        id: uuid::Uuid::from_u128(2).into(),
+        id: SubmissionId::from_u128(2),
         mail_account_id: &account,
         sender: &address,
         recipients: &recipients,
@@ -507,12 +508,12 @@ async fn assert_submission(
 fn import_input(
     creation_id: &str,
     delivery: MessageDelivery,
-    mailbox_id: &str,
+    mailbox_id: MailboxId,
 ) -> ImportEmailInput {
     ImportEmailInput {
         message: delivery.message,
         creation_id: creation_id.to_owned(),
-        mailbox_ids: vec![mailbox_id.to_owned()],
+        mailbox_ids: vec![mailbox_id.to_string()],
         keywords: Vec::new(),
     }
 }
@@ -544,7 +545,7 @@ async fn submission_preflight_counts_only_admitted_additions()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db = InstanceDatabases::new(dir.path().to_owned());
-    let instance = InstanceId::from(uuid::Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let address = "mail@example.test".parse()?;
     db.create_mail_account(instance, &address, "hash").await?;
     let account = db

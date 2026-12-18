@@ -3,8 +3,11 @@
 use std::fmt;
 
 use haku_contract::PrepareTestSendRequest;
-use sqlx::{PgPool, Postgres, Transaction, types::Json};
-use uuid::Uuid;
+use haku_id::{InstanceId, JobId, MailAccountId, TestSendId};
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    types::{Json, Text},
+};
 
 use crate::{activation::ConnectionKind, claims::lock_domain, test_send::JobRegistryError};
 
@@ -25,7 +28,7 @@ pub enum TestSendSlot<'a> {
     /// This ID belongs to a different Domain or Instance.
     IdMismatch,
     /// An existing Test Send with this ID or an open Test Send for this Domain.
-    Existing(Uuid),
+    Existing(TestSendId),
 }
 
 /// A Domain's Test Send slot, locked until this value is reserved or dropped.
@@ -82,16 +85,16 @@ pub async fn lock_slot<'a>(
     if owner != request.expected_instance_id {
         return Ok(TestSendSlot::OwnershipChanged);
     }
-    let existing = sqlx::query_as::<_, (Uuid, Uuid, String)>(
+    let existing = sqlx::query_as::<_, (Text<TestSendId>, Text<InstanceId>, String)>(
         "SELECT test_id, instance_id, domain FROM test_send_results
          WHERE test_id = $1 OR (domain = $2 AND state IN ('queued', 'running'))
          ORDER BY (test_id = $1) DESC LIMIT 1",
     )
-    .bind(request.test_id)
+    .bind(Text(request.test_id))
     .bind(domain)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, existing_owner, existing_domain)) = existing else {
+    let Some((Text(id), Text(existing_owner), existing_domain)) = existing else {
         return Ok(TestSendSlot::Available(AvailableSlot { tx, request }));
     };
     if id == request.test_id && (existing_owner != owner || existing_domain != domain) {
@@ -119,9 +122,9 @@ impl<'a> AvailableSlot<'a> {
              WHERE catalog.connections -> $4 ->> 'kind' IN ('external_smtp', 'haku_relay')
              RETURNING connection_kind::text",
         )
-        .bind(self.request.test_id)
+        .bind(Text(self.request.test_id))
         .bind(self.request.from.domain())
-        .bind(self.request.expected_instance_id)
+        .bind(Text(self.request.expected_instance_id))
         .bind(&self.request.connection)
         .fetch_optional(&mut *self.tx)
         .await?;
@@ -160,7 +163,7 @@ impl Reservation<'_> {
     /// Returns an error when the Job cannot be inserted or the commit cannot be confirmed.
     pub async fn enqueue(
         self,
-        mail_account_id: &str,
+        mail_account_id: MailAccountId,
         message_object: &str,
         message_size: i64,
     ) -> Result<(), JobRegistryError> {
@@ -168,18 +171,19 @@ impl Reservation<'_> {
         sqlx::query(
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, test_id,
                                message_object, message_size, envelope_sender, recipients, expires_at)
-             VALUES ($1, $2, $3, $4, $1, $5, $6, $7, $8,
+             VALUES ($1, $2, $3, $4, $10, $5, $6, $7, $8,
                      clock_timestamp() + make_interval(secs => $9::int))",
         )
-        .bind(request.test_id)
-        .bind(request.expected_instance_id)
+        .bind(Text(JobId::generate()))
+        .bind(Text(request.expected_instance_id))
         .bind(request.from.domain())
-        .bind(mail_account_id)
+        .bind(Text(mail_account_id))
         .bind(message_object)
         .bind(message_size)
         .bind(request.from.as_str())
         .bind(Json([request.to.as_str()]))
         .bind(QUEUE_LIFETIME_SECONDS)
+        .bind(Text(request.test_id))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -194,15 +198,16 @@ impl Reservation<'_> {
 /// Returns an error when the Job cannot be read.
 pub async fn completed_object(
     registry: &PgPool,
-    test_id: Uuid,
-) -> Result<Option<(Uuid, String)>, JobRegistryError> {
-    Ok(sqlx::query_as::<_, (Uuid, String)>(
+    test_id: TestSendId,
+) -> Result<Option<(InstanceId, String)>, JobRegistryError> {
+    let object: Option<(Text<InstanceId>, String)> = sqlx::query_as(
         "SELECT instance_id, message_object FROM jobs
          WHERE test_id = $1 AND completed_at IS NOT NULL AND message_object IS NOT NULL",
     )
-    .bind(test_id)
+    .bind(Text(test_id))
     .fetch_optional(registry)
-    .await?)
+    .await?;
+    Ok(object.map(|(Text(instance_id), key)| (instance_id, key)))
 }
 
 /// Clears the completed Test Send's Message Object reference after deletion.
@@ -212,15 +217,15 @@ pub async fn completed_object(
 /// Returns an error when the reference cannot be cleared.
 pub async fn clear_object(
     registry: &PgPool,
-    test_id: Uuid,
-    instance_id: Uuid,
+    test_id: TestSendId,
+    instance_id: InstanceId,
 ) -> Result<(), JobRegistryError> {
     sqlx::query(
         "UPDATE jobs SET message_object = NULL, message_size = NULL
          WHERE test_id = $1 AND instance_id = $2 AND completed_at IS NOT NULL",
     )
-    .bind(test_id)
-    .bind(instance_id)
+    .bind(Text(test_id))
+    .bind(Text(instance_id))
     .execute(registry)
     .await?;
     Ok(())

@@ -1,6 +1,7 @@
 /** Exercises the shared Domains Effect service against a migrated Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { InstanceId } from "@haku/id";
 import { and, eq, inArray } from "drizzle-orm";
 import { Context, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
@@ -12,8 +13,8 @@ import { Domains, domainsLayer, type DomainCheckError } from "../src/domains";
 import { domainClaims, domainRoutes, domains, instances, recordChecks } from "../src/schema";
 
 const registry = registryLayer(await Effect.runPromise(registryUrl));
-const instance = crypto.randomUUID();
-const otherInstance = crypto.randomUUID();
+const instance = InstanceId.make();
+const otherInstance = InstanceId.make();
 const secret = Redacted.make("d".repeat(64));
 const newDomain = () => `${crypto.randomUUID()}.example.test`;
 
@@ -171,7 +172,7 @@ test("claim normalizes ASCII domain case, saves checks without admitting and reu
   mxOutcomes.set(domain, "passes");
 
   const first = await runDomains((service) =>
-    service.claim({ instanceId: instance.toUpperCase(), domain: domain.toUpperCase() }),
+    service.claim({ instanceId: instance, domain: domain.toUpperCase() }),
   );
   expect(first).toEqual({
     instanceId: instance,
@@ -420,7 +421,7 @@ test("claim fails with DomainClaimChanged when the saved token changes across bo
 
 test("registry errors fail with DomainOperationFailed rather than DomainAlreadyOwned", async () => {
   const domain = newDomain();
-  const missingInstance = crypto.randomUUID();
+  const missingInstance = InstanceId.make();
 
   const error = await failDomains((service) =>
     service.claim({ instanceId: missingInstance, domain }),

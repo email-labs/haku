@@ -4,12 +4,12 @@ use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     imap::{MailboxMutationOutcome, MailboxSearch, SubscribedMailbox},
-    message::{MessageId, Uid},
+    message::Uid,
 };
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
 use haku_storage::{
     CreateMailboxInput, DeliveryFingerprint, EmailSetRequest, ImportEmailInput, InstanceDatabases,
-    InstanceId, MailAccountId, MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage,
-    UpdateMailboxInput,
+    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, UpdateMailboxInput,
 };
 use sqlx::SqlitePool;
 
@@ -18,7 +18,7 @@ const NOW: i64 = 1_800_000_000;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address() -> EmailAddress {
@@ -26,7 +26,7 @@ fn address() -> EmailAddress {
 }
 
 fn msg_id(id: u128) -> MessageId {
-    MessageId::from(uuid::Uuid::from_u128(id))
+    MessageId::from_u128(id)
 }
 
 fn key(id: u128) -> MessageObjectKey {
@@ -37,9 +37,15 @@ fn uid(value: u32) -> Uid {
     Uid::new(value).expect("valid UID")
 }
 
-async fn setup()
--> Result<(tempfile::TempDir, InstanceDatabases, MailAccountId, String), Box<dyn std::error::Error>>
-{
+async fn setup() -> Result<
+    (
+        tempfile::TempDir,
+        InstanceDatabases,
+        MailAccountId,
+        MailboxId,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
@@ -51,7 +57,7 @@ async fn setup()
         .ok_or("mail account exists")?
         .id;
     let mailboxes = databases.mailboxes(instance(1), &account).await?;
-    let inbox_id = mailboxes.mailboxes[0].id.clone();
+    let inbox_id = mailboxes.mailboxes[0].id;
     Ok((directory, databases, account, inbox_id))
 }
 
@@ -93,7 +99,7 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
                     sent_date: Some("2026-12-05".into()),
                 },
                 creation_id: "e1".into(),
-                mailbox_ids: vec![inbox_id.clone()],
+                mailbox_ids: vec![inbox_id.to_string()],
                 keywords: vec!["$seen".into()],
             }],
             StorageLimits::default(),
@@ -114,7 +120,7 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
         MailboxSearch::SentOn("2026-12-05".into()),
     ] {
         assert_eq!(
-            db.search_mailbox(instance(1), &account, &inbox_id, &criteria)
+            db.search_mailbox(instance(1), &account, inbox_id, &criteria)
                 .await?
                 .uids,
             [uid(1)]
@@ -153,7 +159,7 @@ async fn jmap_email_destroy_cleans_up_search_headers_and_sent_dates() -> TestRes
         db.search_mailbox(
             instance(1),
             &account,
-            &inbox_id,
+            inbox_id,
             &MailboxSearch::SentOn("2026-12-05".into()),
         )
         .await?
@@ -243,8 +249,8 @@ async fn imap_subscriptions_update_jmap_is_subscribed() -> TestResult {
 #[tokio::test]
 async fn jmap_is_subscribed_syncs_with_imap_lsub() -> TestResult {
     let (_dir, db, account, _inbox_id) = setup().await?;
-    let archive_id = uuid::Uuid::from_u128(10).to_string();
-    let child_id = uuid::Uuid::from_u128(11).to_string();
+    let archive_id = MailboxId::from_u128(10);
+    let child_id = MailboxId::from_u128(11);
     db.set_mailboxes(
         instance(1),
         &account,
@@ -253,7 +259,7 @@ async fn jmap_is_subscribed_syncs_with_imap_lsub() -> TestResult {
             creates: vec![
                 CreateMailboxInput {
                     creation_id: "arch".into(),
-                    assigned_id: archive_id.clone(),
+                    assigned_id: archive_id,
                     name: "Archive".into(),
                     parent_id: None,
                     role: Some("archive".into()),
@@ -298,7 +304,7 @@ async fn jmap_is_subscribed_syncs_with_imap_lsub() -> TestResult {
             if_in_state: None,
             creates: Vec::new(),
             updates: vec![UpdateMailboxInput {
-                id: archive_id,
+                id: archive_id.to_string(),
                 name: None,
                 parent_id: None,
                 role: None,
@@ -327,8 +333,8 @@ async fn jmap_mailbox_creates_allocate_monotonic_uid_validity() -> TestResult {
         .mailbox_contents(instance(1), &account, "INBOX")
         .await?
         .ok_or("INBOX exists")?;
-    let first_id = uuid::Uuid::from_u128(12).to_string();
-    let second_id = uuid::Uuid::from_u128(13).to_string();
+    let first_id = MailboxId::from_u128(12);
+    let second_id = MailboxId::from_u128(13);
     db.set_mailboxes(
         instance(1),
         &account,

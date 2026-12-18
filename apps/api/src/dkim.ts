@@ -2,11 +2,12 @@
  * Manages a domain's DKIM selectors through Compute: stage, activate, discard, revoke, mark-removed,
  * switch mode and status. Each command prints the domain's state after the change as JSON.
  *
- * Usage: bun src/dkim.ts <action> --instance <uuid> --domain <domain> [--selector <name>]
+ * Usage: bun src/dkim.ts <action> --instance <id> --domain <domain> [--selector <name>]
  *        [--force] [--mode provider|haku]
  */
 
 import { parseArgs } from "node:util";
+import { InstanceId } from "@haku/id";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
@@ -46,8 +47,6 @@ const selectorActions: ReadonlySet<Action> = new Set([
 const modes = { provider: "provider_managed", haku: "haku_managed" } as const;
 
 type Mode = keyof typeof modes;
-
-const instanceId = Schema.String.check(Schema.isUUID());
 
 const DkimSelector = Schema.Struct({
   name: Schema.String,
@@ -105,8 +104,8 @@ const parseCommand = Effect.fn("parseCommand")(function* (args: ReadonlyArray<st
   if (action === "mode" && chosenMode === undefined) {
     return yield* new InvalidArguments({ message: "mode needs --mode provider or --mode haku" });
   }
-  const validInstance = yield* Schema.decodeUnknownEffect(instanceId)(instance).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--instance must be a UUID" })),
+  const validInstance = yield* Schema.decodeUnknownEffect(InstanceId.schema)(instance).pipe(
+    Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
   );
   const validDomain = yield* Schema.decodeUnknownEffect(domainName)(domain.toLowerCase()).pipe(
     Effect.mapError(() => new InvalidArguments({ message: "--domain must be a domain name" })),

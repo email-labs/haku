@@ -7,6 +7,7 @@ import {
   storageBytes,
   storageQuotaApi,
 } from "@haku/contract/storage-quotas";
+import type { InstanceId } from "@haku/id";
 import { and, eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
@@ -27,7 +28,7 @@ const invalidRequest = (path: readonly string[], message: string) =>
 
 const readUsage = Effect.fn("readStorageUsage")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   address?: string,
 ) {
   const client = yield* HttpClient.HttpClient;
@@ -61,7 +62,7 @@ const readUsage = Effect.fn("readStorageUsage")(function* (
   return usage.usage_bytes;
 });
 
-const readSettings = Effect.fn("readStorageQuotaSettings")(function* (instanceId: string) {
+const readSettings = Effect.fn("readStorageQuotaSettings")(function* (instanceId: InstanceId) {
   const registry = yield* Registry;
   const [settings] = yield* registry.select().from(instances).where(eq(instances.id, instanceId));
   if (settings === undefined) {
@@ -79,7 +80,7 @@ const instanceQuota = (settings: typeof instances.$inferSelect, usageBytes: stri
 
 const readInstance = Effect.fn("readInstanceStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
 ) {
   const settings = yield* readSettings(instanceId);
   const usageBytes = yield* readUsage(config, instanceId);
@@ -88,7 +89,7 @@ const readInstance = Effect.fn("readInstanceStorageQuota")(function* (
 
 const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   settings: typeof instanceStorageQuotaUpdate.Type,
 ) {
   const registry = yield* Registry;
@@ -128,7 +129,7 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
 
 const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   requestedAddress: string,
 ) {
   const registry = yield* Registry;
@@ -171,7 +172,7 @@ const mailAccountQuota = (
 
 const readMailAccount = Effect.fn("readMailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   requestedAddress: string,
 ) {
   const { usageBytes, settings } = yield* mailAccountSettings(config, instanceId, requestedAddress);
@@ -180,7 +181,7 @@ const readMailAccount = Effect.fn("readMailAccountStorageQuota")(function* (
 
 const updateMailAccount = Effect.fn("updateMailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   requestedAddress: string,
   limitBytes: string | null,
 ) {
@@ -224,15 +225,16 @@ const managementErrors = {
 export function storageQuotas(config: ComputeConfig) {
   return {
     /** Reports Instance usage, its limit and the Mail Account default. */
-    readInstance: (id: string) => readInstance(config, id).pipe(Effect.catchTags(managementErrors)),
+    readInstance: (id: InstanceId) =>
+      readInstance(config, id).pipe(Effect.catchTags(managementErrors)),
     /** Updates only the supplied Instance settings. */
-    updateInstance: (id: string, settings: typeof instanceStorageQuotaUpdate.Type) =>
+    updateInstance: (id: InstanceId, settings: typeof instanceStorageQuotaUpdate.Type) =>
       updateInstance(config, id, settings).pipe(Effect.catchTags(managementErrors)),
     /** Reports Mail Account usage, its override and its effective limit. */
-    readMailAccount: (id: string, address: string) =>
+    readMailAccount: (id: InstanceId, address: string) =>
       readMailAccount(config, id, address).pipe(Effect.catchTags(managementErrors)),
     /** Sets a Mail Account override. Null restores the Instance default. */
-    updateMailAccount: (id: string, address: string, limitBytes: string | null) =>
+    updateMailAccount: (id: InstanceId, address: string, limitBytes: string | null) =>
       updateMailAccount(config, id, address, limitBytes).pipe(Effect.catchTags(managementErrors)),
   };
 }

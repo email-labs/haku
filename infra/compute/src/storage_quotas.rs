@@ -5,8 +5,9 @@ use std::sync::Arc;
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{StorageUsageRequest, StorageUsageResponse};
 use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
-use haku_storage::{InstanceDatabases, InstanceId, MailAccountId};
-use uuid::Uuid;
+use haku_id::{InstanceId, MailAccountId};
+use haku_storage::InstanceDatabases;
+use sqlx::types::Text;
 
 use crate::{Compute, internal_error, internal_error_caused_by};
 
@@ -97,7 +98,7 @@ async fn registry_limits(
            ON overrides.instance_id = instances.id AND overrides.address = $2
          WHERE instances.id = $1",
     )
-    .bind(Uuid::from(instance_id))
+    .bind(Text(instance_id))
     .bind(address.as_str())
     .fetch_one(registry)
     .await?;
@@ -118,7 +119,7 @@ pub(crate) async fn usage(
     State(compute): State<Arc<Compute>>,
     Json(request): Json<StorageUsageRequest>,
 ) -> Result<Json<StorageUsageResponse>, StatusCode> {
-    let instance_id = InstanceId::from(request.instance_id);
+    let instance_id = request.instance_id;
     let bytes = if let Some(address) = request.address {
         if compute.route(address.domain()).await? != Some(instance_id) {
             return Err(StatusCode::NOT_FOUND);
@@ -132,11 +133,12 @@ pub(crate) async fn usage(
             })?
             .ok_or(StatusCode::NOT_FOUND)?
     } else {
-        let exists = sqlx::query_scalar::<_, Uuid>("SELECT id FROM instances WHERE id = $1")
-            .bind(request.instance_id)
-            .fetch_optional(&compute.registry)
-            .await
-            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
+        let exists =
+            sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
+                .bind(Text(instance_id))
+                .fetch_optional(&compute.registry)
+                .await
+                .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
         if exists.is_none() {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -160,9 +162,8 @@ mod tests {
     use anyhow::Result;
     use axum::http::StatusCode;
     use haku_core::email_address::EmailAddress;
-    use haku_storage::InstanceId;
-    use sqlx::postgres::PgPoolOptions;
-    use uuid::Uuid;
+    use haku_id::InstanceId;
+    use sqlx::{postgres::PgPoolOptions, types::Text};
 
     use super::StorageQuotaLookup;
 
@@ -184,22 +185,21 @@ mod tests {
         )
         .execute(&registry)
         .await?;
-        let instance = Uuid::from_u128(7);
+        let instance_id = InstanceId::from_u128(7);
         sqlx::query(
             "INSERT INTO instances (id, storage_limit, mail_account_storage_default_bytes)
              VALUES ($1, 9000, 500)",
         )
-        .bind(instance)
+        .bind(Text(instance_id))
         .execute(&registry)
         .await?;
         sqlx::query(
             "INSERT INTO mail_account_storage_limits (instance_id, address, bytes)
              VALUES ($1, 'zero@example.test', 0), ($1, 'large@example.test', 4000)",
         )
-        .bind(instance)
+        .bind(Text(instance_id))
         .execute(&registry)
         .await?;
-        let instance_id = InstanceId::from(instance);
         let lookup = StorageQuotaLookup::Registry(registry.clone());
         let resolve = |address: &str| {
             let lookup = &lookup;
@@ -231,10 +231,7 @@ mod tests {
         assert_eq!((unlimited.mail_account, unlimited.instance), (None, None));
 
         let missing = lookup
-            .limits(
-                InstanceId::from(Uuid::from_u128(8)),
-                &"plain@example.test".parse()?,
-            )
+            .limits(InstanceId::from_u128(8), &"plain@example.test".parse()?)
             .await;
         assert_eq!(missing, Err(StatusCode::INTERNAL_SERVER_ERROR));
         Ok(())

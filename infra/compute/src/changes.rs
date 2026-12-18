@@ -1,8 +1,8 @@
 //! PostgreSQL hints for changes already committed to an instance database.
 
+use haku_id::InstanceId;
 use std::time::Duration;
 
-use haku_storage::InstanceId;
 use sqlx::{PgPool, postgres::PgListener};
 use tokio::{
     sync::broadcast,
@@ -44,10 +44,10 @@ async fn forward(
     listener.listen(CHANNEL).await?;
     loop {
         let notification = listener.recv().await?;
-        match notification.payload().parse::<uuid::Uuid>() {
+        match notification.payload().parse::<InstanceId>() {
             Ok(id) => {
                 // With no waiting clients there is nothing to wake.
-                let _no_waiters = hints.send(InstanceId::from(id));
+                let _no_waiters = hints.send(id);
             }
             Err(_invalid_id) => tracing::warn!(
                 event = "changes.invalid_hint",

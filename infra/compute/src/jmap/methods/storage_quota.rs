@@ -95,7 +95,7 @@ impl Reader<'_> {
         self.check_get_size(arguments.ids.as_ref())?;
         let properties = properties(arguments.properties, &PROPERTIES)?;
         let quota = self.read_storage_quota().await?;
-        let id = self.mail_account_id.as_str();
+        let id = self.mail_account_id.to_string();
         // RFC 9425 section 4.1 hides objects whose types the client did not request.
         let (found, not_found) = match arguments.ids {
             None => (using_mail, Vec::new()),
@@ -107,7 +107,7 @@ impl Reader<'_> {
             }
         };
         let list = found
-            .then(|| select(&quota.object(id), &properties))
+            .then(|| select(&quota.object(&id), &properties))
             .into_iter()
             .collect();
         Ok(get_response(
@@ -143,7 +143,7 @@ impl Reader<'_> {
         let used_changed = since.used != current.used;
         let limit_changed = since.hard_limit != current.hard_limit;
         let updated = if using_mail && (used_changed || limit_changed) {
-            json!([self.mail_account_id.as_str()])
+            json!([self.mail_account_id])
         } else {
             json!([])
         };

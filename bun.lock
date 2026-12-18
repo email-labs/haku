@@ -15,6 +15,7 @@
       "dependencies": {
         "@effect/sql-pg": "4.2.0",
         "@haku/contract": "workspace:*",
+        "@haku/id": "workspace:*",
         "@haku/sdk": "workspace:*",
         "drizzle-orm": "1.0.0-rc.6",
         "effect": "4.2.0",
@@ -64,6 +65,7 @@
     "packages/contract": {
       "name": "@haku/contract",
       "dependencies": {
+        "@haku/id": "workspace:*",
         "effect": "4.2.0",
       },
       "devDependencies": {
@@ -94,6 +96,7 @@
         "effect": "4.2.0",
       },
       "devDependencies": {
+        "@haku/id": "workspace:*",
         "@types/node": "^24.0.0",
         "oxfmt": "0.82.0",
         "oxlint": "1.97.0",

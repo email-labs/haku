@@ -363,7 +363,7 @@ where
         let content = if target.needs_content {
             stream.flush().await?;
             let Some(content) = compute
-                .read_message(access, &request.mailbox_id, target.message.uid)
+                .read_message(access, request.mailbox_id, target.message.uid)
                 .await
             else {
                 return Ok(None);
@@ -381,7 +381,7 @@ where
         return Ok(Some(None));
     }
     let store = StoreRequest {
-        mailbox_id: request.mailbox_id.clone(),
+        mailbox_id: request.mailbox_id,
         uids: request.mark_seen_uids.clone(),
         mode: FlagUpdateMode::Add,
         deleted: false,
@@ -421,6 +421,7 @@ mod tests {
         StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     };
     use haku_core::message::{Uid, UidValidity};
+    use haku_id::{InstanceId, MailAccountId, MailboxId};
     use secrecy::{ExposeSecret, SecretString};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -428,10 +429,12 @@ mod tests {
 
     const MESSAGE: &[u8] = b"Subject: Hello\r\n\r\nHello\r\n";
 
+    const INBOX_ID: MailboxId = MailboxId::from_u128(3);
+
     fn access() -> MailAccountAccess {
         MailAccountAccess {
-            instance_id: "ddd38c02-be36-4a2e-a537-b104ddebeea0".to_owned(),
-            mail_account_id: "account".to_owned(),
+            instance_id: InstanceId::from_u128(1),
+            mail_account_id: MailAccountId::from_u128(2),
         }
     }
 
@@ -476,7 +479,7 @@ mod tests {
                 post(|Json(request): Json<ReadMailboxRequest>| async move {
                     Json(ReadMailboxResponse {
                         mailbox: (request.name == "INBOX").then(|| MailboxContents {
-                            id: "inbox".to_owned(),
+                            id: INBOX_ID,
                             uid_validity: UidValidity::new(7)
                                 .expect("fixture UID field is non-zero"),
                             uid_next: Uid::new(2).expect("fixture UID field is non-zero"),
@@ -497,7 +500,7 @@ mod tests {
             .route(
                 READ_MESSAGE_PATH,
                 post(|Json(request): Json<ReadMessageRequest>| async move {
-                    if request.mailbox_id == "inbox" && request.uid.get() == 1 {
+                    if request.mailbox_id == INBOX_ID && request.uid.get() == 1 {
                         Ok(MESSAGE.to_vec())
                     } else {
                         Err(StatusCode::NOT_FOUND)
@@ -763,7 +766,7 @@ mod tests {
                     }
                     Json(ReadMailboxResponse {
                         mailbox: Some(MailboxContents {
-                            id: "inbox".to_owned(),
+                            id: INBOX_ID,
                             uid_validity: UidValidity::new(7)
                                 .expect("fixture UID field is non-zero"),
                             uid_next: Uid::new(2)

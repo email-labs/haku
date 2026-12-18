@@ -1,6 +1,7 @@
 /** Claims a Domain for an Instance and checks its Required Records. */
 
 import { parseArgs } from "node:util";
+import { InstanceId } from "@haku/id";
 import { Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -11,8 +12,6 @@ import { registryLayer } from "./database";
 import { Domains, domainsLayer, type RecordCheck } from "./domains";
 
 class InvalidArguments extends Data.TaggedError("InvalidArguments")<{ message: string }> {}
-
-const instanceUuid = Schema.String.check(Schema.isUUID());
 
 const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly string[]) {
   const parsed = yield* Effect.try({
@@ -29,8 +28,10 @@ const parseCommand = Effect.fn("parseDomainCommand")(function* (args: readonly s
   if (parsed.positionals.length !== 1 || (action !== "claim" && action !== "check")) {
     return yield* new InvalidArguments({ message: "The action must be claim or check" });
   }
-  const instanceId = yield* Schema.decodeUnknownEffect(instanceUuid)(parsed.values.instance).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--instance must be a UUID" })),
+  const instanceId = yield* Schema.decodeUnknownEffect(InstanceId.schema)(
+    parsed.values.instance,
+  ).pipe(
+    Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
   );
   const domain = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(
     parsed.values.domain,

@@ -4,8 +4,8 @@ import { STATUS_CODES } from "node:http";
 
 import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
 import { StorageQuotaAuthorization, storageQuotaApi } from "@haku/contract/storage-quotas";
+import { RequestId } from "@haku/id";
 import { ByteSize, Cause, Effect, Layer, Option, Redacted } from "effect";
-import { SecureRandom } from "effect/crypto";
 import {
   FetchHttpClient,
   HttpBody,
@@ -89,23 +89,21 @@ const logFailure = Effect.fn("logManagementApiFailure")(function* (cause: Cause.
  * so unknown paths, refused bodies and defects are covered too.
  */
 const requestBoundary = HttpRouter.middleware(
-  Effect.gen(function* () {
-    const random = yield* SecureRandom.SecureRandom;
-    return (httpEffect) =>
-      Effect.gen(function* () {
-        const requestId = yield* random.uuidV4();
-        yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-          toProblem(response).pipe(
-            Effect.map(HttpServerResponse.setHeader(requestIdHeader, requestId)),
-          ),
-        );
-        return yield* httpEffect.pipe(
-          Effect.provideService(HttpServerRequest.MaxBodySize, maxRequestSize),
-          Effect.tapCause(logFailure),
-          Effect.annotateLogs({ request_id: requestId }),
-        );
-      });
-  }),
+  Effect.succeed((httpEffect) =>
+    Effect.gen(function* () {
+      const requestId = yield* Effect.sync(RequestId.make);
+      yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+        toProblem(response).pipe(
+          Effect.map(HttpServerResponse.setHeader(requestIdHeader, requestId)),
+        ),
+      );
+      return yield* httpEffect.pipe(
+        Effect.provideService(HttpServerRequest.MaxBodySize, maxRequestSize),
+        Effect.tapCause(logFailure),
+        Effect.annotateLogs({ request_id: requestId }),
+      );
+    }),
+  ),
   { global: true },
 );
 
@@ -137,7 +135,6 @@ export function managementApi<E>({
           bearer: bearerCheck(Option.some(compute.secret)),
         }),
         authorizeBilling(billingSecret),
-        SecureRandom.layerWebCrypto,
         HttpServer.layerServices,
       ),
     ),

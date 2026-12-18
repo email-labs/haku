@@ -3,12 +3,13 @@
 use std::{env, fs, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use haku_id::WorkerId;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
 
-const INSTANCE: &str = "ddd38c02-be36-4a2e-a537-b104ddebeea0";
+const INSTANCE: &str = "inst_6xte605fhp98qaadxh0keyqvn0";
 const SECRET_FILE: &str = "password-file-sentinel";
 const SMTP_PASSWORD: &str = "smtp-password-sentinel";
 const WORKER_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -109,7 +110,11 @@ async fn publishes_only_public_settings_and_refreshes_the_startup_snapshot() -> 
     } })
     );
     assert!(
-        uuid::Uuid::parse_str(initial["worker_id"].as_str().context("missing worker ID")?).is_ok()
+        initial["worker_id"]
+            .as_str()
+            .context("missing worker ID")?
+            .parse::<WorkerId>()
+            .is_ok()
     );
 
     fs::remove_file(directory.path().join("connections.json"))?;

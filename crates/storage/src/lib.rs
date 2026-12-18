@@ -15,11 +15,11 @@ mod storage_quota_charge;
 mod storage_usage;
 mod submissions;
 
-use std::{fmt, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use haku_core::email_address::EmailAddress;
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use uuid::Uuid;
+use haku_id::{InstanceId, MailAccountId, MailboxId};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions, types::Text};
 
 pub use delivery::{DeliverMessageError, MessageDelivery, StoredMessage};
 pub use dkim::{
@@ -41,8 +41,8 @@ pub use message_storage::{
 pub use message_write::NewMessage;
 pub use read::{
     ChangeLog, DataType, EmailFilter, EmailQuery, EmailQueryResult, EmailRow, EmailSnapshot,
-    EmailSort, EmailSortProperty, LoggedChangeRow, MailAccountCredential, MailAccountId,
-    MailboxRow, MailboxSnapshot, ReadMailError, ThreadSnapshot,
+    EmailSort, EmailSortProperty, LoggedChangeRow, MailAccountCredential, MailboxRow,
+    MailboxSnapshot, ReadMailError, ThreadSnapshot,
 };
 
 pub use storage_quota_charge::RecipientStorageEstimate;
@@ -56,28 +56,6 @@ pub use submissions::{
         SubmissionSource,
     },
 };
-
-/// Registry identity used to select a local instance database.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct InstanceId(Uuid);
-
-impl From<Uuid> for InstanceId {
-    fn from(id: Uuid) -> Self {
-        Self(id)
-    }
-}
-
-impl From<InstanceId> for Uuid {
-    fn from(id: InstanceId) -> Self {
-        id.0
-    }
-}
-
-impl fmt::Display for InstanceId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
 
 /// Local SQLite instance databases rooted in Compute's data directory.
 #[derive(Debug)]
@@ -101,22 +79,7 @@ pub struct RemoveMailAccountError(#[from] sqlx::Error);
 pub struct ReadMailAccountError(#[from] sqlx::Error);
 
 /// Migrations in schema-version order, starting at version one.
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_mail_accounts.sql"),
-    include_str!("../migrations/0002_messages.sql"),
-    include_str!("../migrations/0003_delivery_fingerprints.sql"),
-    include_str!("../migrations/0004_change_kinds.sql"),
-    include_str!("../migrations/0005_jmap_organise.sql"),
-    include_str!("../migrations/0006_imap_organise.sql"),
-    include_str!("../migrations/0007_imap_metadata.sql"),
-    include_str!("../migrations/0008_dkim_selectors.sql"),
-    include_str!("../migrations/0009_submissions.sql"),
-    include_str!("../migrations/0010_jmap_submissions.sql"),
-    include_str!("../migrations/0011_submission_status.sql"),
-    include_str!("../migrations/0012_submission_expiry.sql"),
-    include_str!("../migrations/0013_submission_dkim.sql"),
-    include_str!("../migrations/0014_storage_usage.sql"),
-];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_instance_database.sql")];
 
 /// How long a write waits for another writer on the same instance file.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -143,10 +106,12 @@ impl InstanceDatabases {
     ) -> Result<bool, CreateMailAccountError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let id = MailAccountId::generate();
         let result = sqlx::query(
-            "INSERT INTO mail_accounts (address, password_hash) VALUES (?, ?)
+            "INSERT INTO mail_accounts (id, address, password_hash) VALUES (?, ?, ?)
              ON CONFLICT (address) DO NOTHING",
         )
+        .bind(Text(id))
         .bind(address.as_str())
         .bind(password_hash)
         .execute(&mut *transaction)
@@ -154,10 +119,11 @@ impl InstanceDatabases {
         let created = result.rows_affected() == 1;
         if created {
             sqlx::query(
-                "INSERT INTO mailboxes (mail_account_id, name, role)
-                 SELECT id, 'INBOX', 'inbox' FROM mail_accounts WHERE address = ?",
+                "INSERT INTO mailboxes (id, mail_account_id, name, role)
+                 VALUES (?, ?, 'INBOX', 'inbox')",
             )
-            .bind(address.as_str())
+            .bind(Text(MailboxId::generate()))
+            .bind(Text(id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
@@ -166,16 +132,15 @@ impl InstanceDatabases {
                      SELECT uid_validity FROM mailboxes
                      WHERE mail_account_id = mail_accounts.id AND role = 'inbox'
                  )
-                 WHERE address = ?",
+                 WHERE id = ?",
             )
-            .bind(address.as_str())
+            .bind(Text(id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
-                "INSERT OR IGNORE INTO subscriptions (mail_account_id, name)
-                 SELECT id, 'INBOX' FROM mail_accounts WHERE address = ?",
+                "INSERT OR IGNORE INTO subscriptions (mail_account_id, name) VALUES (?, 'INBOX')",
             )
-            .bind(address.as_str())
+            .bind(Text(id))
             .execute(&mut *transaction)
             .await?;
         }
@@ -260,9 +225,9 @@ impl InstanceDatabases {
                 && let Some(id) = path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
-                    .and_then(|stem| stem.parse::<uuid::Uuid>().ok())
+                    .and_then(|stem| stem.parse().ok())
             {
-                instances.push(InstanceId::from(id));
+                instances.push(id);
             }
         }
         Ok(instances)

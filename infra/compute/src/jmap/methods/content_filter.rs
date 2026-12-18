@@ -204,12 +204,12 @@ fn metadata_matches(
 ) -> bool {
     let in_thread = || rows.iter().filter(|other| other.thread_id == row.thread_id);
     !(c.in_mailbox.as_ref().is_some_and(|id| {
-        !row.mailbox_ids
-            .contains(&resolve_creation_id(id, created_ids))
+        let id = resolve_creation_id(id, created_ids);
+        !row.mailbox_ids.iter().any(|held| held.to_string() == id)
     }) || c.in_mailbox_other_than.as_ref().is_some_and(|ids| {
         !row.mailbox_ids.iter().any(|id| {
             !ids.iter()
-                .any(|excluded| resolve_creation_id(excluded, created_ids) == *id)
+                .any(|excluded| resolve_creation_id(excluded, created_ids) == id.to_string())
         })
     }) || c
         .before

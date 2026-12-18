@@ -1,6 +1,7 @@
 /** Runs the domain command against a migrated, disposable Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { DomainId, InstanceId } from "@haku/id";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Context, Effect, ManagedRuntime, Schema } from "effect";
 
@@ -12,8 +13,8 @@ const database = ManagedRuntime.make(registryLayer(await Effect.runPromise(regis
 const query = <A, E>(
   use: (registry: Context.Service.Shape<typeof Registry>) => Effect.Effect<A, E>,
 ) => database.runPromise(Registry.use(use));
-const instance = crypto.randomUUID();
-const otherInstance = crypto.randomUUID();
+const instance = InstanceId.make();
+const otherInstance = InstanceId.make();
 const secret = "c".repeat(64);
 const newDomain = () => `${crypto.randomUUID()}.example.test`;
 const CheckRequest = Schema.Struct({
@@ -164,43 +165,6 @@ afterAll(async () => {
   } finally {
     await database.dispose();
   }
-});
-
-test("the migration backfills the purpose of existing TXT and MX Record Checks", async () => {
-  const migration = await Bun.file(
-    new URL("../drizzle/20261217180353_record-check-purpose/migration.sql", import.meta.url),
-  ).text();
-  const checks = await query((registry) =>
-    registry.transaction((transaction) =>
-      Effect.gen(function* () {
-        yield* transaction.execute(sql`
-          CREATE TEMP TABLE record_checks (domain text, record_type text, record_name text)
-          ON COMMIT DROP
-        `);
-        yield* transaction.execute(sql`SET LOCAL search_path TO pg_temp`);
-        yield* transaction.execute(sql`
-          INSERT INTO record_checks VALUES
-            ('example.test', 'TXT', '_haku.example.test'),
-            ('example.test', 'MX', 'example.test'),
-            ('example.test', 'TXT', 'active._domainkey.example.test')
-        `);
-        for (const statement of migration.split("--> statement-breakpoint")) {
-          yield* transaction.execute(sql.raw(statement));
-        }
-        const checks = yield* transaction.execute(sql`
-          SELECT record_name, purpose FROM record_checks ORDER BY purpose::text
-        `);
-        yield* transaction.execute(sql`DROP TABLE record_checks`);
-        yield* transaction.execute(sql`DROP TYPE record_check_purpose`);
-        return checks;
-      }),
-    ),
-  );
-  expect(checks.rows).toEqual([
-    { record_name: "active._domainkey.example.test", purpose: "dkim" },
-    { record_name: "example.test", purpose: "mx" },
-    { record_name: "_haku.example.test", purpose: "ownership" },
-  ]);
 });
 
 test("claim prints and saves every Record Check and keeps its token across commands", async () => {
@@ -469,9 +433,9 @@ test("Compute failures leave the saved claim, Record Checks and routing unchange
 
 test("claim and check explain malformed Instance IDs, and claim explains a refused Domain name", async () => {
   for (const action of ["claim", "check"]) {
-    const invalidId = await run(action, newDomain(), "not-a-uuid");
+    const invalidId = await run(action, newDomain(), DomainId.make());
     expect(invalidId.code).toBe(1);
-    expect(invalidId.stdout + invalidId.stderr).toContain("--instance must be a UUID");
+    expect(invalidId.stdout + invalidId.stderr).toContain("--instance must be an Instance ID");
   }
 
   const domain = "\u212A.example.test";

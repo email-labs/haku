@@ -1,6 +1,6 @@
 //! Metadata indexed when a Message is added to a Mail Account.
 
-use haku_core::message::MessageId;
+use haku_id::MessageId;
 use haku_storage::{MessageObjectKey, NewMessage};
 use mail_parser::{Message, MessageParser};
 
@@ -89,12 +89,14 @@ impl MessageHeaders {
 
 #[cfg(test)]
 mod tests {
+    use haku_id::MessageId;
+
     use super::index_message;
 
     #[test]
     fn indexes_decoded_headers_date_and_unique_threading_keys() {
         let message = index_message(
-            uuid::Uuid::nil().into(),
+            MessageId::from_u128(0),
             b"Subject: =?utf-8?q?Re:_caf=C3=A9?=\r\nMessage-ID: <3@example.test>\r\n\
               In-Reply-To: <2@example.test>\r\n\
               References: <1@example.test> <2@example.test>\r\n\
@@ -114,7 +116,7 @@ mod tests {
 
     #[test]
     fn a_message_without_headers_has_no_threading_keys() {
-        let message = index_message(uuid::Uuid::nil().into(), b"", 1);
+        let message = index_message(MessageId::from_u128(0), b"", 1);
         assert!(message.subject.is_none());
         assert!(message.header_message_id.is_none());
         assert_eq!(message.references, Vec::<String>::new());

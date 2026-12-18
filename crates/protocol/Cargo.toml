@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 haku-core.workspace = true
+haku-id.workspace = true
 imap-codec.workspace = true
 imap-types.workspace = true
 mail-parser.workspace = true
@@ -19,6 +20,9 @@ serde_json.workspace = true
 smtp-proto.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
+
+[dev-dependencies]
+haku-id = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -7,13 +7,13 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use haku_contract::MailAccountAccess;
+use haku_id::{InstanceId, MailAccountId, SubmissionId};
 use secrecy::SecretString;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::TcpListener,
     time::{advance, pause, resume, timeout},
 };
-use uuid::Uuid;
 
 use super::*;
 
@@ -30,10 +30,10 @@ async fn stalled_compute() -> Result<(TcpListener, SubmissionUpload)> {
     let upload = compute
         .submit_message(
             &SmtpSubmission {
-                submission_id: Uuid::from_u128(1).into(),
+                submission_id: SubmissionId::from_u128(1),
                 mail_account: MailAccountAccess {
-                    instance_id: Uuid::from_u128(2).to_string(),
-                    mail_account_id: Uuid::from_u128(3).simple().to_string(),
+                    instance_id: InstanceId::from_u128(2),
+                    mail_account_id: MailAccountId::from_u128(3),
                 },
                 sender: "mail@example.test".into(),
                 recipients: vec!["recipient@example.test".parse()?],

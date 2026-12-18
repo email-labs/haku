@@ -35,6 +35,7 @@ haku-auth = { path = "crates/auth" }
 haku-core = { path = "crates/core" }
 haku-delivery = { path = "crates/delivery" }
 haku-contract = { path = "crates/contract" }
+haku-id = { path = "crates/id", default-features = false }
 haku-jobs = { path = "crates/jobs" }
 haku-protocol = { path = "crates/protocol" }
 haku-storage = { path = "crates/storage" }

@@ -3,13 +3,13 @@
 pub(super) mod jmap;
 
 use haku_core::storage_quota::StorageQuotaScope;
-use haku_core::{
-    email_address::EmailAddress, storage_quota::StorageLimits, submission::SubmissionId,
-};
-use sqlx::{Connection, SqliteConnection};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId};
+
+use sqlx::{Connection, SqliteConnection, types::Text};
 
 use crate::{
-    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey,
+    InstanceDatabases, MessageObjectKey,
     mail_account_write::counter_u64,
     storage_quota_charge::{StorageAddition, StorageQuotaCharge},
 };
@@ -159,7 +159,7 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         let address: Option<String> =
             sqlx::query_scalar("SELECT address FROM mail_accounts WHERE id = ?")
-                .bind(mail_account_id.as_str())
+                .bind(Text(mail_account_id))
                 .fetch_optional(&mut connection)
                 .await?;
         Ok(address
@@ -180,11 +180,9 @@ impl InstanceDatabases {
         submission_id: SubmissionId,
     ) -> Result<bool, RecordSubmissionError> {
         let mut connection = self.open(instance_id).await?;
-        Ok(
-            submission_owner(&mut connection, &submission_id.to_string())
-                .await?
-                .is_some_and(|owner| owner == mail_account_id.as_str()),
-        )
+        Ok(submission_owner(&mut connection, submission_id)
+            .await?
+            .is_some_and(|owner| owner == *mail_account_id))
     }
 
     /// Checks the submitting address and quotas before writing the Message Object.
@@ -245,16 +243,15 @@ impl InstanceDatabases {
     ) -> Result<(), RecordSubmissionError> {
         let mut connection = self.open(instance_id).await?;
         let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let id = submission.id.to_string();
-        if let Some(owner) = submission_owner(&mut tx, &id).await? {
-            return if owner == submission.mail_account_id.as_str() {
+        if let Some(owner) = submission_owner(&mut tx, submission.id).await? {
+            return if owner == *submission.mail_account_id {
                 Ok(())
             } else {
                 Err(RecordSubmissionError::MailAccountChanged)
             };
         }
         check_flag(&mut tx, flag_version).await?;
-        record_prepared_submission(&mut tx, &id, submission, flag_version, limits).await?;
+        record_prepared_submission(&mut tx, submission, flag_version, limits).await?;
         tx.commit().await.map_err(RecordSubmissionError::Commit)
     }
 }
@@ -275,12 +272,13 @@ async fn check_flag(
 
 async fn submission_owner(
     connection: &mut SqliteConnection,
-    id: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT mail_account_id FROM submissions WHERE id = ?")
-        .bind(id)
+    id: SubmissionId,
+) -> Result<Option<MailAccountId>, sqlx::Error> {
+    let owner = sqlx::query_scalar("SELECT mail_account_id FROM submissions WHERE id = ?")
+        .bind(Text(id))
         .fetch_optional(connection)
-        .await
+        .await?;
+    Ok(owner.map(|Text(owner)| owner))
 }
 
 async fn check_acceptance(
@@ -305,7 +303,7 @@ async fn read_quota(
     let own_address: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM mail_accounts WHERE id = ? AND address = ?)",
     )
-    .bind(mail_account_id.as_str())
+    .bind(Text(mail_account_id))
     .bind(sender.as_str())
     .fetch_one(&mut *connection)
     .await?;
@@ -317,7 +315,7 @@ async fn read_quota(
                 COALESCE(SUM(recipient_count), 0)
          FROM submissions WHERE accepted_at > ?",
     )
-    .bind(mail_account_id.as_str())
+    .bind(Text(mail_account_id))
     .bind(now.saturating_sub(QUOTA_WINDOW))
     .fetch_one(connection)
     .await?;
@@ -329,7 +327,6 @@ async fn read_quota(
 
 async fn record_prepared_submission(
     tx: &mut SqliteConnection,
-    id: &str,
     submission: &NewSubmission<'_>,
     flag_version: i64,
     limits: SendingLimits,
@@ -347,7 +344,7 @@ async fn record_prepared_submission(
         &mut StorageQuotaCharge::new(
             submission.storage_limits,
             submission.accepted_at,
-            submission.mail_account_id.as_str(),
+            submission.mail_account_id,
         ),
         tx,
         StorageAddition::Submission {
@@ -357,7 +354,7 @@ async fn record_prepared_submission(
         },
     )
     .await?;
-    insert_submission(tx, id, submission, flag_version).await?;
+    insert_submission(tx, submission, flag_version).await?;
     Ok(())
 }
 
@@ -382,7 +379,7 @@ impl<'a> SubmissionStorageCheck<'a> {
         Self {
             instance_id,
             charge: (!limits.is_unlimited())
-                .then(|| StorageQuotaCharge::new(limits, now, mail_account_id.as_str())),
+                .then(|| StorageQuotaCharge::new(limits, now, mail_account_id)),
         }
     }
 
@@ -427,7 +424,6 @@ async fn add_submission_storage(
 
 async fn insert_submission(
     tx: &mut SqliteConnection,
-    id: &str,
     submission: &NewSubmission<'_>,
     flag_version: i64,
 ) -> Result<(), sqlx::Error> {
@@ -437,8 +433,8 @@ async fn insert_submission(
                                   original_message_id, original_subject, haku_dkim_signed)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(id)
-    .bind(submission.mail_account_id.as_str())
+    .bind(Text(submission.id))
+    .bind(Text(submission.mail_account_id))
     .bind(submission.sender.as_str())
     .bind(submission.message_object.as_str())
     .bind(submission.message_size)
@@ -454,15 +450,15 @@ async fn insert_submission(
         sqlx::query(
             "INSERT INTO submission_recipients (submission_id, position, address) VALUES (?, ?, ?)",
         )
-        .bind(id)
+        .bind(Text(submission.id))
         .bind(position)
         .bind(recipient.as_str())
         .execute(&mut *tx)
         .await?;
     }
     sqlx::query("INSERT INTO outbox (job_id, submission_id, flag_version) VALUES (?, ?, ?)")
-        .bind(id)
-        .bind(id)
+        .bind(Text(JobId::for_submission(submission.id)))
+        .bind(Text(submission.id))
         .bind(flag_version)
         .execute(tx)
         .await?;

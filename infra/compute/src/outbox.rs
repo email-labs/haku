@@ -3,11 +3,12 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
+use haku_id::InstanceId;
 use haku_jobs::{
     outbox::{self, OutboxJob, PublicationError},
     test_send::JobRegistryError,
 };
-use haku_storage::{InstanceId, outbox::OutboxEntry};
+use haku_storage::outbox::OutboxEntry;
 use tokio::{sync::Notify, time::MissedTickBehavior};
 
 use crate::Compute;
@@ -65,7 +66,7 @@ impl Compute {
             .await
             .context("cannot read open Outbox flags")?;
         for (instance, version) in flags {
-            if let Err(error) = self.drain_outbox(instance.into(), version).await {
+            if let Err(error) = self.drain_outbox(instance, version).await {
                 tracing::warn!(
                     event = "outbox.publish_failed", instance_id = %instance, flag_version = version, error = %error,
                     sqlstate = sqlstate(&error).as_deref(),
@@ -91,7 +92,7 @@ impl Compute {
             if let Err(error) = self.publish_outbox_batch(instance, &entries).await {
                 for entry in &entries {
                     tracing::warn!(event = "outbox.publish_failed", instance_id = %instance,
-                        job_id = %entry.job_id, submission_id = %entry.job_id,
+                        job_id = %entry.job_id, submission_id = %entry.submission_id,
                         sqlstate = sqlstate(&error).as_deref(), "could not publish Outbox Job");
                 }
                 return Err(error);
@@ -101,7 +102,7 @@ impl Compute {
                 .await
                 .context("cannot acknowledge the published Outbox batch")?;
         }
-        outbox::clear_flag(&self.registry, instance.into(), version)
+        outbox::clear_flag(&self.registry, instance, version)
             .await
             .context("cannot clear the drained Outbox flag")?;
         Ok(())
@@ -116,8 +117,9 @@ impl Compute {
             .iter()
             .map(|entry| {
                 Ok(OutboxJob {
-                    job_id: entry.job_id.parse().context("invalid Outbox Job ID")?,
-                    mail_account_id: &entry.mail_account_id,
+                    job_id: entry.job_id,
+                    submission_id: entry.submission_id,
+                    mail_account_id: entry.mail_account_id,
                     sender: entry
                         .envelope_sender
                         .parse()
@@ -134,7 +136,7 @@ impl Compute {
             .collect::<Result<_>>()?;
         let retry_window_seconds =
             i64::from(self.outbox.retry_window_days) * crate::config::SECONDS_PER_DAY;
-        outbox::publish(&self.registry, instance.into(), &jobs, retry_window_seconds).await?;
+        outbox::publish(&self.registry, instance, &jobs, retry_window_seconds).await?;
         log_published(instance, entries);
         Ok(())
     }
@@ -143,7 +145,7 @@ impl Compute {
 fn log_published(instance: InstanceId, entries: &[OutboxEntry]) {
     for entry in entries {
         tracing::debug!(event = "outbox.published", instance_id = %instance,
-            job_id = %entry.job_id, submission_id = %entry.job_id,
+            job_id = %entry.job_id, submission_id = %entry.submission_id,
             "published Outbox Job");
     }
 }

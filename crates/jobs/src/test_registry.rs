@@ -1,9 +1,9 @@
 //! A private Job queue on the test Registry, shared by the publication and claim tests.
 
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId};
 use std::future::Future;
 
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions};
-use uuid::Uuid;
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions, types::Text};
 
 /// Microseconds in a second, for the injected clock.
 pub(crate) const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -24,7 +24,7 @@ where
         return Ok(());
     };
     let admin = PgPool::connect(&url).await?;
-    let schema = format!("claims_{}", Uuid::new_v4().simple());
+    let schema = format!("claims_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&admin)
         .await?;
@@ -57,21 +57,27 @@ where
 /// Queues one Submission Job that is due as soon as it is created, and returns its ids. It
 /// expires a day after creation, which is `created_at` microseconds after the Unix epoch, or
 /// the database clock when `None`.
-pub(crate) async fn insert_job(registry: &PgPool, created_at: Option<i64>) -> Result<(Uuid, Uuid)> {
-    let (job, instance) = (Uuid::new_v4(), Uuid::new_v4());
+pub(crate) async fn insert_job(
+    registry: &PgPool,
+    created_at: Option<i64>,
+) -> Result<(JobId, InstanceId)> {
+    let submission = SubmissionId::generate();
+    let (job, instance) = (JobId::for_submission(submission), InstanceId::generate());
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            message_object, message_size, envelope_sender, recipients,
                            created_at, due_at, expires_at)
-         SELECT $1, $2, 'jobs.example.test', 'synthetic', $1::uuid::text, 'object', 12,
+         SELECT $1, $2, 'jobs.example.test', $4, $5, 'object', 12,
                 'from@jobs.example.test', '{\"addresses\":[\"one@example.net\"]}',
                 created, created, created + interval '1 day'
          FROM (SELECT coalesce('epoch'::timestamptz + $3::bigint * interval '1 microsecond',
                                clock_timestamp()) AS created) AS t",
     )
-    .bind(job)
-    .bind(instance)
+    .bind(Text(job))
+    .bind(Text(instance))
     .bind(created_at)
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(registry)
     .await?;
     Ok((job, instance))

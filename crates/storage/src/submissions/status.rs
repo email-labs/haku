@@ -2,15 +2,17 @@
 
 use std::fmt;
 
-use haku_core::{
-    delivery::{Delivered, RecipientDelivery},
-    submission::SubmissionId,
+use haku_core::delivery::{Delivered, RecipientDelivery};
+use haku_id::{InstanceId, SubmissionId};
+
+use sqlx::{
+    Connection, SqliteConnection,
+    types::{Json, Text},
 };
-use sqlx::{Connection, SqliteConnection, types::Json};
 
 use super::jmap::log_submission_change;
 use crate::{
-    InstanceDatabases, InstanceId, MessageDelivery, RecordSubmissionError,
+    InstanceDatabases, MessageDelivery, RecordSubmissionError,
     delivery::{insert_into_inbox, read_snapshot},
     mail_account_write::{Attempt, ChangeKind},
 };
@@ -101,7 +103,6 @@ impl InstanceDatabases {
     ) -> Result<Option<SubmissionStatus>, RecordSubmissionError> {
         // An absent file is a broken deployment, not a Submission that no longer exists.
         let mut connection = self.open_database(instance_id, false).await?;
-        let id = submission_id.to_string();
         let mut tx = connection.begin().await?;
         let row: Option<StatusRow> = sqlx::query_as(
             "SELECT s.status_version, s.accepted_at, a.address, s.original_message_id,
@@ -109,7 +110,7 @@ impl InstanceDatabases {
                  FROM submissions s LEFT JOIN mail_accounts a ON a.id = s.mail_account_id
                  WHERE s.id = ?",
         )
-        .bind(&id)
+        .bind(Text(submission_id))
         .fetch_optional(&mut *tx)
         .await?;
         let Some((version, accepted_at, mail_account, original_message_id, original_subject)) = row
@@ -120,7 +121,7 @@ impl InstanceDatabases {
             "SELECT address, delivery, notice_email_id IS NOT NULL FROM submission_recipients
              WHERE submission_id = ? ORDER BY position",
         )
-        .bind(&id)
+        .bind(Text(submission_id))
         .fetch_all(&mut *tx)
         .await?;
         Ok(Some(SubmissionStatus {
@@ -156,7 +157,6 @@ impl InstanceDatabases {
         change: &StatusChange<'_>,
     ) -> Result<Option<AppliedSubmissionStatus>, RecordSubmissionError> {
         let mut connection = self.open_database(instance_id, false).await?;
-        let id = submission_id.to_string();
         let version = i64::try_from(change.version).unwrap_or(i64::MAX);
         // The write lock keeps the version and notice checks true until the commit.
         let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
@@ -165,21 +165,21 @@ impl InstanceDatabases {
              LEFT JOIN mail_accounts a ON a.id = s.mail_account_id
              WHERE s.id = ? AND s.status_version < ?",
         )
-        .bind(&id)
+        .bind(Text(submission_id))
         .bind(version)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((mail_account,)) = mail_account else {
             return Ok(None);
         };
-        let before = deliveries(&mut tx, &id).await?;
+        let before = deliveries(&mut tx, submission_id).await?;
         for (position, delivery) in change.recipients {
             sqlx::query(
                 "UPDATE submission_recipients SET delivery = ?
                  WHERE submission_id = ? AND position = ?",
             )
             .bind(Json(delivery))
-            .bind(&id)
+            .bind(Text(submission_id))
             .bind(position)
             .execute(&mut *tx)
             .await?;
@@ -188,14 +188,14 @@ impl InstanceDatabases {
         if let Some(mail_account) = mail_account {
             for (position, notice) in change.notices {
                 notice_count += usize::from(
-                    store_notice(&mut tx, &mail_account, &id, *position, notice).await?,
+                    store_notice(&mut tx, &mail_account, submission_id, *position, notice).await?,
                 );
             }
         }
-        let after = deliveries(&mut tx, &id).await?;
+        let after = deliveries(&mut tx, submission_id).await?;
         let changed = visible(&before) != visible(&after)
-            && log_submission_change(&mut tx, &id, ChangeKind::Updated).await?;
-        finish(&mut tx, &id, &after, version, change.applied_at).await?;
+            && log_submission_change(&mut tx, submission_id, ChangeKind::Updated).await?;
+        finish(&mut tx, submission_id, &after, version, change.applied_at).await?;
         tx.commit().await.map_err(RecordSubmissionError::Commit)?;
         Ok(Some(AppliedSubmissionStatus {
             notice_count,
@@ -208,7 +208,7 @@ impl InstanceDatabases {
 async fn store_notice(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account: &str,
-    submission_id: &str,
+    submission_id: SubmissionId,
     position: u32,
     notice: &MessageDelivery,
 ) -> Result<bool, sqlx::Error> {
@@ -216,8 +216,8 @@ async fn store_notice(
         "UPDATE submission_recipients SET notice_email_id = ?
          WHERE submission_id = ? AND position = ? AND notice_email_id IS NULL",
     )
-    .bind(notice.message.id.to_string())
-    .bind(submission_id)
+    .bind(Text(notice.message.id))
+    .bind(Text(submission_id))
     .bind(position)
     .execute(&mut **tx)
     .await?
@@ -242,12 +242,12 @@ async fn store_notice(
 /// The statuses of a Submission's recipients, in envelope order.
 async fn deliveries(
     tx: &mut SqliteConnection,
-    id: &str,
+    id: SubmissionId,
 ) -> Result<Vec<Option<Json<RecipientDelivery>>>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT delivery FROM submission_recipients WHERE submission_id = ? ORDER BY position",
     )
-    .bind(id)
+    .bind(Text(id))
     .fetch_all(tx)
     .await
 }
@@ -264,7 +264,7 @@ fn visible(deliveries: &[Option<Json<RecipientDelivery>>]) -> Vec<(Delivered, St
 /// Records the applied version, and when every recipient has a final outcome, when that happened.
 async fn finish(
     tx: &mut SqliteConnection,
-    id: &str,
+    id: SubmissionId,
     recipients: &[Option<Json<RecipientDelivery>>],
     version: i64,
     applied_at: i64,
@@ -284,7 +284,7 @@ async fn finish(
     .bind(version)
     .bind(ended)
     .bind(applied_at)
-    .bind(id)
+    .bind(Text(id))
     .execute(tx)
     .await?;
     Ok(())

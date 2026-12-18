@@ -2,8 +2,8 @@
 
 import { serve } from "bun";
 import { ServerError } from "@haku/contract/problems";
+import { RequestId } from "@haku/id";
 import { Data, Effect, Option, Redacted } from "effect";
-import { SecureRandom } from "effect/crypto";
 import { HttpServerRespondable, HttpServerResponse } from "effect/http";
 
 import { runCommand } from "./command";
@@ -24,7 +24,7 @@ class ManagementApiFailed extends Data.TaggedError("ManagementApiFailed")<{
 function reportRequestFailure(error: unknown) {
   return Effect.runSync(
     Effect.gen(function* () {
-      const requestId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
+      const requestId = yield* Effect.sync(RequestId.make);
       yield* Effect.logError("Management API request failed").pipe(
         Effect.annotateLogs({
           event: "management_api_request_failed",
@@ -36,7 +36,7 @@ function reportRequestFailure(error: unknown) {
       return HttpServerResponse.toWeb(
         HttpServerResponse.setHeader(response, requestIdHeader, requestId),
       );
-    }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+    }),
   );
 }
 

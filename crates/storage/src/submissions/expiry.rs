@@ -1,9 +1,10 @@
 //! Removes the records of Submissions whose delivery ended long enough ago.
 
-use sqlx::Connection;
+use sqlx::{Connection, types::Text};
 
 use super::{QUOTA_WINDOW, RecordSubmissionError, jmap::log_submission_change};
-use crate::{InstanceDatabases, InstanceId, mail_account_write::ChangeKind};
+use crate::{InstanceDatabases, mail_account_write::ChangeKind};
+use haku_id::{InstanceId, SubmissionId};
 
 /// Limit one transaction, so that a backlog does not hold the write lock for long.
 const EXPIRY_BATCH: i64 = 200;
@@ -42,7 +43,7 @@ impl InstanceDatabases {
         let mut connection = self.open_database(instance_id, false).await?;
         let ended_before = now.saturating_sub_unsigned(retention_seconds);
         let accepted_before = now.saturating_sub(QUOTA_WINDOW);
-        let due: Option<String> = sqlx::query_scalar(DUE_SUBMISSIONS)
+        let due: Option<Text<SubmissionId>> = sqlx::query_scalar(DUE_SUBMISSIONS)
             .bind(ended_before)
             .bind(accepted_before)
             .bind(1_i64)
@@ -53,17 +54,17 @@ impl InstanceDatabases {
         }
 
         let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let ids: Vec<String> = sqlx::query_scalar(DUE_SUBMISSIONS)
+        let ids: Vec<Text<SubmissionId>> = sqlx::query_scalar(DUE_SUBMISSIONS)
             .bind(ended_before)
             .bind(accepted_before)
             .bind(EXPIRY_BATCH)
             .fetch_all(&mut *tx)
             .await?;
         let mut changed = false;
-        for id in &ids {
+        for &Text(id) in &ids {
             changed |= log_submission_change(&mut tx, id, ChangeKind::Destroyed).await?;
             sqlx::query("DELETE FROM submissions WHERE id = ?")
-                .bind(id)
+                .bind(Text(id))
                 .execute(&mut *tx)
                 .await?;
         }

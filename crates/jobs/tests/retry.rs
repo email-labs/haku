@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 use haku_contract::SubmissionStatusUpdate;
 use haku_core::delivery::{Outcome, TerminalReason};
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use haku_jobs::{
     progress::RecipientProgress,
     retry::RetryPolicy,
@@ -12,7 +13,11 @@ use haku_jobs::{
     test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use haku_telemetry::redact::ReplyStage;
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions, types::Json};
+use sqlx::{
+    AssertSqlSafe, PgPool,
+    postgres::PgConnectOptions,
+    types::{Json, Text},
+};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -47,7 +52,7 @@ async fn diagnostics_wait_for_acknowledgement_before_retention_removes_them() ->
     assert_eq!(fixture.queue(later).prune_diagnostics(7 * DAY).await?, 1);
     let tombstone: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM completed_jobs WHERE job_id = $1)")
-            .bind(fixture.job)
+            .bind(Text(fixture.job))
             .fetch_one(&fixture.registry)
             .await?;
     assert!(tombstone);
@@ -82,7 +87,7 @@ async fn a_status_update_is_pending_until_acknowledged_and_names_envelope_positi
     let [update] = first.as_slice() else {
         return Err(format!("expected one pending update: {first:?}").into());
     };
-    assert_eq!(update.submission_id, fixture.job.into());
+    assert_eq!(JobId::for_submission(update.submission_id), fixture.job);
     assert_eq!(
         summary(update),
         [
@@ -118,7 +123,7 @@ async fn a_status_update_is_pending_until_acknowledged_and_names_envelope_positi
     let domains: Json<Vec<String>> = sqlx::query_scalar(
         "SELECT recipients -> 'destination_domains' FROM jobs WHERE job_id = $1",
     )
-    .bind(fixture.job)
+    .bind(Text(fixture.job))
     .fetch_one(&fixture.registry)
     .await?;
     assert_eq!(domains.0, ["example.net", "example.net"]);
@@ -346,7 +351,7 @@ async fn only_recipients_without_a_final_outcome_are_retried() -> Result<()> {
     // A takeover has to know which envelope recipients the record names, not their place in a batch.
     let recorded: Json<Vec<usize>> =
         sqlx::query_scalar("SELECT possible_handoff -> 'recipients' FROM jobs WHERE job_id = $1")
-            .bind(fixture.job)
+            .bind(Text(fixture.job))
             .fetch_one(&fixture.registry)
             .await?;
     assert_eq!(recorded.0, [3]);
@@ -662,8 +667,8 @@ fn lost_reply() -> DeliveryFailure {
 struct Fixture {
     registry: PgPool,
     schema: String,
-    job: Uuid,
-    worker: Uuid,
+    job: JobId,
+    worker: WorkerId,
     policy: RetryPolicy,
     submitted: SystemTime,
 }
@@ -690,20 +695,21 @@ impl Fixture {
             .await?;
         }
         sqlx::query(
-            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
+            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS text LANGUAGE sql
              AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$",
         )
         .execute(&registry)
         .await?;
+        let submission = SubmissionId::generate();
         let fixture = Self {
             registry,
             schema,
-            job: Uuid::new_v4(),
-            worker: Uuid::new_v4(),
+            job: JobId::for_submission(submission),
+            worker: WorkerId::generate(),
             policy: RetryPolicy::default(),
             submitted: SystemTime::now(),
         };
-        fixture.queue_submission(recipients).await?;
+        fixture.queue_submission(submission, recipients).await?;
         Ok(Some(fixture))
     }
 
@@ -716,17 +722,17 @@ impl Fixture {
              FROM (SELECT 'epoch'::timestamptz + $2::bigint * interval '1 microsecond') AS t (submitted)
              WHERE job_id = $1",
         )
-        .bind(self.job)
+        .bind(Text(self.job))
         .bind(micros(submitted)?)
         .execute(&self.registry)
         .await?;
         Ok(())
     }
 
-    async fn queue_submission(&self, recipients: &[&str]) -> Result<()> {
-        let instance = Uuid::new_v4();
+    async fn queue_submission(&self, submission: SubmissionId, recipients: &[&str]) -> Result<()> {
+        let instance = InstanceId::generate();
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ('retry.example.test', $1)")
-            .bind(instance)
+            .bind(Text(instance))
             .execute(&self.registry)
             .await?;
         let submitted = self.submitted.duration_since(SystemTime::UNIX_EPOCH)?;
@@ -734,15 +740,17 @@ impl Fixture {
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                                outbox_version, message_object, message_size, envelope_sender,
                                recipients, created_at, due_at, expires_at)
-             SELECT $1, $2, 'retry.example.test', 'synthetic', $1::uuid::text, 1, 'object', 12,
+             SELECT $1, $2, 'retry.example.test', $5, $6, 1, 'object', 12,
                     'from@retry.example.test', jsonb_build_object('addresses', $3::jsonb),
                     t.submitted, t.submitted, t.submitted + interval '5 days'
              FROM (SELECT 'epoch'::timestamptz + $4::bigint * interval '1 microsecond') AS t (submitted)",
         )
-        .bind(self.job)
-        .bind(instance)
+        .bind(Text(self.job))
+        .bind(Text(instance))
         .bind(Json(recipients))
         .bind(micros(submitted)?)
+        .bind(Text(MailAccountId::generate()))
+        .bind(Text(submission))
         .execute(&self.registry)
         .await?;
         Ok(())
@@ -769,7 +777,7 @@ impl Fixture {
     async fn progress(&self) -> Result<Vec<RecipientProgress>> {
         let progress: Json<Vec<RecipientProgress>> =
             sqlx::query_scalar("SELECT recipients -> 'progress' FROM jobs WHERE job_id = $1")
-                .bind(self.job)
+                .bind(Text(self.job))
                 .fetch_one(&self.registry)
                 .await?;
         Ok(progress.0)
@@ -793,7 +801,7 @@ impl Fixture {
                     AND c.outbox_version = 1
              FROM jobs j JOIN completed_jobs c USING (job_id) WHERE j.job_id = $1",
         )
-        .bind(self.job)
+        .bind(Text(self.job))
         .fetch_one(&self.registry)
         .await?;
         assert!(released);

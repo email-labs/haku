@@ -21,7 +21,7 @@ use haku_contract::{
     RequiredRecordType,
 };
 use haku_core::email_address::is_domain_name;
-use haku_storage::InstanceId;
+use haku_id::InstanceId;
 
 use crate::{Compute, dkim, internal_error_caused_by};
 
@@ -229,7 +229,7 @@ async fn check_records<R: DnsResolver>(
     let now = dkim::unix_seconds()?;
     let records = required_records(
         &state.compute,
-        InstanceId::from(request.instance_id),
+        request.instance_id,
         &request.domain,
         &request.token,
         &state.edge_hostname,
@@ -294,11 +294,11 @@ mod tests {
 
     use haku_auth::dns::testing::FakeDns;
     use haku_contract::{CHECK_RECORDS_PATH, DKIM_PATH};
-    use haku_storage::{InstanceId, NewSelector};
+    use haku_id::InstanceId;
+    use haku_storage::NewSelector;
     use secrecy::SecretString;
     use serde_json::{Value, json};
-    use sqlx::postgres::PgPoolOptions;
-    use uuid::Uuid;
+    use sqlx::{postgres::PgPoolOptions, types::Text};
 
     use crate::{
         Compute, router,
@@ -308,7 +308,7 @@ mod tests {
     const OWNERSHIP_NAME: &str = "_haku.example.test";
     const OWNERSHIP_VALUE: &str = "haku-verification=claim-token";
     const DOMAIN: &str = "example.test";
-    const CLAIM_INSTANCE: Uuid = Uuid::from_u128(1);
+    const CLAIM_INSTANCE: InstanceId = InstanceId::from_u128(1);
     const DKIM_KEK_ID: &str = "test-kek";
 
     async fn record_check_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
@@ -368,7 +368,10 @@ mod tests {
         Ok(serde_json::from_str(body)?)
     }
 
-    async fn checked_records(address: SocketAddr, instance_id: Uuid) -> anyhow::Result<Value> {
+    async fn checked_records(
+        address: SocketAddr,
+        instance_id: InstanceId,
+    ) -> anyhow::Result<Value> {
         control_plane_json(
             address,
             CHECK_RECORDS_PATH,
@@ -395,13 +398,13 @@ mod tests {
         };
         compute
             .databases
-            .dkim_stage(CLAIM_INSTANCE.into(), DOMAIN, &selector, 1)
+            .dkim_stage(CLAIM_INSTANCE, DOMAIN, &selector, 1)
             .await?;
         Ok(())
     }
 
     async fn seed_selector_history(compute: &Compute) -> anyhow::Result<()> {
-        let instance = InstanceId::from(CLAIM_INSTANCE);
+        let instance = CLAIM_INSTANCE;
         let databases = &compute.databases;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
         let now = i64::try_from(now.as_secs())?;
@@ -455,11 +458,11 @@ mod tests {
         assert_eq!(dkim_checks(&before_admission), Vec::<&Value>::new());
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
             .bind(DOMAIN)
-            .bind(CLAIM_INSTANCE)
+            .bind(Text(CLAIM_INSTANCE))
             .execute(&compute.registry)
             .await?;
         assert_eq!(
-            checked_records(address, Uuid::from_u128(2)).await?,
+            checked_records(address, InstanceId::from_u128(2)).await?,
             before_admission
         );
 

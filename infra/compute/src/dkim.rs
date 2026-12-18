@@ -30,8 +30,9 @@ use haku_contract::{
     DkimDisposition, DkimDomainMode, DkimDomainResponse, DkimErrorResponse, DkimRequest,
     DkimSelectorResponse, DkimSelectorState, KeyEncryptionKeyReadiness,
 };
+use haku_id::InstanceId;
 use haku_storage::{
-    DkimConflict, DkimError, DkimMode, DomainDkim, InstanceDatabases, InstanceId, NewSelector,
+    DkimConflict, DkimError, DkimMode, DomainDkim, InstanceDatabases, NewSelector,
     RetentionSeconds, SelectorRecord, SelectorState,
 };
 
@@ -163,7 +164,7 @@ impl<R: DnsResolver> DkimService<R> {
         request: DkimRequest,
         moment: Moment,
     ) -> Result<DkimDomainResponse, DkimFailure> {
-        let instance = InstanceId::from(request.instance_id());
+        let instance = request.instance_id();
         match request {
             DkimRequest::Status { domain, .. } => {
                 self.status(databases, instance, &domain, moment.now).await
@@ -560,7 +561,7 @@ pub(crate) async fn dkim(
         Ok(request) => request,
         Err(rejection) => return rejection.status().into_response(),
     };
-    let instance_id = InstanceId::from(request.instance_id());
+    let instance_id = request.instance_id();
     let domain = request.domain().to_owned();
     let route = match compute.route(&domain).await {
         Ok(route) => route,
@@ -702,7 +703,8 @@ mod tests {
         dns::{DnsLookupError, testing::FakeDns},
     };
     use haku_contract::{DkimDisposition, DkimRequest, KeyEncryptionKeyReadiness};
-    use haku_storage::{InstanceDatabases, InstanceId};
+    use haku_id::InstanceId;
+    use haku_storage::InstanceDatabases;
 
     use super::{
         DkimFailure, DkimService, Moment, generate_key, log_server_failure, utc_date_stamp,
@@ -740,7 +742,7 @@ mod tests {
         Ok(Fixture {
             databases: InstanceDatabases::new(directory.path().to_path_buf()),
             _directory: directory,
-            instance: InstanceId::from(uuid::Uuid::from_u128(1)),
+            instance: InstanceId::from_u128(1),
             service: DkimService::new(kek, FakeDns::default(), RETENTION),
         })
     }
@@ -761,14 +763,14 @@ mod tests {
 
     fn stage_request(instance: InstanceId, selector: Option<&str>) -> DkimRequest {
         DkimRequest::Stage {
-            instance_id: instance.into(),
+            instance_id: instance,
             domain: DOMAIN.to_owned(),
             selector: selector.map(str::to_owned),
         }
     }
 
     fn named(instance: InstanceId, action: &str, selector: &str) -> DkimRequest {
-        let instance_id = instance.into();
+        let instance_id = instance;
         let domain = DOMAIN.to_owned();
         let selector = selector.to_owned();
         match action {
@@ -798,7 +800,7 @@ mod tests {
 
     fn forced_removal(instance: InstanceId, selector: &str) -> DkimRequest {
         DkimRequest::MarkRemoved {
-            instance_id: instance.into(),
+            instance_id: instance,
             domain: DOMAIN.to_owned(),
             selector: selector.to_owned(),
             force: true,
@@ -807,7 +809,7 @@ mod tests {
 
     fn status_request(instance: InstanceId) -> DkimRequest {
         DkimRequest::Status {
-            instance_id: instance.into(),
+            instance_id: instance,
             domain: DOMAIN.to_owned(),
         }
     }
@@ -1226,7 +1228,7 @@ mod tests {
             .perform(
                 &fixture.databases,
                 DkimRequest::SetMode {
-                    instance_id: fixture.instance.into(),
+                    instance_id: fixture.instance,
                     domain: DOMAIN.to_owned(),
                     mode: haku_contract::DkimDomainMode::ProviderManaged,
                 },
@@ -1316,7 +1318,7 @@ mod tests {
             .perform(
                 &fixture.databases,
                 DkimRequest::SetMode {
-                    instance_id: fixture.instance.into(),
+                    instance_id: fixture.instance,
                     domain: DOMAIN.to_owned(),
                     mode: haku_contract::DkimDomainMode::HakuManaged,
                 },
@@ -1513,7 +1515,7 @@ mod tests {
             .perform(
                 &first.databases,
                 DkimRequest::Status {
-                    instance_id: first.instance.into(),
+                    instance_id: first.instance,
                     domain: "other.test".to_owned(),
                 },
                 moment(NOW),
@@ -1531,7 +1533,7 @@ mod tests {
     async fn haku_signing_needs_an_active_selector_and_switching_away_retires_it() -> TestResult {
         let fixture = fixture(Some(KEK_HEX))?;
         let set = |mode| DkimRequest::SetMode {
-            instance_id: fixture.instance.into(),
+            instance_id: fixture.instance,
             domain: DOMAIN.to_owned(),
             mode,
         };

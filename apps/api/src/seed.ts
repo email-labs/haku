@@ -1,5 +1,6 @@
 /** Provisions a local instance, its route, its Storage Quota limits and a mail account. */
 
+import { InstanceId } from "@haku/id";
 import { eq } from "drizzle-orm";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -31,11 +32,11 @@ class ComputeRequestFailed extends Data.TaggedError("ComputeRequestFailed")<{
 
 const domainOwners = Schema.Array(
   Schema.Struct({
-    instanceId: Schema.String.check(Schema.isUUID()),
+    instanceId: InstanceId.schema,
   }),
 );
 
-const instanceExists = Effect.fn("instanceExists")(function* (instanceId: string) {
+const instanceExists = Effect.fn("instanceExists")(function* (instanceId: InstanceId) {
   const registry = yield* Registry;
   const rows = yield* registry
     .select({ id: instances.id })
@@ -50,7 +51,7 @@ const instanceExists = Effect.fn("instanceExists")(function* (instanceId: string
 });
 
 const registerDomain = Effect.fn("registerDomain")(function* (
-  instanceId: string,
+  instanceId: InstanceId,
   domain: string,
   storage: StorageSettings,
 ) {
@@ -103,7 +104,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
 });
 
 const createMailAccount = Effect.fn("createMailAccount")(function* (
-  instanceId: string,
+  instanceId: InstanceId,
   configuration: Effect.Success<typeof seedConfig>,
 ) {
   const client = yield* HttpClient.HttpClient;
@@ -150,7 +151,7 @@ await runCommand(
     const separator = configuration.address.lastIndexOf("@");
     const domain = configuration.address.slice(separator + 1).toLowerCase();
 
-    const instanceId = configuration.instanceId.toLowerCase();
+    const instanceId = configuration.instanceId;
     const environment = yield* seedStorageSettings;
     const given = yield* parseStorageFlags(process.argv.slice(2));
     const flags = {

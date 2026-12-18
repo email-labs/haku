@@ -6,12 +6,13 @@ use haku_core::{
     email_address::EmailAddress,
     storage_quota::{StorageLimits, StorageQuotaScope},
 };
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{Connection, SqliteConnection, types::Text};
 
 use crate::{
-    InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey, NewMessage,
-    ReadStorageUsageError, mail_account_write::counter_u64,
+    InstanceDatabases, MessageObjectKey, NewMessage, ReadStorageUsageError,
+    mail_account_write::counter_u64,
 };
+use haku_id::{InstanceId, MailAccountId};
 
 /// What the write adds to the Mail Account and Instance.
 pub(crate) enum StorageAddition<'a> {
@@ -40,7 +41,7 @@ pub(crate) async fn charge(
     transaction: &mut SqliteConnection,
     limits: StorageLimits,
     now: i64,
-    mail_account_id: &str,
+    mail_account_id: &MailAccountId,
     addition: StorageAddition<'_>,
 ) -> Result<Option<StorageQuotaScope>, sqlx::Error> {
     StorageQuotaCharge::new(limits, now, mail_account_id)
@@ -55,14 +56,14 @@ pub(crate) async fn charge(
 pub(crate) struct StorageQuotaCharge<'a> {
     limits: StorageLimits,
     now: i64,
-    mail_account_id: &'a str,
+    mail_account_id: &'a MailAccountId,
     mail_account_bytes: Option<u64>,
     instance_bytes: Option<u64>,
     objects: HashSet<MessageObjectKey>,
 }
 
 impl<'a> StorageQuotaCharge<'a> {
-    pub(crate) fn new(limits: StorageLimits, now: i64, mail_account_id: &'a str) -> Self {
+    pub(crate) fn new(limits: StorageLimits, now: i64, mail_account_id: &'a MailAccountId) -> Self {
         Self {
             limits,
             now,
@@ -233,14 +234,7 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         // Use the same view of expired uploads as the guarded write.
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let scope = charge(
-            &mut transaction,
-            limits,
-            now,
-            mail_account_id.as_str(),
-            addition,
-        )
-        .await?;
+        let scope = charge(&mut transaction, limits, now, mail_account_id, addition).await?;
         transaction.rollback().await?;
         Ok(scope)
     }
@@ -306,10 +300,10 @@ impl InstanceDatabases {
 
 async fn mail_account_storage_usage(
     connection: &mut SqliteConnection,
-    mail_account_id: &str,
+    mail_account_id: &MailAccountId,
 ) -> Result<u64, sqlx::Error> {
     let bytes = sqlx::query_scalar("SELECT storage_usage FROM mail_accounts WHERE id = ?")
-        .bind(mail_account_id)
+        .bind(Text(mail_account_id))
         .fetch_one(connection)
         .await?;
     counter_u64(bytes)

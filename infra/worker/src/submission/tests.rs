@@ -3,13 +3,18 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use haku_jobs::{
     activation::ActivationVerifier,
     retry::RetryPolicy,
     test_send::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
 };
 use serde_json::json;
-use sqlx::{AssertSqlSafe, postgres::PgConnectOptions, types::Json};
+use sqlx::{
+    AssertSqlSafe,
+    postgres::PgConnectOptions,
+    types::{Json, Text},
+};
 use uuid::Uuid;
 
 use super::{Checkpointed, DeliveryQueue, Instant, PgPool, SendingConfig, SubmissionDelivery};
@@ -45,20 +50,24 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
     sqlx::query("CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL)")
         .execute(&registry)
         .await?;
-    sqlx::query("CREATE TABLE domain_routes (domain text, instance_id uuid)")
+    sqlx::query("CREATE TABLE domain_routes (domain text, instance_id text)")
         .execute(&registry)
         .await?;
-    let (job, instance, worker) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let submission = SubmissionId::generate();
+    let job = JobId::for_submission(submission);
+    let (instance, worker) = (InstanceId::generate(), WorkerId::generate());
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            message_object, message_size, envelope_sender, recipients, expires_at)
-         VALUES ($1, $2, 'claims.example.test', 'synthetic', $1::uuid::text, 'object', 12,
+         VALUES ($1, $2, 'claims.example.test', $3, $4, 'object', 12,
                  'from@claims.example.test',
                  '{\"addresses\":[\"one@example.net\"],\"progress\":[null],\"failed_attempts\":2}',
                  clock_timestamp() + interval '1 day')",
     )
-    .bind(job)
-    .bind(instance)
+    .bind(Text(job))
+    .bind(Text(instance))
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(&registry)
     .await?;
     let queue = DeliveryQueue::new(
@@ -79,8 +88,8 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
     sqlx::query("LOCK TABLE domain_routes IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
         .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 147))")
-        .bind(instance)
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 147))")
+        .bind(Text(instance))
         .execute(&mut *blocker)
         .await?;
     // Simulate the last two seconds of the local claim (120 s less the 10 s margin).
@@ -101,7 +110,7 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
 async fn assert_untouched_then_recovered(
     registry: &PgPool,
     queue: &DeliveryQueue<'_>,
-    job: Uuid,
+    job: JobId,
 ) -> Result<()> {
     let untouched: bool = sqlx::query_scalar(
         "SELECT claim_expires_at > clock_timestamp() AND checkpointed_attempt_id IS NULL
@@ -110,12 +119,12 @@ async fn assert_untouched_then_recovered(
                 AND pending_compute_updates = '[]'
          FROM jobs WHERE job_id = $1",
     )
-    .bind(job)
+    .bind(Text(job))
     .fetch_one(registry)
     .await?;
     assert!(untouched, "the cancelled attempt wrote a checkpoint");
     sqlx::query("UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE job_id = $1")
-        .bind(job)
+        .bind(Text(job))
         .execute(registry)
         .await?;
     let recovered = queue.recover().await?;
@@ -129,7 +138,7 @@ async fn assert_untouched_then_recovered(
     let failed_attempts: i32 = sqlx::query_scalar(
         "SELECT (recipients->>'failed_attempts')::int FROM jobs WHERE job_id = $1",
     )
-    .bind(job)
+    .bind(Text(job))
     .fetch_one(registry)
     .await?;
     assert_eq!(failed_attempts, 2);
@@ -178,38 +187,41 @@ where
 }
 
 /// Queues a Job for the fixture Domain, which its Instance owns, and returns that Instance.
-async fn setup_job(registry: &PgPool, addresses: &[&str]) -> Result<Uuid> {
+async fn setup_job(registry: &PgPool, addresses: &[&str]) -> Result<InstanceId> {
     sqlx::raw_sql(
         "CREATE TABLE jobs (LIKE public.jobs INCLUDING ALL);
          CREATE TABLE completed_jobs (LIKE public.completed_jobs INCLUDING ALL);
          CREATE TABLE domains (LIKE public.domains INCLUDING ALL);
          CREATE TABLE sending_activations (LIKE public.sending_activations INCLUDING ALL);
          CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;
-         CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
+         CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS text LANGUAGE sql
            AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$;",
     )
     .execute(registry)
     .await?;
-    let (job, instance) = (Uuid::new_v4(), Uuid::new_v4());
+    let submission = SubmissionId::generate();
+    let instance = InstanceId::generate();
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
         .bind(SENDER_DOMAIN)
-        .bind(instance)
+        .bind(Text(instance))
         .execute(registry)
         .await?;
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            outbox_version, message_object, message_size, envelope_sender,
                            recipients, expires_at)
-         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 1,
+         VALUES ($1, $2, $3, $7, $8, 1,
                  $4, $5, 'sender@sender.example.test', $6,
                  clock_timestamp() + interval '1 day')",
     )
-    .bind(job)
-    .bind(instance)
+    .bind(Text(JobId::for_submission(submission)))
+    .bind(Text(instance))
     .bind(SENDER_DOMAIN)
     .bind(OBJECT)
     .bind(i64::try_from(MESSAGE.len())?)
     .bind(Json(json!({"addresses": addresses})))
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(registry)
     .await?;
     Ok(instance)

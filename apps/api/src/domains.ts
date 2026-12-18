@@ -1,5 +1,6 @@
 /** Claims Domains for Instances, runs Required Record checks through Compute and admits verified Domains. */
 
+import { InstanceId } from "@haku/id";
 import { and, eq } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
@@ -19,7 +20,7 @@ type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 /** Identifies the Instance and Domain for a claim or Record Check. */
 export interface DomainTarget {
-  readonly instanceId: string;
+  readonly instanceId: InstanceId;
   readonly domain: string;
 }
 
@@ -36,7 +37,7 @@ export interface RecordCheck {
 
 /** The saved Record Checks and current admission state of a Domain for an Instance. */
 export interface DomainCheckOutcome {
-  readonly instanceId: string;
+  readonly instanceId: InstanceId;
   readonly domain: string;
   readonly admitted: boolean;
   readonly records: readonly RecordCheck[];
@@ -50,14 +51,14 @@ export class DomainAlreadyOwned extends Data.TaggedError("DomainAlreadyOwned")<{
 
 /** No claim exists yet for the given Domain and Instance. */
 export class DomainClaimNotFound extends Data.TaggedError("DomainClaimNotFound")<{
-  readonly instanceId: string;
+  readonly instanceId: InstanceId;
   readonly domain: string;
   readonly message: string;
 }> {}
 
 /** A concurrent claim replaced the ownership token while Compute was checking records. */
 export class DomainClaimChanged extends Data.TaggedError("DomainClaimChanged")<{
-  readonly instanceId: string;
+  readonly instanceId: InstanceId;
   readonly domain: string;
   readonly message: string;
 }> {}
@@ -131,7 +132,7 @@ type ComputeRecordCheck = (typeof ComputeRecordChecks.Type)[number];
 
 /** Lowercases only ASCII letters so non-ASCII labels remain intact for Compute to refuse. */
 const normalizeTarget = ({ instanceId, domain }: DomainTarget): DomainTarget => ({
-  instanceId: instanceId.toLowerCase(),
+  instanceId,
   domain: domain.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
 });
 

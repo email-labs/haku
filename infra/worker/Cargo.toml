@@ -14,6 +14,7 @@ getrandom.workspace = true
 haku-contract.workspace = true
 haku-core.workspace = true
 haku-delivery.workspace = true
+haku-id = { workspace = true, features = ["generate"] }
 haku-jobs.workspace = true
 haku-storage.workspace = true
 rustls.workspace = true
@@ -24,17 +25,19 @@ reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["json", "postgres", "tls-rustls-aws-lc-rs-native-roots", "uuid"] }
+sqlx = { workspace = true, features = ["json", "postgres", "tls-rustls-aws-lc-rs-native-roots"] }
 tokio.workspace = true
 tracing.workspace = true
-uuid = { workspace = true, features = ["serde", "v4"] }
+uuid.workspace = true
 
 [dev-dependencies]
+haku-id = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true

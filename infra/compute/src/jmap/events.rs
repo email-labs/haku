@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response, Sse, sse::Event},
 };
-use haku_storage::InstanceId;
+use haku_id::InstanceId;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
@@ -71,7 +71,7 @@ pub(crate) async fn event_source(
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(':'))
-        .filter(|(account, _)| *account == signed_in.mail_account_id.as_str())
+        .filter(|(account, _)| account.parse() == Ok(signed_in.mail_account_id))
         .and_then(|(_, counter)| counter.parse::<u64>().ok())
         .filter(|counter| *counter <= current)
         .unwrap_or(current);
@@ -163,8 +163,8 @@ impl Watch {
         if changed.is_empty() {
             return Ok(None);
         }
-        let account = self.signed_in.mail_account_id.as_str();
-        let data = json!({"@type": "StateChange", "changed": {account: changed}});
+        let account = self.signed_in.mail_account_id.to_string();
+        let data = json!({"@type": "StateChange", "changed": {&account: changed}});
         self.finished = matches!(self.query.closeafter, Some(CloseAfter::State));
         self.last_event = Instant::now();
         Ok(Some(
