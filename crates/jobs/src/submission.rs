@@ -426,6 +426,53 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn worker_claims_a_job_published_from_the_outbox() -> Result<()> {
+        use crate::outbox::{OutboxJob, publish};
+
+        with_private_jobs(|registry| async move {
+            let instance = Uuid::new_v4();
+            let job_id = Uuid::new_v4();
+            let sender = "from@jobs.example.test".parse()?;
+            let recipients = ["one@example.net".to_owned(), "two@example.org".to_owned()];
+            let accepted_at =
+                sqlx::query_scalar("SELECT extract(epoch FROM clock_timestamp())::bigint")
+                    .fetch_one(&registry)
+                    .await?;
+            let jobs = [OutboxJob {
+                job_id,
+                mail_account_id: "synthetic",
+                sender,
+                recipients: &recipients,
+                message_object: "object",
+                message_size: 12,
+                requires_8bit_mime: true,
+                haku_dkim_signed: true,
+                accepted_at,
+                flag_version: 1,
+            }];
+            publish(&registry, instance, &jobs, i64::from(WINDOW_SECONDS)).await?;
+            let queue = DeliveryQueue::new(
+                &registry,
+                Uuid::new_v4(),
+                NonZeroU32::MIN,
+                RetryPolicy::default(),
+            );
+            let claim = queue.claim().await?.expect("the published Job is due");
+            assert_eq!(claim.job_id, job_id);
+            assert_eq!(claim.instance_id, instance);
+            assert_eq!(claim.domain, "jobs.example.test");
+            assert_eq!(claim.envelope_sender, "from@jobs.example.test");
+            assert_eq!(claim.recipients, recipients);
+            assert_eq!(claim.message_object, "object");
+            assert_eq!(claim.message_size, 12);
+            assert!(claim.requires_8bit_mime);
+            assert!(claim.haku_dkim_signed);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn allocate_refuses_a_job_whose_retry_window_closed_after_reserve() -> Result<()> {
         with_private_jobs(|registry| async move {
             let (job, instance) = insert_job(&registry, Some(0)).await?;
