@@ -1,5 +1,8 @@
-//! Durable acceptance of a prepared outbound Message.
+//! Durable acceptance of outbound Messages.
+//!
+//! [`submit_smtp`] accepts one SMTP Submission and [`Compute::submit_jmap`] one JMAP batch.
 
+mod batch;
 mod registry;
 
 use std::{error::Error, sync::Arc};
@@ -28,6 +31,10 @@ use haku_storage::{
 };
 use tracing::Instrument as _;
 
+pub(crate) use batch::{
+    BatchError, CreateRefusal, JmapBatch, ReadCreateError, RequestedSubmission,
+};
+
 use crate::{
     Compute, access::parse_access, delivery::received_at, dkim::signing::PreparedOutbound,
     message_index::MessageHeaders,
@@ -37,23 +44,23 @@ use crate::{
 const WRITE_ATTEMPTS: usize = 4;
 
 /// Authenticated sending address and clock shared by the acceptance stages.
-pub(crate) struct SubmissionAccount<'a> {
-    pub(crate) instance_id: InstanceId,
-    pub(crate) mail_account_id: &'a MailAccountId,
-    pub(crate) sender: &'a EmailAddress,
-    pub(crate) now: i64,
-    pub(crate) storage_limits: StorageLimits,
+struct SubmissionAccount<'a> {
+    instance_id: InstanceId,
+    mail_account_id: &'a MailAccountId,
+    sender: &'a EmailAddress,
+    now: i64,
+    storage_limits: StorageLimits,
 }
 
 /// Cumulative storage and recipient admission for one JMAP create batch.
-pub(crate) struct SubmissionBatch<'a> {
-    pub(crate) quota: SubmissionQuota,
-    pub(crate) recipients: usize,
-    pub(crate) storage: SubmissionStorageCheck<'a>,
+struct SubmissionBatch<'a> {
+    quota: SubmissionQuota,
+    recipients: usize,
+    storage: SubmissionStorageCheck<'a>,
 }
 
 /// Durable prepared bytes and the canonical envelope recipient list.
-pub(crate) struct StoredSubmission {
+struct StoredSubmission {
     id: SubmissionId,
     recipients: Vec<EmailAddress>,
     key: MessageObjectKey,
@@ -66,11 +73,7 @@ pub(crate) struct StoredSubmission {
 }
 
 impl StoredSubmission {
-    pub(crate) fn id(&self) -> SubmissionId {
-        self.id
-    }
-
-    pub(crate) fn record<'a>(&'a self, account: &'a SubmissionAccount<'_>) -> NewSubmission<'a> {
+    fn record<'a>(&'a self, account: &'a SubmissionAccount<'_>) -> NewSubmission<'a> {
         NewSubmission {
             id: self.id,
             mail_account_id: account.mail_account_id,
@@ -90,14 +93,55 @@ impl StoredSubmission {
 }
 
 /// Authenticated context and envelope candidates for one Submission.
-pub(crate) struct SubmissionEnvelope<'a> {
-    pub(crate) instance_id: InstanceId,
-    pub(crate) mail_account_id: &'a MailAccountId,
-    pub(crate) id: SubmissionId,
-    pub(crate) sender: &'a str,
-    pub(crate) recipients: &'a [EmailAddress],
+struct SubmissionEnvelope<'a> {
+    instance_id: InstanceId,
+    mail_account_id: &'a MailAccountId,
+    id: SubmissionId,
+    sender: &'a str,
+    recipients: &'a [EmailAddress],
 }
 
+/// Writes the acceptance events of one Mail Account.
+struct AcceptanceLog<'a> {
+    instance_id: InstanceId,
+    mail_account_id: &'a MailAccountId,
+}
+
+impl AcceptanceLog<'_> {
+    fn accepted(&self, id: SubmissionId) {
+        tracing::info!(
+            event = "submission.accepted",
+            instance_id = %self.instance_id,
+            mail_account_id = self.mail_account_id.as_str(),
+            submission_id = %id,
+            job_id = %id,
+            "accepted Submission"
+        );
+    }
+
+    fn rejected(&self, id: SubmissionId, reason: &'static str) {
+        tracing::info!(
+            event = "submission.rejected",
+            instance_id = %self.instance_id,
+            mail_account_id = self.mail_account_id.as_str(),
+            submission_id = %id,
+            job_id = %id,
+            reason,
+            "refused Submission"
+        );
+    }
+
+    fn commit_unknown(&self) {
+        tracing::warn!(
+            event = "submission.commit_unknown",
+            instance_id = %self.instance_id,
+            mail_account_id = self.mail_account_id.as_str(),
+            "Submission commit could not be determined"
+        );
+    }
+}
+
+/// Accepts one SMTP Submission that Edge received from an authenticated client.
 pub(crate) async fn submit_smtp(
     State(compute): State<Arc<Compute>>,
     headers: HeaderMap,
@@ -130,23 +174,14 @@ pub(crate) async fn submit_smtp(
             body,
         )
         .await;
+        let log = AcceptanceLog {
+            instance_id,
+            mail_account_id: &mail_account_id,
+        };
         match outcome {
-            SubmissionOutcome::Accepted(_) => {
-                tracing::info!(event = "submission.accepted", "accepted Submission");
-            }
-            SubmissionOutcome::Rejected(reason) => {
-                tracing::info!(
-                    event = "submission.rejected",
-                    reason = reason.as_str(),
-                    "refused Submission"
-                );
-            }
-            SubmissionOutcome::Unknown => {
-                tracing::warn!(
-                    event = "submission.commit_unknown",
-                    "Submission commit could not be determined"
-                );
-            }
+            SubmissionOutcome::Accepted(id) => log.accepted(id),
+            SubmissionOutcome::Rejected(reason) => log.rejected(submission_id, reason.as_str()),
+            SubmissionOutcome::Unknown => log.commit_unknown(),
         }
         outcome
     }
@@ -198,7 +233,7 @@ async fn accept_smtp(
     result.unwrap_or_else(SubmissionOutcome::Rejected)
 }
 
-pub(crate) enum FlaggedWriteError {
+enum FlaggedWriteError {
     Flag(SubmissionRejection),
     Write(RecordSubmissionError),
     AttemptsExhausted,
@@ -206,7 +241,7 @@ pub(crate) enum FlaggedWriteError {
 
 impl Compute {
     /// Validates and stores a Submission, then signals the Outbox publisher.
-    pub(crate) async fn accept_submission(
+    async fn accept_submission(
         &self,
         envelope: SubmissionEnvelope<'_>,
         source: &[u8],
@@ -271,7 +306,7 @@ impl Compute {
     /// Checks readiness and quota, then stores the final outbound copy of a Message.
     ///
     /// A JMAP batch provides its previously admitted creates and already stores its source Email.
-    pub(crate) async fn prepare_and_store<'a>(
+    async fn prepare_and_store<'a>(
         &self,
         account: &SubmissionAccount<'a>,
         id: SubmissionId,
@@ -402,7 +437,7 @@ impl Compute {
     ///
     /// None means the commit could not be determined. A fresh flag or write
     /// is safe only when the previous attempt is known to have committed nothing.
-    pub(crate) async fn flagged_write<T, W, WF, R, RF>(
+    async fn flagged_write<T, W, WF, R, RF>(
         &self,
         instance_id: InstanceId,
         domain: &str,

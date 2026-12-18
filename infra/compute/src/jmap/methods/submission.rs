@@ -1,9 +1,10 @@
 //! JMAP Identity and `EmailSubmission` methods.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use haku_core::{
     delivery::RecipientDelivery,
+    email_address::EmailAddress,
     message::MessageId,
     submission::{MAX_SUBMISSION_RECIPIENTS, SubmissionId, SubmissionRejection},
 };
@@ -15,16 +16,12 @@ use haku_protocol::jmap::{
     state::State,
     submission::{EnvelopeError, SubmissionCreate, SubmissionSetArguments, envelope_recipients},
 };
-use haku_storage::{
-    JmapSubmissionCommit, JmapSubmissionRow, NewJmapSubmission, NewSubmission,
-    RecordSubmissionError, SubmissionGuard, SubmissionQuota, SubmissionSource,
-};
+use haku_storage::{JmapSubmissionCommit, JmapSubmissionRow, SubmissionSource};
 use serde_json::{Map, Value, json};
 
 use crate::{
     Compute,
-    delivery::{new_uuid, received_at},
-    submission::{FlaggedWriteError, StoredSubmission, SubmissionAccount, SubmissionBatch},
+    submission::{BatchError, CreateRefusal, JmapBatch, ReadCreateError, RequestedSubmission},
 };
 
 use super::{Reader, get_response, properties, select, server_fail_caused_by};
@@ -172,9 +169,6 @@ impl Reader<'_> {
     }
 }
 
-/// Maximum preflight attempts while concurrent Submissions change which creates fit.
-const QUOTA_ATTEMPTS: usize = 4;
-
 /// Properties of an `EmailSubmission` (RFC 8621 section 7).
 const SUBMISSION_PROPERTIES: [&str; 10] = [
     "id",
@@ -189,50 +183,17 @@ const SUBMISSION_PROPERTIES: [&str; 10] = [
     "mdnBlobIds",
 ];
 
-struct Candidate {
-    creation_id: String,
-    source: SubmissionSource,
-    stored: StoredSubmission,
-    /// What `created` reports once the Submission commits.
-    created: Value,
+/// The creates of one call, with every refusal already in its response form.
+struct AcceptedCreates {
+    commit: JmapSubmissionCommit,
+    accepted: Vec<(String, AcceptedCreate)>,
+    not_created: Map<String, Value>,
 }
 
-#[derive(Default)]
-struct PreparedCreates {
-    candidates: Vec<Candidate>,
-    rejected: Vec<Refused>,
-}
-
-/// A create that `notCreated` reports, with the ID its log event carries.
-struct Refused {
-    creation_id: String,
-    id: SubmissionId,
-    refusal: Refusal,
-}
-
-/// Why one create was refused.
-struct Refusal {
-    /// The `SetError` the client receives, which can name addresses.
-    error: Value,
-    /// The fixed reason code that is safe to log.
-    reason: &'static str,
-}
-
-enum CommitCreates {
-    Committed(JmapSubmissionCommit),
-    QuotaChanged,
-    Refused(SubmissionRejection),
-}
-
-enum CreateError {
-    Item(Refusal),
-    Method(MethodError),
-}
-
-impl From<MethodError> for CreateError {
-    fn from(error: MethodError) -> Self {
-        Self::Method(error)
-    }
+struct AcceptedCreate {
+    row: JmapSubmissionRow,
+    /// Whether Haku derived the envelope because the client set none.
+    derived_envelope: bool,
 }
 
 impl Reader<'_> {
@@ -337,7 +298,11 @@ impl Reader<'_> {
         let raw_creates = arguments.create.take().unwrap_or_default();
         // Read before accepting anything, so that a failure here can still report no changes.
         let mut existing = self.existing_submissions(&arguments, created_ids).await?;
-        let (commit, prepared) = self
+        let AcceptedCreates {
+            commit,
+            accepted,
+            not_created,
+        } = self
             .accept_creates(raw_creates, created_ids, if_in_state)
             .await?;
         self.publish_change(commit.old_state, commit.new_state)
@@ -349,12 +314,11 @@ impl Reader<'_> {
             created: Map::new(),
             updated: Map::new(),
             destroyed: Vec::new(),
-            not_created: self.report_refusals(prepared.rejected),
+            not_created,
             not_updated: Map::new(),
             not_destroyed: Map::new(),
         };
-        let accepted_sources =
-            self.apply_create_results(&mut response, prepared.candidates, created_ids);
+        let accepted_sources = self.apply_create_results(&mut response, accepted, created_ids);
         let follow_up = follow_up(&mut arguments, &accepted_sources);
         existing.extend(
             response
@@ -424,173 +388,68 @@ impl Reader<'_> {
         raw_creates: Map<String, Value>,
         created_ids: &Map<String, Value>,
         if_in_state: Option<u64>,
-    ) -> Result<(JmapSubmissionCommit, PreparedCreates), MethodError> {
-        let unchanged = self.unchanged_submission_state(if_in_state).await?;
-        if raw_creates.is_empty() {
-            return Ok((unchanged, PreparedCreates::default()));
+    ) -> Result<AcceptedCreates, MethodError> {
+        let batch = JmapBatch {
+            instance_id: self.instance_id,
+            mail_account_id: self.mail_account_id,
+            // A JSON object has no defined order (RFC 8259 §4).
+            creates: raw_creates.into_iter().collect(),
+            if_in_state,
+        };
+        if batch.creates.is_empty() {
+            return Ok(AcceptedCreates {
+                commit: batch
+                    .unchanged(self.databases)
+                    .await
+                    .map_err(batch_method_error)?,
+                accepted: Vec::new(),
+                not_created: Map::new(),
+            });
         }
-
         let compute = self
             .compute
             .ok_or_else(|| unavailable("start_submission"))?;
-        let sender = self
-            .databases
-            .submission_mail_account(self.instance_id, self.mail_account_id)
+        let outcome = compute
+            .submit_jmap(&batch, |create, sender| {
+                self.read_create(compute, created_ids, create, sender)
+            })
             .await
-            .map_err(|_cause| unavailable("read_submission_identity"))?
-            .ok_or_else(|| MethodError::new(MethodErrorKind::AccountNotFound))?;
-        let account = SubmissionAccount {
-            instance_id: self.instance_id,
-            mail_account_id: self.mail_account_id,
-            sender: &sender,
-            now: received_at().ok_or_else(|| unavailable("read_clock"))?,
-            storage_limits: compute
-                .storage_quotas
-                .limits(self.instance_id, &sender)
-                .await
-                .map_err(|_reason| unavailable("read_submission_storage_limits"))?,
-        };
-        self.prepare_and_commit(compute, &account, raw_creates, created_ids, if_in_state)
-            .await
-    }
-
-    async fn unchanged_submission_state(
-        &self,
-        if_in_state: Option<u64>,
-    ) -> Result<JmapSubmissionCommit, MethodError> {
-        let (state, _) = self
-            .databases
-            .change_summary(self.instance_id, self.mail_account_id, None)
-            .await
-            .map_err(|_cause| unavailable("read_submission_state"))?;
-        if if_in_state.is_some_and(|expected| state != expected) {
-            return Err(MethodError::new(MethodErrorKind::StateMismatch));
-        }
-        Ok(JmapSubmissionCommit {
-            old_state: state,
-            new_state: state,
+            .map_err(batch_method_error)?;
+        Ok(AcceptedCreates {
+            commit: outcome.commit,
+            accepted: outcome
+                .accepted
+                .into_iter()
+                .map(|(creation_id, row)| {
+                    let derived_envelope = batch
+                        .creates
+                        .get(&creation_id)
+                        .is_none_or(|create| create["envelope"].is_null());
+                    let create = AcceptedCreate {
+                        row,
+                        derived_envelope,
+                    };
+                    (creation_id, create)
+                })
+                .collect(),
+            not_created: outcome
+                .refused
+                .into_iter()
+                .map(|(creation_id, refusal)| {
+                    (creation_id, set_error(refusal, compute.max_message_size))
+                })
+                .collect(),
         })
     }
 
-    async fn prepare_and_commit(
+    async fn read_create(
         &self,
         compute: &Compute,
-        account: &SubmissionAccount<'_>,
-        raw_creates: Map<String, Value>,
         created_ids: &Map<String, Value>,
-        if_in_state: Option<u64>,
-    ) -> Result<(JmapSubmissionCommit, PreparedCreates), MethodError> {
-        // A JSON object has no defined order (RFC 8259 §4).
-        let raw_creates: BTreeMap<_, _> = raw_creates.into_iter().collect();
-        for _attempt in 0..QUOTA_ATTEMPTS {
-            let quota = self
-                .databases
-                .submission_quota(
-                    self.instance_id,
-                    self.mail_account_id,
-                    account.sender,
-                    account.now,
-                )
-                .await
-                .map_err(|_cause| unavailable("read_submission_quota"))?;
-            let mut prepared = self
-                .prepare_creates(compute, account, &raw_creates, created_ids, quota)
-                .await?;
-            if prepared.candidates.is_empty() {
-                let unchanged = self.unchanged_submission_state(if_in_state).await?;
-                return Ok((unchanged, prepared));
-            }
-            let guard = SubmissionGuard {
-                limits: compute.sending_limits,
-                if_in_state,
-            };
-            match self
-                .commit_creates(compute, account, &prepared.candidates, &guard)
-                .await?
-            {
-                CommitCreates::Committed(commit) => return Ok((commit, prepared)),
-                CommitCreates::QuotaChanged => {}
-                CommitCreates::Refused(reason) => {
-                    let unchanged = self.unchanged_submission_state(if_in_state).await?;
-                    for candidate in prepared.candidates.drain(..) {
-                        match map_rejection(reason, compute.max_message_size) {
-                            CreateError::Item(refusal) => prepared.rejected.push(Refused {
-                                creation_id: candidate.creation_id,
-                                id: candidate.stored.id(),
-                                refusal,
-                            }),
-                            CreateError::Method(error) => return Err(error),
-                        }
-                    }
-                    return Ok((unchanged, prepared));
-                }
-            }
-        }
-        Err(unavailable("recheck_submission_quota"))
-    }
-
-    async fn prepare_creates(
-        &self,
-        compute: &Compute,
-        account: &SubmissionAccount<'_>,
-        raw_creates: &BTreeMap<String, Value>,
-        created_ids: &Map<String, Value>,
-        quota: SubmissionQuota,
-    ) -> Result<PreparedCreates, MethodError> {
-        let mut prepared = PreparedCreates::default();
-        let mut batch = SubmissionBatch {
-            quota,
-            recipients: 0,
-            storage: haku_storage::SubmissionStorageCheck::new(
-                account.instance_id,
-                account.mail_account_id,
-                account.storage_limits,
-                account.now,
-            ),
-        };
-        for (key, value) in raw_creates {
-            let id = new_uuid()
-                .map(SubmissionId::from)
-                .map_err(|_cause| unavailable("assign_submission_id"))?;
-            match self
-                .prepare_create(compute, account, id, value.clone(), created_ids, &mut batch)
-                .await
-            {
-                Ok((source, stored, derived_envelope)) => {
-                    let created = created_object(
-                        self.mail_account_id.as_str(),
-                        &stored.record(account),
-                        source,
-                        derived_envelope,
-                    );
-                    prepared.candidates.push(Candidate {
-                        creation_id: key.clone(),
-                        source,
-                        stored,
-                        created,
-                    });
-                }
-                Err(CreateError::Item(refusal)) => prepared.rejected.push(Refused {
-                    creation_id: key.clone(),
-                    id,
-                    refusal,
-                }),
-                Err(CreateError::Method(error)) => return Err(error),
-            }
-        }
-        Ok(prepared)
-    }
-
-    async fn prepare_create<'a>(
-        &self,
-        compute: &Compute,
-        account: &SubmissionAccount<'a>,
-        id: SubmissionId,
-        value: Value,
-        created_ids: &Map<String, Value>,
-        batch: &mut SubmissionBatch<'a>,
-    ) -> Result<(SubmissionSource, StoredSubmission, bool), CreateError> {
-        let request: SubmissionCreate = serde_json::from_value(value)
+        create: Value,
+        sender: EmailAddress,
+    ) -> Result<RequestedSubmission, ReadCreateError> {
+        let request: SubmissionCreate = serde_json::from_value(create)
             .map_err(|_invalid| invalid_properties(&["identityId", "emailId", "envelope"]))?;
         if resolve_creation_id(&request.identity_id, created_ids) != self.mail_account_id.as_str() {
             return Err(invalid_properties(&["identityId"]));
@@ -598,13 +457,13 @@ impl Reader<'_> {
         let (source, bytes) = self
             .submission_source(&request, created_ids, compute.max_message_size)
             .await?;
-        let recipients = envelope_recipients(request.envelope.as_ref(), &bytes, account.sender)
-            .map_err(|error| map_envelope_error(error, compute.max_message_size))?;
-        let stored = compute
-            .prepare_and_store(account, id, recipients, &bytes, b"", Some(batch))
-            .await
-            .map_err(|reason| map_rejection(reason, compute.max_message_size))?;
-        Ok((source, stored, request.envelope.is_none()))
+        let recipients = envelope_recipients(request.envelope.as_ref(), &bytes, &sender)
+            .map_err(envelope_refusal)?;
+        Ok(RequestedSubmission {
+            source,
+            bytes,
+            recipients,
+        })
     }
 
     async fn submission_source(
@@ -612,7 +471,7 @@ impl Reader<'_> {
         request: &SubmissionCreate,
         created_ids: &Map<String, Value>,
         max_size: u64,
-    ) -> Result<(SubmissionSource, Vec<u8>), CreateError> {
+    ) -> Result<(SubmissionSource, Vec<u8>), ReadCreateError> {
         let id = resolve_creation_id(&request.email_id, created_ids);
         let id = id
             .parse::<uuid::Uuid>()
@@ -624,19 +483,21 @@ impl Reader<'_> {
             .databases
             .emails(self.instance_id, self.mail_account_id, &[id])
             .await
-            .map_err(|_cause| unavailable("read_submission_email"))?
+            .map_err(|_cause| ReadCreateError::Unavailable("read_submission_email"))?
             .emails
             .into_iter()
             .next()
             .ok_or_else(|| invalid_properties(&["emailId"]))?;
         if row.size > max_size {
-            return Err(map_rejection(SubmissionRejection::TooLarge, max_size));
+            return Err(ReadCreateError::Refused(CreateRefusal::Rejected(
+                SubmissionRejection::TooLarge,
+            )));
         }
         let bytes = self
             .message_storage
             .get(self.instance_id, &row.message_object)
             .await
-            .map_err(|_cause| unavailable("read_submission_source"))?;
+            .map_err(|_cause| ReadCreateError::Unavailable("read_submission_source"))?;
         Ok((
             SubmissionSource {
                 email_id: id,
@@ -646,132 +507,37 @@ impl Reader<'_> {
         ))
     }
 
-    async fn commit_creates(
-        &self,
-        compute: &Compute,
-        account: &SubmissionAccount<'_>,
-        candidates: &[Candidate],
-        guard: &SubmissionGuard,
-    ) -> Result<CommitCreates, MethodError> {
-        let batch: Vec<_> = candidates
-            .iter()
-            .map(|candidate| NewJmapSubmission {
-                submission: candidate.stored.record(account),
-                source: candidate.source,
-            })
-            .collect();
-        let ids: Vec<_> = batch.iter().map(|entry| entry.submission.id).collect();
-        let outcome = compute
-            .flagged_write(
-                self.instance_id,
-                account.sender.domain(),
-                |flag| {
-                    self.databases.record_jmap_submissions(
-                        self.instance_id,
-                        self.mail_account_id,
-                        &batch,
-                        flag,
-                        guard,
-                    )
-                },
-                || {
-                    self.databases.recover_jmap_submissions(
-                        self.instance_id,
-                        self.mail_account_id,
-                        &ids,
-                    )
-                },
-            )
-            .await;
-        match outcome {
-            Ok(Some(commit)) => Ok(CommitCreates::Committed(commit)),
-            Err(FlaggedWriteError::Write(RecordSubmissionError::QuotaChanged)) => {
-                Ok(CommitCreates::QuotaChanged)
-            }
-            Err(FlaggedWriteError::Flag(reason)) => Ok(CommitCreates::Refused(reason)),
-            Err(FlaggedWriteError::Write(RecordSubmissionError::MailAccountChanged)) => Ok(
-                CommitCreates::Refused(SubmissionRejection::ForbiddenMailFrom),
-            ),
-            Ok(None) => {
-                tracing::warn!(event = "submission.commit_unknown", instance_id = %self.instance_id, mail_account_id = self.mail_account_id.as_str(), "Submission batch commit could not be determined");
-                Err(MethodError::new(MethodErrorKind::ServerPartialFail))
-            }
-            Err(FlaggedWriteError::Write(RecordSubmissionError::StateMismatch)) => {
-                Err(MethodError::new(MethodErrorKind::StateMismatch))
-            }
-            Err(FlaggedWriteError::Write(_) | FlaggedWriteError::AttemptsExhausted) => {
-                Err(unavailable("commit_submissions"))
-            }
-        }
-    }
-
-    /// Logs every refused create and returns the `notCreated` map.
-    ///
-    /// Called once the batch is settled, so a quota recheck never logs a refusal twice.
-    fn report_refusals(&self, rejected: Vec<Refused>) -> Map<String, Value> {
-        rejected
-            .into_iter()
-            .map(|refused| {
-                let id = refused.id;
-                tracing::info!(
-                    event = "submission.rejected", instance_id = %self.instance_id,
-                    mail_account_id = self.mail_account_id.as_str(),
-                    submission_id = %id, job_id = %id, reason = refused.refusal.reason,
-                    "refused JMAP Submission",
-                );
-                (refused.creation_id, refused.refusal.error)
-            })
-            .collect()
-    }
-
-    /// Reports every committed candidate and returns their source Emails by creation ID.
+    /// Reports every accepted create and returns their source Emails by creation ID.
     fn apply_create_results(
         &self,
         response: &mut SetResponse,
-        candidates: Vec<Candidate>,
+        accepted: Vec<(String, AcceptedCreate)>,
         created_ids: &mut Map<String, Value>,
     ) -> HashMap<String, MessageId> {
         let mut sources = HashMap::new();
-        for candidate in candidates {
-            let id = candidate.stored.id();
-            tracing::info!(
-                event = "submission.accepted", instance_id = %self.instance_id,
-                mail_account_id = self.mail_account_id.as_str(),
-                submission_id = %id, job_id = %id, "accepted JMAP Submission",
+        for (creation_id, create) in accepted {
+            created_ids.insert(
+                creation_id.clone(),
+                Value::String(create.row.id.to_string()),
             );
-            let key = candidate.creation_id;
-            created_ids.insert(key.clone(), Value::String(id.to_string()));
-            sources.insert(key.clone(), candidate.source.email_id);
-            response.created.insert(key, candidate.created);
+            sources.insert(creation_id.clone(), create.row.source.email_id);
+            response.created.insert(
+                creation_id,
+                created_object(self.mail_account_id.as_str(), &create),
+            );
         }
         sources
     }
 }
 
 /// The server-set properties of a new `EmailSubmission` (RFC 8620 section 5.3).
-fn created_object(
-    account: &str,
-    record: &NewSubmission<'_>,
-    source: SubmissionSource,
-    derived_envelope: bool,
-) -> Value {
-    let row = JmapSubmissionRow {
-        id: record.id,
-        source,
-        accepted_at: record.accepted_at,
-        sender: record.sender.clone(),
-        recipients: record
-            .recipients
-            .iter()
-            .map(|recipient| (recipient.clone(), None))
-            .collect(),
-    };
-    let mut object = submission_object(account, &row);
+fn created_object(account: &str, create: &AcceptedCreate) -> Value {
+    let mut object = submission_object(account, &create.row);
     if let Value::Object(properties) = &mut object {
         // The client already knows what it set itself.
         properties.remove("identityId");
         properties.remove("emailId");
-        if !derived_envelope {
+        if !create.derived_envelope {
             properties.remove("envelope");
         }
     }
@@ -852,34 +618,40 @@ fn submission_object(account: &str, row: &JmapSubmissionRow) -> Value {
 /// Log reason for a create whose properties or Email could not be used.
 const INVALID_PROPERTIES_REASON: &str = "invalid_properties";
 
-fn refusal(error: Value, reason: &'static str) -> CreateError {
-    CreateError::Item(Refusal { error, reason })
+fn invalid_request(error: Value, reason: &'static str) -> ReadCreateError {
+    ReadCreateError::Refused(CreateRefusal::InvalidRequest { error, reason })
 }
 
-fn invalid_properties(properties: &[&str]) -> CreateError {
-    refusal(
+fn invalid_properties(properties: &[&str]) -> ReadCreateError {
+    invalid_request(
         json!({"type": "invalidProperties", "properties": properties}),
         INVALID_PROPERTIES_REASON,
     )
 }
 
-fn map_envelope_error(error: EnvelopeError, max_size: u64) -> CreateError {
+fn envelope_refusal(error: EnvelopeError) -> ReadCreateError {
     match error {
-        EnvelopeError::Refused(reason) => map_rejection(reason, max_size),
-        EnvelopeError::InvalidProperties(error) => item_error(&error, INVALID_PROPERTIES_REASON),
-        EnvelopeError::InvalidRecipients(addresses) => refusal(
+        EnvelopeError::Refused(reason) => ReadCreateError::Refused(CreateRefusal::Rejected(reason)),
+        EnvelopeError::InvalidProperties(error) => {
+            invalid_request(json!(error), INVALID_PROPERTIES_REASON)
+        }
+        EnvelopeError::InvalidRecipients(addresses) => invalid_request(
             json!({"type": "invalidRecipients", "invalidRecipients": addresses}),
             SubmissionRejection::InvalidAddress.as_str(),
         ),
     }
 }
 
-fn item_error(error: &SetError, reason: &'static str) -> CreateError {
-    refusal(json!(error), reason)
+/// The `SetError` that `notCreated` reports for a refused create.
+fn set_error(refusal: CreateRefusal, max_size: u64) -> Value {
+    match refusal {
+        CreateRefusal::Rejected(reason) => rejection_error(reason, max_size),
+        CreateRefusal::InvalidRequest { error, .. } => error,
+    }
 }
 
-fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
-    let value = match reason {
+fn rejection_error(reason: SubmissionRejection, max_size: u64) -> Value {
+    match reason {
         SubmissionRejection::InvalidAddress | SubmissionRejection::ForbiddenMailFrom => {
             json!({"type":"forbiddenMailFrom"})
         }
@@ -890,29 +662,21 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
         }
         SubmissionRejection::TooLarge => json!({"type":"tooLarge","maxSize":max_size}),
         SubmissionRejection::BareLineEnding => {
-            return item_error(
-                &SetError::invalid_email(
-                    "the Email contains a bare CR or LF; line endings must be CRLF",
-                ),
-                reason.as_str(),
-            );
+            json!(SetError::invalid_email(
+                "the Email contains a bare CR or LF; line endings must be CRLF",
+            ))
         }
         SubmissionRejection::WhitespaceBeforeHeaderColon => {
-            return item_error(
-                &SetError::invalid_email(
-                    "the Email contains whitespace before a header field colon",
-                ),
-                reason.as_str(),
-            );
+            json!(SetError::invalid_email(
+                "the Email contains whitespace before a header field colon",
+            ))
         }
         SubmissionRejection::RateLimit => json!({"type":"rateLimit"}),
         SubmissionRejection::OverStorageQuota(scope) => {
-            let error = crate::jmap::over_quota(scope);
-            return item_error(&error, reason.as_str());
+            json!(crate::jmap::over_quota(scope))
         }
-        SubmissionRejection::Unavailable => {
-            return CreateError::Method(unavailable("prepare_submission"));
-        }
+        // The Submission module fails the whole batch instead of refusing one create.
+        SubmissionRejection::Unavailable => json!({"type":"serverFail"}),
         SubmissionRejection::NoActivation
         | SubmissionRejection::NotVerified
         | SubmissionRejection::MissingConnection
@@ -924,8 +688,16 @@ fn map_rejection(reason: SubmissionRejection, max_size: u64) -> CreateError {
         | SubmissionRejection::DkimUnavailable => json!({
             "type":"forbiddenToSend", "description": reason.as_str(),
         }),
-    };
-    refusal(value, reason.as_str())
+    }
+}
+
+fn batch_method_error(error: BatchError) -> MethodError {
+    match error {
+        BatchError::StateMismatch => MethodError::new(MethodErrorKind::StateMismatch),
+        BatchError::MailAccountNotFound => MethodError::new(MethodErrorKind::AccountNotFound),
+        BatchError::CommitUnknown => MethodError::new(MethodErrorKind::ServerPartialFail),
+        BatchError::Unavailable(stage) => unavailable(stage),
+    }
 }
 
 fn unavailable(stage: &'static str) -> MethodError {
