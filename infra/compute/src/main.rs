@@ -309,7 +309,7 @@ async fn create_mail_account(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let instance_id = compute
-        .route(request.address.domain())
+        .authorized_route(request.address.domain(), request.instance_id.into())
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
 
@@ -342,7 +342,10 @@ async fn remove_mail_account(
     State(compute): State<Arc<Compute>>,
     Json(request): Json<RemoveMailAccountRequest>,
 ) -> Result<StatusCode, StatusCode> {
-    let Some(instance_id) = compute.route(request.address.domain()).await? else {
+    let Some(instance_id) = compute
+        .authorized_route(request.address.domain(), request.instance_id.into())
+        .await?
+    else {
         return Ok(StatusCode::NO_CONTENT);
     };
     let removed = compute
@@ -367,6 +370,25 @@ impl Compute {
         .await
         .map(|instance| instance.map(InstanceId::from))
         .map_err(|cause| internal_error_caused_by("cannot resolve a domain route", cause))
+    }
+
+    /// Resolves a domain's route like [`Self::route`], and refuses one that leads to an Instance
+    /// other than the one the control plane authorized.
+    async fn authorized_route(
+        &self,
+        domain: &str,
+        authorized: InstanceId,
+    ) -> Result<Option<InstanceId>, StatusCode> {
+        let routed = self.route(domain).await?;
+        if routed.is_some_and(|instance_id| instance_id != authorized) {
+            tracing::warn!(
+                event = "mail_account.instance_mismatch",
+                instance_id = %authorized,
+                "refused a Mail Account change outside the authorized Instance"
+            );
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        Ok(routed)
     }
 }
 

@@ -270,7 +270,9 @@ jobs:
           tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
           provision = urllib.request.Request(
               os.environ["HAKU_COMPUTE_URL"] + "/internal/mail-accounts",
-              data=json.dumps({"address": address, "password": password}).encode(),
+              data=json.dumps({
+                  "instance_id": os.environ["HAKU_SEED_INSTANCE_ID"], "address": address, "password": password,
+              }).encode(),
               headers={
                   "Authorization": "Bearer " + os.environ["HAKU_CONTROL_PLANE_SECRET"],
                   "Content-Type": "application/json",
@@ -323,11 +325,16 @@ jobs:
           import smtplib
           import subprocess
           import time
+          import urllib.error
           import urllib.request
+          import uuid
+          from pathlib import Path
 
           domain = "routing-test.example"
           address = "mail@" + domain
           password = secrets.token_hex(32)
+          instance = os.environ["HAKU_SEED_INSTANCE_ID"]
+          other_instance = str(uuid.uuid4())
 
           def sql(statement):
               subprocess.run(
@@ -359,19 +366,32 @@ jobs:
                       "Content-Type": "application/json",
                   },
               )
-              with urllib.request.urlopen(request, timeout=10) as response:
-                  assert response.status == expected
+              try:
+                  with urllib.request.urlopen(request, timeout=10) as response:
+                      status = response.status
+              except urllib.error.HTTPError as error:
+                  status = error.code
+              assert status == expected, (path, status, expected)
 
           assert recipient()[1].startswith(b"5.7.1")
           sql("INSERT INTO domains (name, instance_id) VALUES "
-              f"('{domain}', '{os.environ['HAKU_SEED_INSTANCE_ID']}')")
+              f"('{domain}', '{instance}')")
           wait_for(b"5.1.1")
-          update("/internal/mail-accounts", {"address": address, "password": password}, 201)
+          account = {"address": address, "password": password}
+          update("/internal/mail-accounts", account, 422)
+          update("/internal/mail-accounts", {"instance_id": other_instance, **account}, 412)
+          assert not (Path(os.environ["HAKU_INSTANCE_DIRECTORY"]) / f"{other_instance}.sqlite3").exists()
+          # 201 rather than 200 shows that the refused requests created nothing.
+          update("/internal/mail-accounts", {"instance_id": instance, **account}, 201)
           wait_for(b"2.1.5")
           with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
               smtp.ehlo("client.example")
               smtp.sendmail("sender@outside.example", address, b"Subject: Removal test\r\n\r\nHello\r\n")
-          update("/internal/mail-accounts/remove", {"address": address}, 204)
+          update("/internal/mail-accounts/remove", {"address": address}, 422)
+          update("/internal/mail-accounts/remove", {"instance_id": other_instance, "address": address}, 412)
+          # 200 rather than 201 shows that the refused requests removed nothing.
+          update("/internal/mail-accounts", {"instance_id": instance, **account}, 200)
+          update("/internal/mail-accounts/remove", {"instance_id": instance, "address": address}, 204)
           wait_for(b"5.1.1")
           sql(f"DELETE FROM domains WHERE name = '{domain}'")
           wait_for(b"5.7.1")

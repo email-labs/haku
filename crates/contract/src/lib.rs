@@ -139,6 +139,8 @@ pub const CREATE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateMailAccountRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: Uuid,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
     /// The initial mail credential.
@@ -159,6 +161,8 @@ pub const REMOVE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts/remove";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveMailAccountRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: Uuid,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
 }
