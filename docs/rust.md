@@ -17,7 +17,7 @@ This document holds the Rust rules for Haku's mail engine: the shared crates in 
 | rustc lints | Missing docs, missing `Debug`, `unsafe` |
 | `cargo-deny` | Dependency licenses against the allowlist ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)), security advisories, duplicate and banned crates |
 | `cargo-udeps` | Unused dependencies |
-| `wasm32-unknown-unknown` build | Portability of `crates/core` and `crates/protocol` |
+| `wasm32-unknown-unknown` build | Portability of `crates/core`, `crates/protocol` and `crates/id` |
 
 Every lint is set in the workspace `Cargo.toml` and is an error in CI, in tests too. There are no baseline files.
 
@@ -84,9 +84,9 @@ Enforced by: `unsafe_code = "forbid"`.
 
 ## The portable core does no I/O
 
-`crates/core` and `crates/protocol` contain no Tokio, no sockets, no filesystem and no database access ([ADR 0004](adr/0004-portable-mail-engine-core.md)). They depend on traits for storage, time and randomness, which `crates/storage`, `crates/delivery` and the services implement. Protocol code takes bytes in and returns parsed values, responses and the next state; it never reads from or writes to a connection itself. This keeps the engine running on native hosts and on WebAssembly, and lets its tests run without a network.
+`crates/core`, `crates/protocol` and `crates/id` (`haku-id`, without its default `generate` feature) contain no Tokio, no sockets, no filesystem and no database access ([ADR 0004](adr/0004-portable-mail-engine-core.md)). `haku-id` takes the time and random bits of a new ID as arguments; the other two depend on traits for storage, time and randomness, which `crates/storage`, `crates/delivery` and the services implement. Protocol code takes bytes in and returns parsed values, responses and the next state; it never reads from or writes to a connection itself. This keeps the engine running on native hosts and on WebAssembly, and lets its tests run without a network.
 
-Enforced by: the `wasm32-unknown-unknown` build in CI, `cargo-deny` bans on Tokio and native I/O crates for these two crates, and Clippy's `disallowed_types` and `disallowed_methods` enabled in both crate roots. The [workspace Clippy configuration](../clippy.toml) lists the restricted filesystem, networking and clock APIs.
+Enforced by: the `wasm32-unknown-unknown` build in CI, `cargo-deny` bans on Tokio and native I/O crates for these crates, and Clippy's `disallowed_types` and `disallowed_methods` denied in each crate root. The [workspace Clippy configuration](../clippy.toml) lists the restricted filesystem, networking and clock APIs.
 
 ## Configuration has one owner
 
@@ -97,6 +97,8 @@ Enforced by: Clippy's `disallowed_methods` for `std::env::var` outside each serv
 ## Identifiers and protocol values are newtypes
 
 A value with rules of its own gets its own type instead of a bare number or string: `InstanceId`, `MailAccountId`, `MessageId`, `Uid`, `ModSeq`, `EmailAddress`. Its constructor checks those rules, such as a UID never being zero, and returns an error when they don't hold, so every value of the type is valid. The type checker then stops a `Uid` from being passed where a `ModSeq` is expected.
+
+An ID that Haku mints is declared once in [`haku-id`](../crates/id/src/lib.rs), which gives it a TypeID prefix and the TypeScript type of the same name ([ADR 0020](adr/0020-prefixed-typeid-identifiers.md)). Never define another newtype for one.
 
 Enforced by: review.
 

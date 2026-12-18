@@ -64,7 +64,7 @@ Dependabot cannot follow these conventions, so the `conventions` workflow does n
 CI runs on every pull request. Besides the conventions in this document, it runs these checks as each workspace is added:
 
 - `rustfmt`, Clippy, Cargo tests and native builds of Edge and Compute.
-- The `wasm32-unknown-unknown` build of `crates/core` and `crates/protocol`.
+- The `wasm32-unknown-unknown` build of `crates/core`, `crates/protocol`, and `crates/id` without its default `generate` feature.
 - oxfmt, oxlint and the TypeScript type check.
 - The website's tests and build, in the [`www checks`](.github/workflows/www.yml) job.
 - The website deploys from `main` in the `www deploy` job of the same workflow, only after `www checks` passes on that commit.

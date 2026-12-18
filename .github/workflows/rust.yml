@@ -48,7 +48,9 @@ jobs:
       - name: Build Edge, Compute, Worker and Relay
         run: cargo build --locked --bin haku-edge --bin haku-compute --bin haku-worker --bin haku-relay
       - name: Build the portable crates for WebAssembly
-        run: cargo build --locked --target wasm32-unknown-unknown -p haku-core -p haku-protocol --all-features
+        run: |
+          cargo build --locked --target wasm32-unknown-unknown -p haku-core -p haku-protocol --all-features
+          cargo build --locked --target wasm32-unknown-unknown -p haku-id --no-default-features
 
   dependencies:
     runs-on: ubuntu-24.04
@@ -64,3 +66,4 @@ jobs:
         run: |
           cargo deny --locked --manifest-path crates/core/Cargo.toml --config deny-portable.toml check bans
           cargo deny --locked --manifest-path crates/protocol/Cargo.toml --config deny-portable.toml check bans
+          cargo deny --locked --manifest-path crates/id/Cargo.toml --config deny-portable.toml check bans

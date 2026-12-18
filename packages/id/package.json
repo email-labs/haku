@@ -1,0 +1,25 @@
+{
+  "name": "@haku/id",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "format:check": "oxfmt --check src test package.json tsconfig.json",
+    "lint": "oxlint --type-aware src test",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "^6.0.0"
+  }
+}
