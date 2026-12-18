@@ -2,6 +2,8 @@
 
 Haku keeps Organizations in the Better Auth organization plugin rather than its own tables, so the plugin's ownership rules, sessions and edge cases, such as never losing the last owner, come for free. The plugin has no notion of an install-wide administrator, so on Self-hosted Haku the Administrator is added as a real owner of every Organization, beside the User it belongs to (the User who created it, or the User the Administrator created it for). Every authorization check is then the same question, "does the caller own this Instance's Organization?", answered by the plugin's membership for Users and the Administrator alike.
 
+[ADR 0023](0023-organization-api-keys.md) amends this: a management API caller can also be an Organization, through its own API Key.
+
 ## Considered Options
 
 - **Haku's own `organizations` table with one owner column.** Simple, but reimplements what the plugin already handles, and Haku Cloud's sign-up flow wants the plugin anyway.

@@ -46,7 +46,7 @@ Enforced by: `@effect/tsgo` (`floatingEffect`, `missingStarInYieldEffectGen`, `r
 
 Inside Effect, a failure is a value in the error type, not a thrown exception. Code that throws or catches by hand hides the failure from the type that is meant to name it.
 
-- **Every failure is a tagged error.** Define it with `Schema.TaggedError`, or `Data.TaggedError` when it never crosses the API. Never fail with the global `Error`: untagged errors merge into one `Error` that nothing downstream can catch by tag or map to an HTTP status. Keep the underlying error as `cause`.
+- **Every failure is a tagged error.** Define it with `Schema.TaggedError`, or `Data.TaggedError` when it never crosses the API. One the management API answers with is an `HttpApiError.Problem` ([ADR 0024](adr/0024-problem-details-for-api-errors.md)). Never fail with the global `Error`: untagged errors merge into one `Error` that nothing downstream can catch by tag or map to an HTTP status. Keep the underlying error as `cause`.
 - **End with `return yield*` a failure.** `return yield* new MailAccountNotFound({ ... })` tells the reader and the type checker that the generator stops there.
 - **No `try`/`catch` inside a generator.** Wrap the call that can throw in `Effect.try`, or `Effect.tryPromise` for a promise.
 - **No synchronous Schema decoding inside an Effect.** `Schema.decodeUnknownSync` throws; `Schema.decodeUnknownEffect` fails with a typed error.
