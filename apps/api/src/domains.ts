@@ -1,0 +1,392 @@
+/** Claims Domains for Instances, runs Required Record checks through Compute and admits verified Domains. */
+
+import { and, eq } from "drizzle-orm";
+import { Context, Data, Effect, Layer, Schema } from "effect";
+import { SecureRandom } from "effect/crypto";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import type { controlPlaneConfig } from "./config";
+import { Registry } from "./database";
+import {
+  domainClaims,
+  domains,
+  recordCheckPurpose,
+  recordCheckResult,
+  recordChecks,
+} from "./schema";
+
+type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
+
+/** Identifies the Instance and Domain for a claim or Record Check. */
+export interface DomainTarget {
+  readonly instanceId: string;
+  readonly domain: string;
+}
+
+/** A Required Record lookup result returned by Compute and stored in the Platform Registry. */
+export interface RecordCheck {
+  readonly purpose: (typeof recordCheckPurpose.enumValues)[number];
+  readonly type: "TXT" | "MX";
+  readonly name: string;
+  readonly expectedValue: string;
+  readonly foundValue: string | null;
+  readonly result: (typeof recordCheckResult.enumValues)[number];
+  readonly checkedAt: Date;
+}
+
+/** The saved Record Checks and current admission state of a Domain for an Instance. */
+export interface DomainCheckOutcome {
+  readonly instanceId: string;
+  readonly domain: string;
+  readonly admitted: boolean;
+  readonly records: readonly RecordCheck[];
+}
+
+/** The Domain is already admitted to a different Instance. Never names the owning Instance. */
+export class DomainAlreadyOwned extends Data.TaggedError("DomainAlreadyOwned")<{
+  readonly domain: string;
+  readonly message: string;
+}> {}
+
+/** No claim exists yet for the given Domain and Instance. */
+export class DomainClaimNotFound extends Data.TaggedError("DomainClaimNotFound")<{
+  readonly instanceId: string;
+  readonly domain: string;
+  readonly message: string;
+}> {}
+
+/** A concurrent claim replaced the ownership token while Compute was checking records. */
+export class DomainClaimChanged extends Data.TaggedError("DomainClaimChanged")<{
+  readonly instanceId: string;
+  readonly domain: string;
+  readonly message: string;
+}> {}
+
+/** Compute refused the Domain name because it is invalid or exceeds DNS limits. */
+export class InvalidDomainName extends Data.TaggedError("InvalidDomainName")<{
+  readonly domain: string;
+  readonly message: string;
+}> {}
+
+/** Compute could not be reached in time or refused the Record Check with a non-200 status. */
+export class ComputeUnavailable extends Data.TaggedError("ComputeUnavailable")<{
+  readonly message: string;
+  readonly status?: number;
+  readonly cause?: unknown;
+}> {}
+
+/** Compute returned a response that failed decoding or lacked valid ownership and MX checks. */
+export class InvalidComputeResponse extends Data.TaggedError("InvalidComputeResponse")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+/** An unexpected Platform Registry or request-encoding failure interrupted the Domain operation. */
+export class DomainOperationFailed extends Data.TaggedError("DomainOperationFailed")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+/** Typed failures returned when claiming a Domain. */
+export type DomainClaimError =
+  | DomainAlreadyOwned
+  | DomainClaimChanged
+  | InvalidDomainName
+  | ComputeUnavailable
+  | InvalidComputeResponse
+  | DomainOperationFailed;
+
+/** Typed failures returned when running Record Checks for a claimed Domain. */
+export type DomainCheckError = DomainClaimError | DomainClaimNotFound;
+
+/** Shared control-plane operations for claiming Domains and checking their Required Records. */
+export interface DomainsService {
+  /**
+   * Claims a Domain for an Instance, runs its Required Record checks through Compute
+   * and saves the claim and Record Checks without admitting the Domain.
+   */
+  readonly claim: (target: DomainTarget) => Effect.Effect<DomainCheckOutcome, DomainClaimError>;
+  /**
+   * Runs Required Record checks for an existing claim, saves the results
+   * and admits the Domain to routing when the ownership TXT record passes.
+   */
+  readonly check: (target: DomainTarget) => Effect.Effect<DomainCheckOutcome, DomainCheckError>;
+}
+
+/** Effect service for claiming Domains and running their Required Record checks. */
+export class Domains extends Context.Service<Domains, DomainsService>()("haku/Domains") {}
+
+const ComputeRecordChecks = Schema.Array(
+  Schema.Struct({
+    purpose: Schema.Literals(recordCheckPurpose.enumValues),
+    type: Schema.Literals(["TXT", "MX"]),
+    name: Schema.String,
+    expected_value: Schema.String,
+    found_value: Schema.NullOr(Schema.String),
+    result: Schema.Literals(recordCheckResult.enumValues),
+  }),
+);
+
+type ComputeRecordCheck = (typeof ComputeRecordChecks.Type)[number];
+
+/** Lowercases only ASCII letters so non-ASCII labels remain intact for Compute to refuse. */
+const normalizeTarget = ({ instanceId, domain }: DomainTarget): DomainTarget => ({
+  instanceId: instanceId.toLowerCase(),
+  domain: domain.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+});
+
+const claimFilter = ({ domain, instanceId }: DomainTarget) =>
+  and(eq(domainClaims.domain, domain), eq(domainClaims.instanceId, instanceId));
+
+const readAdmission = Effect.fn("readDomainAdmission")(function* (
+  registry: Pick<Context.Service.Shape<typeof Registry>, "select">,
+  { domain, instanceId }: DomainTarget,
+) {
+  const [owner] = yield* registry
+    .select({ instanceId: domains.instanceId })
+    .from(domains)
+    .where(eq(domains.name, domain))
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new DomainOperationFailed({ message: "Could not check Domain ownership", cause }),
+      ),
+    );
+  if (owner !== undefined && owner.instanceId !== instanceId) {
+    return yield* new DomainAlreadyOwned({
+      domain,
+      message: "The Domain already belongs to another Instance",
+    });
+  }
+  return owner !== undefined;
+});
+
+const makeDomains = (config: ComputeConfig) =>
+  Effect.gen(function* () {
+    const registry = yield* Registry;
+    const http = yield* HttpClient.HttpClient;
+    const random = yield* SecureRandom.SecureRandom;
+
+    const readClaimToken = Effect.fn("readDomainClaimToken")(function* (target: DomainTarget) {
+      const [saved] = yield* registry
+        .select({ token: domainClaims.token })
+        .from(domainClaims)
+        .where(claimFilter(target))
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new DomainOperationFailed({ message: "Could not read the Domain claim", cause }),
+          ),
+        );
+      return saved?.token;
+    });
+
+    const requestComputeChecks = Effect.fn("requestComputeRecordChecks")(function* (
+      target: DomainTarget,
+      token: string,
+    ) {
+      const request = yield* HttpClientRequest.post(
+        new URL("/internal/check-records", config.computeUrl),
+      ).pipe(
+        HttpClientRequest.bearerToken(config.secret),
+        HttpClientRequest.bodyJson({
+          instance_id: target.instanceId,
+          domain: target.domain,
+          token,
+        }),
+        Effect.mapError(
+          (cause) =>
+            new DomainOperationFailed({ message: "Could not encode the Compute request", cause }),
+        ),
+      );
+      const response = yield* http.execute(request).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeout("30 seconds"),
+        Effect.mapError(
+          (cause) => new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
+        ),
+      );
+      if (response.status === 400) {
+        return yield* new InvalidDomainName({
+          domain: target.domain,
+          message:
+            "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
+        });
+      }
+      if (response.status !== 200) {
+        return yield* new ComputeUnavailable({
+          status: response.status,
+          message: `Compute refused the Record Check (HTTP ${response.status})`,
+        });
+      }
+      const records = yield* HttpClientResponse.schemaBodyJson(ComputeRecordChecks)(response).pipe(
+        Effect.timeout("30 seconds"),
+        Effect.catchTags({
+          TimeoutError: (cause) =>
+            Effect.fail(
+              new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
+            ),
+          HttpClientError: (cause) =>
+            Effect.fail(
+              new InvalidComputeResponse({ message: "Invalid Compute API response", cause }),
+            ),
+          SchemaError: (cause) =>
+            Effect.fail(
+              new InvalidComputeResponse({ message: "Invalid Compute API response", cause }),
+            ),
+        }),
+      );
+      const [ownership, extraOwnership] = records.filter(
+        (record) => record.purpose === "ownership",
+      );
+      const [mx, extraMx] = records.filter((record) => record.purpose === "mx");
+      if (
+        ownership === undefined ||
+        extraOwnership !== undefined ||
+        mx?.name !== target.domain ||
+        extraMx !== undefined
+      ) {
+        return yield* new InvalidComputeResponse({
+          message: "Invalid Compute API response for this Domain claim",
+        });
+      }
+      return { records, ownership };
+    });
+
+    const saveRecordChecks = Effect.fn("saveDomainRecordChecks")(function* (
+      target: DomainTarget,
+      token: string,
+      records: readonly ComputeRecordCheck[],
+      newClaim: boolean,
+      admit: boolean,
+    ) {
+      return yield* registry
+        .transaction((transaction) =>
+          Effect.gen(function* () {
+            if (newClaim) {
+              yield* transaction
+                .insert(domainClaims)
+                .values({ domain: target.domain, instanceId: target.instanceId, token })
+                .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] });
+            }
+            // Lock the claim to serialize replacements, even when it has no saved checks.
+            const [current] = yield* transaction
+              .select({ token: domainClaims.token })
+              .from(domainClaims)
+              .where(claimFilter(target))
+              .for("update");
+            if (current?.token !== token) {
+              return yield* new DomainClaimChanged({
+                instanceId: target.instanceId,
+                domain: target.domain,
+                message: "The Domain claim changed during the check",
+              });
+            }
+            yield* transaction
+              .delete(recordChecks)
+              .where(
+                and(
+                  eq(recordChecks.domain, target.domain),
+                  eq(recordChecks.instanceId, target.instanceId),
+                ),
+              );
+            const inserted = yield* transaction
+              .insert(recordChecks)
+              .values(
+                records.map((record) => ({
+                  domain: target.domain,
+                  instanceId: target.instanceId,
+                  purpose: record.purpose,
+                  recordType: record.type,
+                  recordName: record.name,
+                  expectedValue: record.expected_value,
+                  foundValue: record.found_value,
+                  result: record.result,
+                })),
+              )
+              .returning({ checkedAt: recordChecks.checkedAt });
+            const checkedAt = inserted[0]?.checkedAt;
+            if (checkedAt === undefined) {
+              return yield* new DomainOperationFailed({
+                message: "Could not save the Record Checks",
+              });
+            }
+            if (admit) {
+              yield* transaction
+                .insert(domains)
+                .values({ name: target.domain, instanceId: target.instanceId })
+                .onConflictDoNothing();
+            }
+            const admitted = yield* readAdmission(transaction, target);
+            return {
+              instanceId: target.instanceId,
+              domain: target.domain,
+              admitted,
+              records: records.map((record) => ({
+                purpose: record.purpose,
+                type: record.type,
+                name: record.name,
+                expectedValue: record.expected_value,
+                foundValue: record.found_value,
+                result: record.result,
+                checkedAt,
+              })),
+            } satisfies DomainCheckOutcome;
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            cause instanceof DomainAlreadyOwned ||
+            cause instanceof DomainClaimChanged ||
+            cause instanceof DomainOperationFailed
+              ? cause
+              : new DomainOperationFailed({ message: "Could not save the Record Checks", cause }),
+          ),
+        );
+    });
+
+    const claimOnce = Effect.fn("claimDomain")(function* (rawTarget: DomainTarget) {
+      const target = normalizeTarget(rawTarget);
+      yield* readAdmission(registry, target);
+      const savedToken = yield* readClaimToken(target);
+      const token = savedToken ?? (yield* random.uuidV4());
+      const { records } = yield* requestComputeChecks(target, token);
+      return yield* saveRecordChecks(target, token, records, savedToken === undefined, false);
+    });
+
+    const checkOnce = Effect.fn("checkDomain")(function* (rawTarget: DomainTarget) {
+      const target = normalizeTarget(rawTarget);
+      yield* readAdmission(registry, target);
+      const savedToken = yield* readClaimToken(target);
+      if (savedToken === undefined) {
+        return yield* new DomainClaimNotFound({
+          instanceId: target.instanceId,
+          domain: target.domain,
+          message: "No claim for this Domain and Instance",
+        });
+      }
+      const { records, ownership } = yield* requestComputeChecks(target, savedToken);
+      return yield* saveRecordChecks(
+        target,
+        savedToken,
+        records,
+        false,
+        ownership.result === "passes",
+      );
+    });
+
+    return {
+      claim: (target) =>
+        claimOnce(target).pipe(
+          // A concurrent first claim may have saved its token while Compute was checking ours.
+          Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainClaimChanged" }),
+        ),
+      check: (target) =>
+        checkOnce(target).pipe(
+          Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainClaimChanged" }),
+        ),
+    } satisfies DomainsService;
+  });
+
+/** Builds the Domains service layer from Compute settings and the ambient Registry and HTTP client. */
+export const domainsLayer = (config: ComputeConfig) => Layer.effect(Domains, makeDomains(config));
