@@ -5,8 +5,8 @@
   "type": "module",
   "exports": {
     "./errors": "./src/errors.ts",
-    "./storage-quotas": "./src/storage-quotas.ts",
-    "./storage-quotas-effect": "./src/storage-quotas-effect.ts",
+    "./management": "./src/management.ts",
+    "./management-effect": "./src/management-effect.ts",
     "./management-transport": "./src/management-transport.ts"
   },
   "scripts": {

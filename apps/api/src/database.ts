@@ -1,6 +1,8 @@
-/** Shared Effect layer for the control plane's Drizzle client. */
+/** Shared Effect layers for the control plane's Drizzle clients. */
 
 import { PgClient } from "@effect/sql-pg";
+import { SQL } from "bun";
+import { drizzle } from "drizzle-orm/bun-sql";
 import { makeWithDefaults } from "drizzle-orm/effect-postgres";
 import { Context, Data, Effect, Layer, Redacted } from "effect";
 
@@ -31,3 +33,16 @@ export const registryLayer = (url: Redacted.Redacted<string>) =>
       ),
     ),
   );
+
+/** Connections Better Auth may hold: it reads a session or API Key on each request. */
+const authConnections = 5;
+
+/**
+ * A Drizzle client that returns Promises, in a scoped pool of its own, for Better Auth alone: its
+ * adapter awaits queries, which the Effect client never runs on its own.
+ */
+export const promiseRegistry = (url: Redacted.Redacted<string>) =>
+  Effect.acquireRelease(
+    Effect.sync(() => new SQL({ url: Redacted.value(url), max: authConnections })),
+    (client) => Effect.promise(() => client.close()),
+  ).pipe(Effect.map((client) => drizzle({ client })));

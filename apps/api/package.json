@@ -17,10 +17,13 @@
     "storage-quota": "bun src/storage-quota-command.ts"
   },
   "dependencies": {
+    "@better-auth/api-key": "1.7.31",
+    "@better-auth/core": "1.7.31",
     "@effect/sql-pg": "4.2.0",
     "@haku/contract": "workspace:*",
     "@haku/id": "workspace:*",
     "@haku/sdk": "workspace:*",
+    "better-auth": "1.7.31",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.2.0"
   },

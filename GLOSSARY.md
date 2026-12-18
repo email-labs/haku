@@ -28,6 +28,10 @@ _Avoid_: Public API, REST API, email API
 A revocable credential for the **Management API**, belonging either to one **Organization**, for an application, or to a **User**, for the **CLI** and their own scripts.
 _Avoid_: Access token, service account
 
+**Caller**:
+Who makes a **Management API** request: a **User**, through a session or their own **API Key**, or an **Organization**, through its **API Key**.
+_Avoid_: Principal, actor
+
 **Platform Registry**:
 The PostgreSQL database that holds **Organizations**, **Instances**, their routing and the job queue.
 _Avoid_: Platform metadata, control database

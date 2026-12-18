@@ -1,0 +1,168 @@
+/** Serves the management API in-process for tests, with real Users, sessions and API Keys. */
+
+import { RequestId, UserId } from "@haku/id";
+import { expect } from "bun:test";
+import { makeSignature } from "better-auth/crypto";
+import { inArray } from "drizzle-orm";
+import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
+
+import { authLayer, callAuth } from "../src/auth";
+import { registryUrl } from "../src/config";
+import { Registry, registryLayer } from "../src/database";
+import { managementApi } from "../src/management-api";
+import { createOrganization } from "../src/organizations";
+import { apiKeys, memberships, organizations, users } from "../src/schema";
+
+/** The origin requests are sent to, and so the only one a session may make changes from. */
+export const origin = "http://localhost";
+
+/** The deployment secret Storage Quotas take, which nothing else on the API accepts. */
+export const deploymentSecret = Redacted.make("a".repeat(64));
+
+/** Request headers that carry a credential. */
+export type Credentials = Readonly<Record<string, string>>;
+
+/** A request to the management API. One with a payload defaults to `POST`. */
+export type ManagementRequest = {
+  readonly path: string;
+  readonly method?: string;
+  readonly payload?: object;
+};
+
+/** Sends requests to a web handler as a client would. */
+export const requester =
+  (handler: (request: Request) => Promise<Response>) =>
+  (
+    { path, payload, method = payload === undefined ? "GET" : "POST" }: ManagementRequest,
+    credentials: Credentials = {},
+  ) =>
+    handler(
+      new Request(`${origin}${path}`, {
+        method,
+        headers: {
+          ...(payload === undefined ? {} : { "content-type": "application/json" }),
+          ...credentials,
+        },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      }),
+    );
+
+/** A User with one credential of each kind. */
+export type TestUser = {
+  readonly id: UserId;
+  readonly email: string;
+  /** The session cookie, sent from the API's own origin. */
+  readonly session: Credentials;
+  readonly fullKey: Credentials;
+  readonly readKey: Credentials;
+};
+
+/** The management API under test, and ways to fill its registry. */
+export type TestManagementApi = Awaited<ReturnType<typeof startManagementApi>>;
+
+/**
+ * Starts the management API against the migrated registry in `HAKU_REGISTRY_URL`. Call `dispose`
+ * after the tests: it deletes the Users and Organizations they made.
+ */
+export async function startManagementApi({
+  computeUrl = new URL("http://127.0.0.1:1"),
+  billingSecret = Option.none(),
+  publicUrl = Option.none(),
+}: {
+  readonly computeUrl?: URL;
+  readonly billingSecret?: Option.Option<Redacted.Redacted<string>>;
+  readonly publicUrl?: Option.Option<URL>;
+} = {}) {
+  const url = await Effect.runPromise(registryUrl);
+  const auth = authLayer({
+    registryUrl: url,
+    secret: Redacted.make("c".repeat(64)),
+    publicUrl,
+  });
+  const runtime = ManagedRuntime.make(Layer.merge(registryLayer(url), auth));
+  const app = managementApi({
+    compute: { computeUrl, secret: deploymentSecret },
+    registry: registryLayer(url),
+    auth,
+    publicUrl,
+    billingSecret,
+  });
+  await app.ready();
+  const madeUsers: UserId[] = [];
+
+  const request = requester(app.handler);
+
+  /** Creates an API Key directly, since creating one over HTTP takes a session. */
+  const createKey = (userId: UserId, configId: "default" | "user-full") =>
+    runtime.runPromise(
+      callAuth((instance) => instance.api.createApiKey({ body: { userId, configId } })),
+    );
+
+  async function createUser({ isAdministrator = false } = {}): Promise<TestUser> {
+    const email = `${crypto.randomUUID()}@example.test`;
+    const { id, cookie } = await runtime.runPromise(
+      callAuth(async ({ $context }) => {
+        const { internalAdapter, secret, authCookies } = await $context;
+        const user = await internalAdapter.createUser(
+          { name: "Test User", email, emailVerified: true, isAdministrator },
+          { method: "test" },
+        );
+        const { token } = await internalAdapter.createSession(user.id);
+        const value = encodeURIComponent(`${token}.${await makeSignature(token, secret)}`);
+        return { id: user.id, cookie: `${authCookies.sessionToken.name}=${value}` };
+      }),
+    );
+    const userId = Schema.decodeUnknownSync(UserId.schema)(id);
+    madeUsers.push(userId);
+    const bearer = ({ key }: { readonly key: string }) => ({ authorization: `Bearer ${key}` });
+    return {
+      id: userId,
+      email,
+      session: { cookie, origin },
+      fullKey: bearer(await createKey(userId, "user-full")),
+      readKey: bearer(await createKey(userId, "default")),
+    };
+  }
+
+  return {
+    request,
+    runtime,
+    /** The deployment's Administrator, made first so every Organization gets it as an owner. */
+    administrator: await createUser({ isAdministrator: true }),
+    createUser,
+    createOrganization: async ({ id: userId }: TestUser, name = "Acme") =>
+      (await runtime.runPromise(createOrganization({ name, userId }))).id,
+    dispose: async () => {
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const owned = yield* registry
+            .select({ id: memberships.organizationId })
+            .from(memberships)
+            .where(inArray(memberships.userId, madeUsers));
+          yield* registry.delete(organizations).where(
+            inArray(
+              organizations.id,
+              owned.map(({ id }) => id),
+            ),
+          );
+          yield* registry.delete(apiKeys).where(inArray(apiKeys.referenceId, madeUsers));
+          yield* registry.delete(users).where(inArray(users.id, madeUsers));
+        }),
+      );
+      await app.dispose();
+      await runtime.dispose();
+    },
+  };
+}
+
+/** Asserts that `response` is the problem with this name, with a Request ID. */
+export async function expectProblem(response: Response, status: number, name: string) {
+  expect(response.headers.get("content-type")).toBe("application/problem+json");
+  expect(RequestId.is(response.headers.get("x-request-id"))).toBe(true);
+  expect(await response.json()).toMatchObject({
+    status,
+    type: `https://haku.example/problems/${name}`,
+  });
+  expect(response.status).toBe(status);
+}

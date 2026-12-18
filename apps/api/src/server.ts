@@ -6,9 +6,17 @@ import { RequestId } from "@haku/id";
 import { Data, Effect, Option, Redacted } from "effect";
 import { HttpServerRespondable, HttpServerResponse } from "effect/http";
 
+import { authLayer } from "./auth";
 import { runCommand } from "./command";
 import { constantTimeEqual } from "./authorization";
-import { billingSecretSetting, controlPlaneConfig, registryUrl, storageApiBind } from "./config";
+import {
+  authSecretSetting,
+  billingSecretSetting,
+  controlPlaneConfig,
+  publicUrlSetting,
+  registryUrl,
+  storageApiBind,
+} from "./config";
 import { registryLayer } from "./database";
 import { managementApi, requestIdHeader } from "./management-api";
 
@@ -46,18 +54,31 @@ await runCommand(
     const bind = yield* storageApiBind;
     const registry = yield* registryUrl;
     const billingSecret = yield* billingSecretSetting;
-    if (
-      Option.isSome(billingSecret) &&
-      constantTimeEqual(Redacted.value(billingSecret.value), Redacted.value(config.secret))
-    ) {
-      return yield* new ManagementApiFailed({
-        message: "HAKU_BILLING_SECRET must differ from HAKU_CONTROL_PLANE_SECRET",
-        cause: undefined,
-      });
+    const authSecret = yield* authSecretSetting;
+    const publicUrl = yield* publicUrlSetting;
+    const secrets = [
+      ["HAKU_CONTROL_PLANE_SECRET", config.secret],
+      ["HAKU_AUTH_SECRET", authSecret],
+      ...Option.match(billingSecret, {
+        onNone: () => [],
+        onSome: (secret) => [["HAKU_BILLING_SECRET", secret] as const],
+      }),
+    ] as const;
+    for (const [index, [name, secret]] of secrets.entries()) {
+      for (const [other, otherSecret] of secrets.slice(0, index)) {
+        if (constantTimeEqual(Redacted.value(secret), Redacted.value(otherSecret))) {
+          return yield* new ManagementApiFailed({
+            message: `${name} must differ from ${other}`,
+            cause: undefined,
+          });
+        }
+      }
     }
     const app = managementApi({
       compute: config,
       registry: registryLayer(registry),
+      auth: authLayer({ registryUrl: registry, secret: authSecret, publicUrl }),
+      publicUrl,
       billingSecret,
     });
     yield* Effect.tryPromise({

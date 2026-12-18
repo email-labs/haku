@@ -172,7 +172,11 @@ Apply the registry migrations and refresh the Compute grants in
 API on a private listener. It uses `HAKU_REGISTRY_URL` with a role that can
 read and update Instance settings and Mail Account overrides,
 `HAKU_COMPUTE_URL` for current usage, and the same
-`HAKU_CONTROL_PLANE_SECRET` as Compute.
+`HAKU_CONTROL_PLANE_SECRET` as Compute. It also needs `HAKU_AUTH_SECRET`, the
+64 hexadecimal digits that sign sessions, different from the other secrets, and a
+role that can read and write the tables of Users, sessions, API Keys and
+Organizations. Set `HAKU_PUBLIC_URL` to the origin browsers use when a reverse
+proxy terminates TLS: a session can change something only from that origin.
 
 ```sh
 HAKU_STORAGE_API_BIND=http://127.0.0.1:8082 bun run --filter @haku/api serve
@@ -193,7 +197,9 @@ bun run --filter @haku/api storage-quota set --instance <instance-id> --address 
 override restores its Instance default. A billing-managed Instance still
 allows users to set its Mail Account default and overrides.
 
-The `@haku/sdk/storage-quotas` client exposes these methods under `client.storageQuotas`.
+The `managementClient` of `@haku/sdk/management` exposes these methods under
+`client.storageQuotas`. Storage Quotas still take `HAKU_CONTROL_PLANE_SECRET` as
+their token, while every other resource takes an [API Key](#call-the-management-api-as-a-user).
 
 | Method | Result |
 | --- | --- |
@@ -207,14 +213,33 @@ For example, `client.storageQuotas.readInstance({ params: { instanceId } })`
 reads an Instance quota. Limits and usage are decimal byte
 strings, and `null` clears a limit. Its methods return Promises and reject with
 the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
-`UnauthorizedError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
+`UnauthorizedError`, `ForbiddenError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
 and `ServerError`), which callers check with `instanceof`. The Effect client is
-`@haku/sdk/storage-quotas-effect`.
+`@haku/sdk/management-effect`.
 
 Every error is an `application/problem+json` body, and callers tell errors apart
 by its `type`. A malformed request answers `400` with each invalid field under
 `errors`. Every response has an `X-Request-Id` header, which the API's log lines
 repeat as `request_id`.
+
+### Call the management API as a User
+
+A User calls the management API with the console's session cookie or with an API
+Key, as `Authorization: Bearer <key>`, and reaches only the Organizations they own.
+`GET /v1/organizations` lists them, 50 to a page, and `limit` asks for up to 100.
+Pass a page's `nextCursor` as `cursor` to read the next one.
+`GET /v1/organizations/{organizationId}` reads one.
+
+A signed-in User manages API Keys through Better Auth, never with a key:
+
+| Route | Body |
+| --- | --- |
+| `POST /api/auth/api-key/create` | `name`, `expiresIn` in seconds, and `configId`: `user-full` for a key that can change things. Any other key is `read` |
+| `GET /api/auth/api-key/list` | None. Each key carries its `configId` |
+| `POST /api/auth/api-key/delete` | `keyId`, and `configId` for a `user-full` key |
+
+Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
+served. There is no way to sign up or sign in yet.
 
 ### Billing-managed Instance limits
 

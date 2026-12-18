@@ -1,12 +1,20 @@
 /** Platform registry tables and their mail routing projection. */
 
 import {
+  ApiKeyId,
   AttemptId,
+  CredentialId,
   InstanceId,
+  InvitationId,
   JobId,
   MailAccountId,
+  MembershipId,
+  OrganizationId,
+  SessionId,
   SubmissionId,
   TestSendId,
+  UserId,
+  VerificationId,
   WorkerId,
 } from "@haku/id";
 import { type AnyColumn, sql } from "drizzle-orm";
@@ -34,6 +42,197 @@ import {
  */
 const isId = (column: AnyColumn, { prefix }: { readonly prefix: string }) =>
   sql`${column} ~ ${sql.raw(`'^${prefix}_[0-7][0-9a-hjkmnp-tv-z]{25}$'`)}`;
+
+const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
+const updatedAt = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
+
+// Better Auth reads and writes the tables from here to `apiKeys` by their property names, so each
+// property keeps the name its plugin documents (`src/auth.ts` maps the tables themselves).
+
+/** People who sign in to manage Organizations. */
+export const users = pgTable(
+  "users",
+  {
+    id: text("id").$type<UserId>().primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull().unique(),
+    emailVerified: boolean("email_verified").default(false).notNull(),
+    image: text("image"),
+    isAdministrator: boolean("is_administrator").default(false).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [check("users_id_type", isId(table.id, UserId))],
+);
+
+/** Owners of Instances. Better Auth requires a slug, which holds the ID and is never shown. */
+export const organizations = pgTable(
+  "organizations",
+  {
+    id: text("id").$type<OrganizationId>().primaryKey(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    logo: text("logo"),
+    metadata: text("metadata"),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check("organizations_id_type", isId(table.id, OrganizationId)),
+    check("organizations_slug_is_id", sql`${table.slug} = ${table.id}`),
+  ],
+);
+
+/** The owners of each Organization: its User and, on Self-hosted Haku, the Administrator. */
+export const memberships = pgTable(
+  "memberships",
+  {
+    id: text("id").$type<MembershipId>().primaryKey(),
+    organizationId: text("organization_id")
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    // No cascade: deleting a User must not change who owns an Organization.
+    userId: text("user_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => users.id),
+    role: text("role").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check("memberships_id_type", isId(table.id, MembershipId)),
+    check("memberships_owner", sql`${table.role} = 'owner'`),
+    uniqueIndex("memberships_user_organization").on(table.userId, table.organizationId),
+    index("memberships_organization").on(table.organizationId),
+  ],
+);
+
+/** Required by the organization plugin, and empty: invitations are refused. */
+export const invitations = pgTable(
+  "invitations",
+  {
+    id: text("id").$type<InvitationId>().primaryKey(),
+    organizationId: text("organization_id")
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role"),
+    status: text("status").default("pending").notNull(),
+    inviterId: text("inviter_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [check("invitations_id_type", isId(table.id, InvitationId))],
+);
+
+/** Signed-in browser sessions of Users. */
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: text("id").$type<SessionId>().primaryKey(),
+    userId: text("user_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    token: text("token").notNull().unique(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    activeOrganizationId: text("active_organization_id")
+      .$type<OrganizationId>()
+      .references(() => organizations.id, { onDelete: "set null" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check("sessions_id_type", isId(table.id, SessionId)),
+    index("sessions_user").on(table.userId),
+  ],
+);
+
+/** How a User signs in, such as with a linked GitHub account. */
+export const credentials = pgTable(
+  "credentials",
+  {
+    id: text("id").$type<CredentialId>().primaryKey(),
+    userId: text("user_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check("credentials_id_type", isId(table.id, CredentialId)),
+    uniqueIndex("credentials_provider_account").on(table.providerId, table.accountId),
+    index("credentials_user").on(table.userId),
+  ],
+);
+
+/** Short-lived values Better Auth checks once, such as sign-in tokens. */
+export const verifications = pgTable(
+  "verifications",
+  {
+    id: text("id").$type<VerificationId>().primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check("verifications_id_type", isId(table.id, VerificationId)),
+    index("verifications_identifier").on(table.identifier),
+  ],
+);
+
+/** API Keys, of which only a hash is stored. */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: text("id").$type<ApiKeyId>().primaryKey(),
+    /** The plugin configuration that issued the key, which decides its owner and access. */
+    configId: text("config_id").notNull(),
+    /** The owner, a User or an Organization by `configId`, so no foreign key fits. */
+    referenceId: text("reference_id").notNull(),
+    name: text("name"),
+    start: text("start"),
+    prefix: text("prefix"),
+    key: text("key").notNull().unique(),
+    enabled: boolean("enabled").default(true).notNull(),
+    rateLimitEnabled: boolean("rate_limit_enabled").notNull(),
+    rateLimitTimeWindow: integer("rate_limit_time_window"),
+    rateLimitMax: integer("rate_limit_max"),
+    requestCount: integer("request_count").default(0).notNull(),
+    remaining: integer("remaining"),
+    refillInterval: integer("refill_interval"),
+    refillAmount: integer("refill_amount"),
+    lastRefillAt: timestamp("last_refill_at", { withTimezone: true }),
+    lastRequest: timestamp("last_request", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    permissions: text("permissions"),
+    metadata: text("metadata"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check("api_keys_id_type", isId(table.id, ApiKeyId)),
+    index("api_keys_reference").on(table.referenceId),
+  ],
+);
 
 /** Stable identities for isolated email environments. */
 export const instances = pgTable(

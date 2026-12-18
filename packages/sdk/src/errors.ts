@@ -14,12 +14,17 @@ export class UnauthorizedError extends Error {
   override readonly name = "UnauthorizedError";
 }
 
+/** The credentials are valid but do not allow the request, such as a change with a `read` key. */
+export class ForbiddenError extends Error {
+  override readonly name = "ForbiddenError";
+}
+
 /** The Instance limit is managed by the billing plan, so an administrator cannot change it. */
 export class BillingManagedError extends Error {
   override readonly name = "BillingManagedError";
 }
 
-/** The Instance or Mail Account does not exist. */
+/** The resource does not exist, or the caller does not own it. */
 export class NotFoundError extends Error {
   override readonly name = "NotFoundError";
 }
@@ -39,6 +44,7 @@ export type ClientFailure = {
   readonly _tag:
     | "BadRequestProblem"
     | "Unauthorized"
+    | "Forbidden"
     | "BillingManaged"
     | "NotFound"
     | "Unavailable"
@@ -57,12 +63,14 @@ function rejection(failure: ClientFailure): Error {
       return new BadRequestError("The request was refused as malformed");
     case "Unauthorized":
       return new UnauthorizedError("The bearer token was not accepted");
+    case "Forbidden":
+      return new ForbiddenError("The credentials do not allow this request");
     case "BillingManaged":
       return new BillingManagedError(
         typeof failure.message === "string" ? failure.message : "The limit is billing-managed",
       );
     case "NotFound":
-      return new NotFoundError("The Instance or Mail Account was not found");
+      return new NotFoundError("The resource was not found");
     case "Unavailable":
       return new UnavailableError("The management API is unavailable");
     case "TimeoutError":

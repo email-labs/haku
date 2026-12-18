@@ -3,7 +3,6 @@
 import { InstanceId } from "@haku/id";
 import { Schema } from "effect";
 import {
-  HttpApi,
   HttpApiEndpoint,
   HttpApiError,
   HttpApiGroup,
@@ -69,47 +68,42 @@ const instanceParams = { instanceId };
 const mailAccountParams = { instanceId, address: Schema.String };
 const errors = [HttpApiError.BadRequestProblem, NotFound, Unavailable, ServerError];
 
-/** Schema-driven management API used by deployment administrators and the SDK. */
-export const storageQuotaApi = HttpApi.make("hakuManagement")
+/** Reads and updates Storage Quotas, for deployment administrators. */
+export const storageQuotasGroup = HttpApiGroup.make("storageQuotas")
   .add(
-    HttpApiGroup.make("storageQuotas")
-      .add(
-        HttpApiEndpoint.get("readInstance", instancePath, {
-          params: instanceParams,
-          success: instanceStorageQuota,
-          error: errors,
-        }).annotate(
-          OpenApi.Description,
-          "Reports Instance usage, its limit and the Mail Account default.",
-        ),
-        HttpApiEndpoint.patch("updateInstance", instancePath, {
-          params: instanceParams,
-          payload: instanceStorageQuotaUpdate,
-          success: instanceStorageQuota,
-          error: [...errors, BillingManaged],
-        }).annotate(
-          OpenApi.Description,
-          "Updates the supplied Instance settings. Null clears a limit.",
-        ),
-        HttpApiEndpoint.get("readMailAccount", mailAccountPath, {
-          params: mailAccountParams,
-          success: mailAccountStorageQuota,
-          error: errors,
-        }).annotate(
-          OpenApi.Description,
-          "Reports Mail Account usage, its override and its effective limit.",
-        ),
-        HttpApiEndpoint.patch("updateMailAccount", mailAccountPath, {
-          params: mailAccountParams,
-          payload: Schema.Struct({ limitBytes }),
-          success: mailAccountStorageQuota,
-          error: errors,
-        }).annotate(
-          OpenApi.Description,
-          "Sets a Mail Account override. Null restores the Instance default.",
-        ),
-      )
-      .middleware(StorageQuotaAuthorization),
+    HttpApiEndpoint.get("readInstance", instancePath, {
+      params: instanceParams,
+      success: instanceStorageQuota,
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Reports Instance usage, its limit and the Mail Account default.",
+    ),
+    HttpApiEndpoint.patch("updateInstance", instancePath, {
+      params: instanceParams,
+      payload: instanceStorageQuotaUpdate,
+      success: instanceStorageQuota,
+      error: [...errors, BillingManaged],
+    }).annotate(
+      OpenApi.Description,
+      "Updates the supplied Instance settings. Null clears a limit.",
+    ),
+    HttpApiEndpoint.get("readMailAccount", mailAccountPath, {
+      params: mailAccountParams,
+      success: mailAccountStorageQuota,
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Reports Mail Account usage, its override and its effective limit.",
+    ),
+    HttpApiEndpoint.patch("updateMailAccount", mailAccountPath, {
+      params: mailAccountParams,
+      payload: Schema.Struct({ limitBytes }),
+      success: mailAccountStorageQuota,
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Sets a Mail Account override. Null restores the Instance default.",
+    ),
   )
-  .middleware(HttpApiMiddleware.ProblemDetails)
-  .annotate(HttpApi.ParseOptions, { errors: "all" });
+  .middleware(StorageQuotaAuthorization);

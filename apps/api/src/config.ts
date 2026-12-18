@@ -58,6 +58,31 @@ export const controlPlaneConfig = Effect.all({
   secret: controlPlaneSecretSetting,
 });
 
+/** The key that signs Users' sessions. */
+export const authSecretSetting = setting(
+  "HAKU_AUTH_SECRET",
+  Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),
+);
+
+/** The origin browsers use. Without it, each request's own origin counts. */
+export const publicUrlSetting = Config.schema(
+  Schema.URLFromString.check(
+    Schema.makeFilter(
+      (url) =>
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        !url.username &&
+        !url.password &&
+        url.pathname === "/" &&
+        !url.search &&
+        !url.hash,
+    ),
+  ),
+  "HAKU_PUBLIC_URL",
+).pipe(
+  Config.option,
+  Effect.mapError((cause) => new InvalidSetting({ message: "Invalid HAKU_PUBLIC_URL", cause })),
+);
+
 /** Age in seconds after which the sending command warns about the catalog. */
 export const sendingStaleSeconds = Config.schema(
   Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0)),
