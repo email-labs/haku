@@ -614,12 +614,16 @@ pub(super) fn internal_date(seconds: i64) -> String {
 #[must_use]
 pub fn message_metadata(content: &[u8]) -> haku_core::message::ImapMetadata {
     let parsed = MessageParser::new().parse(content);
-    let envelope = parsed
-        .as_ref()
-        .map_or_else(structure::empty_envelope, |message| {
-            structure::envelope(&message.root())
-        });
-    let body = structure::body_structure(parsed.as_ref().map(Message::root_part), true);
+    parsed_message_metadata(parsed.as_ref())
+}
+
+/// Encodes IMAP metadata from a Message that the caller has already parsed.
+#[must_use]
+pub fn parsed_message_metadata(parsed: Option<&Message<'_>>) -> haku_core::message::ImapMetadata {
+    let envelope = parsed.map_or_else(structure::empty_envelope, |message| {
+        structure::envelope(&message.root())
+    });
+    let body = structure::body_structure(parsed.map(Message::root_part), true);
     let sequence = NonZeroU32::MIN;
     let mut envelope_response = FetchResponse::default();
     encoded_item(

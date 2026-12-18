@@ -26,16 +26,16 @@ use haku_core::{
     },
     message::MessageId,
 };
-use haku_storage::{
-    self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId, NewMessage,
-};
+use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
 
 use crate::{
     Compute,
     access::{ACCESS_BODY_LIMIT, parse_access},
     changes,
-    delivery::{MessageMetadata, new_message_id, received_at},
-    internal_error, internal_error_caused_by, write_conflict_caused_by,
+    delivery::{new_message_id, received_at},
+    internal_error, internal_error_caused_by,
+    message_index::index_message,
+    write_conflict_caused_by,
 };
 
 /// Allows large UID lists and nested search criteria encoded as JSON.
@@ -343,14 +343,20 @@ pub(crate) async fn append_message(
     let now =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     let received_at = request.received_at.unwrap_or(now);
-    let metadata = MessageMetadata::parse(&bytes);
-    let imap_metadata = haku_protocol::imap::message_metadata(&bytes);
-    let message_object = compute
+    let message = index_message(new_message_id()?, &bytes, received_at);
+    if let Some(scope) = compute
+        .databases
+        .check_message_storage(instance_id, &mail_account_id, &message, storage_limits, now)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot check storage limits", cause))?
+    {
+        return Ok(Json(AppendOutcome::OverStorageQuota(scope)));
+    }
+    compute
         .message_storage
         .put(instance_id, &bytes)
         .await
         .map_err(|cause| internal_error_caused_by("cannot store appended message object", cause))?;
-    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let outcome = compute
         .databases
         .append_message(
@@ -358,18 +364,7 @@ pub(crate) async fn append_message(
             &mail_account_id,
             &request.mailbox_name,
             &AppendMessage {
-                message: NewMessage {
-                    id: new_message_id()?,
-                    message_object,
-                    size,
-                    received_at,
-                    subject: metadata.subject,
-                    header_message_id: metadata.message_id,
-                    references: metadata.references,
-                    headers: metadata.headers,
-                    sent_date: metadata.sent_date,
-                    imap_metadata,
-                },
+                message,
                 deleted: request.deleted,
                 keywords: request.keywords,
             },
@@ -656,6 +651,13 @@ mod tests {
             assert_eq!(outcome, expected);
         }
         let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
+        let key = haku_storage::MessageObjectKey::of(SAMPLE_MESSAGE);
+        assert!(
+            !compute
+                .message_storage
+                .object_path(instance_id, &key)
+                .try_exists()?
+        );
         let account_id: MailAccountId = access.mail_account_id.parse()?;
         let inbox = compute
             .databases
@@ -672,6 +674,19 @@ mod tests {
         assert!(
             matches!(outcome, AppendOutcome::Appended { .. }),
             "{outcome:?}"
+        );
+        let duplicate = append_with_limits(
+            &compute,
+            &access,
+            StorageLimits {
+                mail_account: Some(size * 2),
+                instance: Some(size),
+            },
+        )
+        .await?;
+        assert!(
+            matches!(duplicate, AppendOutcome::Appended { .. }),
+            "{duplicate:?}"
         );
         Ok(())
     }

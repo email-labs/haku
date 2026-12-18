@@ -20,8 +20,9 @@ use haku_storage::{
 
 use crate::{
     Compute,
-    delivery::{new_message, new_message_id, received_at},
+    delivery::{new_message_id, received_at},
     internal_error, internal_error_caused_by,
+    message_index::index_message,
 };
 
 /// Allows 100 recipients with every diagnostic field filled.
@@ -145,8 +146,7 @@ impl Compute {
                 original_subject: submission.original_subject.as_deref(),
                 delivery,
             });
-            let key = self
-                .message_storage
+            self.message_storage
                 .put(instance_id, &bytes)
                 .await
                 .map_err(|cause| {
@@ -154,7 +154,13 @@ impl Compute {
                 })?;
             let id: MessageId = new_message_id()?;
             let fingerprint = DeliveryFingerprint::of(&bytes);
-            notices.push((*position, new_message(id, key, fingerprint, &bytes, now)));
+            notices.push((
+                *position,
+                MessageDelivery {
+                    message: index_message(id, &bytes, now),
+                    fingerprint,
+                },
+            ));
         }
         Ok(notices)
     }

@@ -8,6 +8,7 @@ mod dkim;
 mod expiry;
 mod imap;
 mod jmap;
+mod message_index;
 mod outbox;
 mod required_records;
 mod routing;

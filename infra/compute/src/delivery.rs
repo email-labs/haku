@@ -24,13 +24,12 @@ use haku_contract::{
 use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::smtp::{TransmissionProtocol, received_header};
-use haku_storage::{
-    DeliveryFingerprint, InstanceId, MessageDelivery, MessageObjectKey, NewMessage,
-    RecipientStorageEstimate,
-};
-use mail_parser::MessageParser;
+use haku_storage::{DeliveryFingerprint, InstanceId, MessageDelivery, RecipientStorageEstimate};
 
-use crate::{Compute, internal_error, internal_error_caused_by, write_conflict_caused_by};
+use crate::{
+    Compute, internal_error, internal_error_caused_by, message_index::index_message,
+    write_conflict_caused_by,
+};
 
 /// Allows one address encoded as JSON.
 pub(crate) const CHECK_RECIPIENT_BODY_LIMIT: usize = 1024;
@@ -147,28 +146,30 @@ async fn deliver_at(
         received_at,
     );
     let message = build_message(received, &authentication_results, &message);
-    let message_object = MessageObjectKey::of(&message);
+    let mut delivery = MessageDelivery {
+        message: index_message(new_message_id()?, &message, received_at),
+        fingerprint,
+    };
     let mut stored_in: HashSet<InstanceId> = HashSet::new();
     let mut refusal = None;
-    for DeliveryRecipient {
-        instance_id,
-        address: recipient,
-        storage_limits,
-    } in &recipients
+    for (
+        index,
+        DeliveryRecipient {
+            instance_id,
+            address: recipient,
+            storage_limits,
+        },
+    ) in recipients.iter().enumerate()
     {
         let instance_id = InstanceId::from(*instance_id);
-        let new_message = new_message(
-            new_message_id()?,
-            message_object.clone(),
-            fingerprint.clone(),
-            &message,
-            received_at,
-        );
+        if index != 0 {
+            delivery.message.id = new_message_id()?;
+        }
         // A refusal is found before the Message Object is written, so a delivery refused for
         // every recipient leaves nothing behind. The guarded write below checks again.
         if let Some(scope) = compute
             .databases
-            .check_delivery_storage(instance_id, recipient, &new_message, *storage_limits)
+            .check_delivery_storage(instance_id, recipient, &delivery, *storage_limits)
             .await
             .map_err(|cause| internal_error_caused_by("cannot check storage limits", cause))?
         {
@@ -176,15 +177,7 @@ async fn deliver_at(
             continue;
         }
         store_message_object(compute, instance_id, &message, &mut stored_in).await?;
-        match store(
-            compute,
-            instance_id,
-            recipient,
-            &new_message,
-            *storage_limits,
-        )
-        .await
-        {
+        match store(compute, instance_id, recipient, &delivery, *storage_limits).await {
             Ok(()) => {}
             Err(DeliveryError::OverStorageQuota(scope)) => {
                 merge_storage_refusal(&mut refusal, scope);
@@ -198,32 +191,6 @@ async fn deliver_at(
 fn merge_storage_refusal(refusal: &mut Option<DeliveryError>, scope: StorageQuotaScope) {
     if scope == StorageQuotaScope::Instance || refusal.is_none() {
         *refusal = Some(DeliveryError::OverStorageQuota(scope));
-    }
-}
-
-/// The metadata of a Message Object about to be added to a Mail Account.
-pub(crate) fn new_message(
-    id: MessageId,
-    message_object: MessageObjectKey,
-    fingerprint: DeliveryFingerprint,
-    message: &[u8],
-    received_at: i64,
-) -> MessageDelivery {
-    let metadata = MessageMetadata::parse(message);
-    MessageDelivery {
-        message: NewMessage {
-            id,
-            message_object,
-            size: u64::try_from(message.len()).unwrap_or(u64::MAX),
-            received_at,
-            subject: metadata.subject,
-            header_message_id: metadata.message_id,
-            references: metadata.references,
-            headers: metadata.headers,
-            sent_date: metadata.sent_date,
-            imap_metadata: haku_protocol::imap::message_metadata(message),
-        },
-        fingerprint,
     }
 }
 
@@ -349,65 +316,6 @@ fn recipients(headers: &HeaderMap) -> Option<Vec<DeliveryRecipient>> {
     parse_recipients(headers.get(RECIPIENTS_HEADER)?.to_str().ok()?)
 }
 
-/// The headers and metadata extracted from a stored RFC 5322 message.
-#[derive(Debug, Default, Eq, PartialEq)]
-pub(crate) struct MessageMetadata {
-    pub(crate) subject: Option<String>,
-    pub(crate) message_id: Option<String>,
-    pub(crate) references: Vec<String>,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) sent_date: Option<String>,
-}
-
-impl MessageMetadata {
-    pub(crate) fn parse(message: &[u8]) -> Self {
-        let Some(parsed) = MessageParser::new().parse_headers(message) else {
-            return Self::default();
-        };
-        let mut references: Vec<String> = Vec::new();
-        for id in parsed
-            .in_reply_to()
-            .iter()
-            .flat_map(mail_parser::TextList::iter)
-            .chain(
-                parsed
-                    .references()
-                    .iter()
-                    .flat_map(mail_parser::TextList::iter),
-            )
-        {
-            if !references.iter().any(|known| known == id) {
-                references.push(id.to_owned());
-            }
-        }
-        let headers = parsed
-            .headers()
-            .iter()
-            .map(|header| {
-                let name = header.name().as_str().to_ascii_lowercase();
-                let value = header
-                    .parse_as(mail_parser::HeaderForm::Text)
-                    .value()
-                    .as_text()
-                    .unwrap_or_default()
-                    .to_owned();
-                (name, value)
-            })
-            .collect();
-        let sent_date = parsed
-            .date()
-            .filter(mail_parser::DateTime::is_valid)
-            .map(|date| format!("{:04}-{:02}-{:02}", date.year, date.month, date.day));
-        Self {
-            subject: parsed.subject().map(str::to_owned),
-            message_id: parsed.message_id().map(str::to_owned),
-            references,
-            headers,
-            sent_date,
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{
@@ -435,9 +343,7 @@ pub(crate) mod tests {
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::broadcast;
 
-    use super::{
-        DeliveryError, MessageMetadata, SmtpDetails, deliver_at, deliver_message, recipients,
-    };
+    use super::{DeliveryError, SmtpDetails, deliver_at, deliver_message, recipients};
     use crate::{Compute, access};
 
     const INSTANCE: u128 = 7;
@@ -478,7 +384,7 @@ pub(crate) mod tests {
         Ok((dir, compute))
     }
 
-    async fn create_mail_account(
+    pub(crate) async fn create_mail_account(
         compute: &Compute,
         address: &str,
     ) -> anyhow::Result<MailAccountAccess> {
@@ -498,7 +404,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn delivery_headers(
+    pub(crate) fn delivery_headers(
         recipients: &[&str],
         client_ip: &str,
         helo: &str,
@@ -592,23 +498,6 @@ pub(crate) mod tests {
         headers.insert(RECEIVED_WITH_HEADER, HeaderValue::from_static("ESMTPS"));
         headers.insert(CLIENT_IP_HEADER, HeaderValue::from_static("not an ip"));
         assert!(SmtpDetails::from_headers(&headers).is_none());
-    }
-
-    #[test]
-    fn threading_headers_collect_reply_references_once() {
-        let headers = MessageMetadata::parse(
-            b"Subject: =?utf-8?q?Re:_caf=C3=A9?=\r\nMessage-ID: <3@example.test>\r\n\
-              In-Reply-To: <2@example.test>\r\n\
-              References: <1@example.test> <2@example.test>\r\n\r\nbody\r\n",
-        );
-        assert_eq!(headers.subject.as_deref(), Some("Re: café"));
-        assert_eq!(headers.message_id.as_deref(), Some("3@example.test"));
-        assert_eq!(headers.references, ["2@example.test", "1@example.test"]);
-    }
-
-    #[test]
-    fn message_without_headers_has_no_threading_keys() {
-        assert_eq!(MessageMetadata::parse(b""), MessageMetadata::default());
     }
 
     #[test]
@@ -1084,13 +973,14 @@ pub(crate) mod tests {
                 .create_mail_account(instance, address, "hash")
                 .await?;
             let bytes = b"Subject: quota test\r\n\r\nBody\r\n";
-            let message = crate::delivery::new_message(
-                uuid::Uuid::from_u128(2).into(),
-                haku_storage::MessageObjectKey::of(bytes),
-                haku_storage::DeliveryFingerprint::of(bytes),
-                bytes,
-                1_796_589_121,
-            );
+            let message = haku_storage::MessageDelivery {
+                message: crate::message_index::index_message(
+                    uuid::Uuid::from_u128(2).into(),
+                    bytes,
+                    1_796_589_121,
+                ),
+                fingerprint: haku_storage::DeliveryFingerprint::of(bytes),
+            };
             compute
                 .databases
                 .deliver_message(instance, address, &message, StorageLimits::default())

@@ -4,7 +4,7 @@ mod draft;
 
 use std::{collections::HashMap, fmt::Display};
 
-use haku_core::message::MessageId;
+use haku_core::{message::MessageId, storage_quota::StorageLimits};
 use haku_protocol::jmap::{
     email::{part_content, split_blob_id},
     query::utc_date,
@@ -20,11 +20,12 @@ use haku_protocol::jmap::{
 use haku_storage::{
     CreateMailboxInput, EmailImportFailure, EmailPatchInput, EmailSetFailure, EmailSetRequest,
     ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest, MessageObjectKey,
-    NewMessage, UpdateEmailInput, UpdateMailboxInput,
+    UpdateEmailInput, UpdateMailboxInput,
 };
 use serde_json::{Map, Value, json};
 
 use super::{Reader, server_fail, server_fail_caused_by};
+use crate::message_index::index_message;
 
 impl Reader<'_> {
     pub(super) async fn write_call(
@@ -157,8 +158,14 @@ impl Reader<'_> {
             .check_if_in_state(arguments.if_in_state.as_deref())
             .await?;
 
+        let draft_requests = arguments.create.unwrap_or_default();
+        let storage_limits = self
+            .creation_storage_limits(!draft_requests.is_empty())
+            .await?;
+        let now = crate::delivery::received_at()
+            .ok_or_else(|| server_fail("system clock is before the Unix epoch"))?;
         let (drafts, mut not_created) = self
-            .prepare_drafts(arguments.create.unwrap_or_default(), created_ids)
+            .prepare_drafts(draft_requests, created_ids, storage_limits, now)
             .await?;
 
         let mut not_updated = Map::new();
@@ -189,11 +196,6 @@ impl Reader<'_> {
             updates: update_inputs,
             destroys,
         };
-        let storage_limits = self
-            .creation_storage_limits(!request.creates.is_empty())
-            .await?;
-        let now = crate::delivery::received_at()
-            .ok_or_else(|| server_fail("system clock is before the Unix epoch"))?;
         let result = self
             .databases
             .set_emails(
@@ -253,16 +255,18 @@ impl Reader<'_> {
         let now = crate::delivery::received_at()
             .ok_or_else(|| server_fail("system clock is before the Unix epoch"))?;
 
+        let storage_limits = self
+            .creation_storage_limits(!arguments.emails.is_empty())
+            .await?;
         let mut not_created = Map::new();
         let mut inputs = Vec::new();
         for (creation_id, raw_item) in arguments.emails {
             let item = self
-                .prepare_import(&creation_id, &raw_item, created_ids, now)
+                .prepare_import(&creation_id, &raw_item, created_ids, storage_limits, now)
                 .await;
             collect_prepared(&mut inputs, &mut not_created, creation_id, item)?;
         }
 
-        let storage_limits = self.creation_storage_limits(!inputs.is_empty()).await?;
         let result = self
             .databases
             .import_emails(
@@ -294,9 +298,9 @@ impl Reader<'_> {
     async fn creation_storage_limits(
         &self,
         has_creates: bool,
-    ) -> Result<haku_core::storage_quota::StorageLimits, MethodError> {
+    ) -> Result<StorageLimits, MethodError> {
         if !has_creates {
-            return Ok(haku_core::storage_quota::StorageLimits::default());
+            return Ok(StorageLimits::default());
         }
         self.storage_quotas
             .limits_by_id(self.databases, self.instance_id, self.mail_account_id)
@@ -309,6 +313,7 @@ impl Reader<'_> {
         creation_id: &str,
         raw_item: &Value,
         created_ids: &Map<String, Value>,
+        storage_limits: StorageLimits,
         now: i64,
     ) -> Result<ImportEmailInput, ImportPrepError> {
         let parsed = parse_email_import(raw_item).map_err(ImportPrepError::Item)?;
@@ -351,60 +356,54 @@ impl Reader<'_> {
             .map_err(|cause| {
                 ImportPrepError::Method(server_fail_caused_by("cannot read blob", cause))
             })?;
-        let (raw_bytes, stored_key) = if let Some(part_id) = part {
-            let extracted = part_content(&stored_bytes, part_id).ok_or_else(|| {
+        let raw_bytes = if let Some(part_id) = part {
+            part_content(&stored_bytes, part_id).ok_or_else(|| {
                 ImportPrepError::Item(SetError::invalid_properties(
                     ["blobId"],
                     "blob part not found",
                 ))
-            })?;
-            let new_key = self
-                .message_storage
-                .put(self.instance_id, &extracted)
-                .await
-                .map_err(|cause| {
-                    ImportPrepError::Method(server_fail_caused_by(
-                        "cannot store extracted message",
-                        cause,
-                    ))
-                })?;
-            (extracted, new_key)
+            })?
         } else {
-            (stored_bytes, key)
+            stored_bytes
         };
 
-        let parsed_email = mail_parser::MessageParser::new().parse(&raw_bytes);
-        if parsed_email
-            .as_ref()
-            .is_none_or(|msg| msg.headers().is_empty())
-        {
+        let message = index_message(
+            assigned_email_id()?,
+            &raw_bytes,
+            parsed.received_at.unwrap_or(now),
+        );
+        if message.headers.is_empty() {
             return Err(ImportPrepError::Item(SetError::invalid_email(
                 "blob is not a valid RFC 5322 message",
             )));
         }
-
-        Ok(email_input(
-            creation_id,
-            assigned_email_id()?,
-            stored_key,
-            &raw_bytes,
+        let input = ImportEmailInput {
+            message,
+            creation_id: creation_id.to_owned(),
             mailbox_ids,
-            parsed.keywords,
-            parsed.received_at.unwrap_or(now),
-        ))
+            keywords: parsed.keywords,
+        };
+        // A whole blob is already stored. Only a decoded part needs a new object.
+        if part.is_some() {
+            self.store_created_object(&input, &raw_bytes, storage_limits, now)
+                .await?;
+        }
+        Ok(input)
     }
 
     async fn prepare_drafts(
         &self,
         creates: Map<String, Value>,
         created_ids: &Map<String, Value>,
+        storage_limits: StorageLimits,
+        now: i64,
     ) -> Result<(Vec<ImportEmailInput>, Map<String, Value>), MethodError> {
-        let now = crate::delivery::received_at()
-            .ok_or_else(|| server_fail("system clock is before the Unix epoch"))?;
         let mut inputs = Vec::new();
         let mut failures = Map::new();
         for (key, value) in creates {
-            let item = self.prepare_draft(&key, value, created_ids, now).await;
+            let item = self
+                .prepare_draft(&key, value, created_ids, storage_limits, now)
+                .await;
             collect_prepared(&mut inputs, &mut failures, key, item)?;
         }
         Ok((inputs, failures))
@@ -415,6 +414,7 @@ impl Reader<'_> {
         creation_id: &str,
         value: Value,
         created_ids: &Map<String, Value>,
+        storage_limits: StorageLimits,
         now: i64,
     ) -> Result<ImportEmailInput, ImportPrepError> {
         let draft: draft::Draft = serde_json::from_value(value).map_err(|_invalid| {
@@ -436,22 +436,62 @@ impl Reader<'_> {
         let received_at = draft.received_at(now)?;
         let assigned_id = assigned_email_id()?;
         let raw_bytes = Box::pin(draft.compose(self, assigned_id, now)).await?;
-        let stored_key = self
-            .message_storage
-            .put(self.instance_id, &raw_bytes)
-            .await
-            .map_err(|cause| {
-                ImportPrepError::Method(server_fail_caused_by("cannot store draft", cause))
-            })?;
-        Ok(email_input(
-            creation_id,
-            assigned_id,
-            stored_key,
-            &raw_bytes,
+        let input = ImportEmailInput {
+            message: index_message(assigned_id, &raw_bytes, received_at),
+            creation_id: creation_id.to_owned(),
             mailbox_ids,
             keywords,
-            received_at,
-        ))
+        };
+        self.store_created_object(&input, &raw_bytes, storage_limits, now)
+            .await?;
+        Ok(input)
+    }
+
+    async fn store_created_object(
+        &self,
+        input: &ImportEmailInput,
+        bytes: &[u8],
+        storage_limits: StorageLimits,
+        now: i64,
+    ) -> Result<(), ImportPrepError> {
+        if let Some(scope) = self
+            .databases
+            .check_message_storage(
+                self.instance_id,
+                self.mail_account_id,
+                &input.message,
+                storage_limits,
+                now,
+            )
+            .await
+            .map_err(|cause| {
+                ImportPrepError::Method(server_fail_caused_by("cannot check storage limits", cause))
+            })?
+        {
+            // Preserve the guarded write's precedence for unknown Mailboxes.
+            let mailboxes = self
+                .databases
+                .mailboxes(self.instance_id, self.mail_account_id)
+                .await
+                .map_err(|cause| {
+                    ImportPrepError::Method(server_fail_caused_by("cannot read mailboxes", cause))
+                })?;
+            if let Some(missing) = input
+                .mailbox_ids
+                .iter()
+                .find(|id| !mailboxes.mailboxes.iter().any(|mailbox| mailbox.id == **id))
+            {
+                return Err(ImportPrepError::Item(unknown_mailbox(missing)));
+            }
+            return Err(ImportPrepError::Item(crate::jmap::over_quota(scope)));
+        }
+        self.message_storage
+            .put(self.instance_id, bytes)
+            .await
+            .map_err(|cause| {
+                ImportPrepError::Method(server_fail_caused_by("cannot store message object", cause))
+            })?;
+        Ok(())
     }
 
     pub(super) fn check_set_size(&self, count: usize) -> Result<(), MethodError> {
@@ -508,35 +548,6 @@ fn assigned_email_id() -> Result<MessageId, ImportPrepError> {
         })
 }
 
-fn email_input(
-    creation_id: &str,
-    id: MessageId,
-    message_object: MessageObjectKey,
-    bytes: &[u8],
-    mailbox_ids: Vec<String>,
-    keywords: Vec<String>,
-    received_at: i64,
-) -> ImportEmailInput {
-    let metadata = crate::delivery::MessageMetadata::parse(bytes);
-    ImportEmailInput {
-        message: NewMessage {
-            id,
-            message_object,
-            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            received_at,
-            subject: metadata.subject,
-            header_message_id: metadata.message_id,
-            references: metadata.references,
-            headers: metadata.headers,
-            sent_date: metadata.sent_date,
-            imap_metadata: haku_protocol::imap::message_metadata(bytes),
-        },
-        creation_id: creation_id.to_owned(),
-        mailbox_ids,
-        keywords,
-    }
-}
-
 fn collect_prepared(
     inputs: &mut Vec<ImportEmailInput>,
     failures: &mut Map<String, Value>,
@@ -583,13 +594,15 @@ fn record_creation_failures(
 ) {
     for (id, failure) in rejected {
         let error = match failure {
-            EmailImportFailure::UnknownMailbox(id) => {
-                SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
-            }
+            EmailImportFailure::UnknownMailbox(id) => unknown_mailbox(&id),
             EmailImportFailure::OverStorageQuota(scope) => crate::jmap::over_quota(scope),
         };
         insert_set_error(failures, id, &error);
     }
+}
+
+fn unknown_mailbox(id: &str) -> SetError {
+    SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
 }
 
 fn prepare_mailbox_creates(
@@ -794,9 +807,7 @@ fn email_failure_to_set_error(failure: &EmailSetFailure) -> SetError {
             ["mailboxIds"],
             "email must belong to at least one mailbox",
         ),
-        EmailSetFailure::UnknownMailbox(id) => {
-            SetError::invalid_properties(["mailboxIds"], format!("mailbox {id} does not exist"))
-        }
+        EmailSetFailure::UnknownMailbox(id) => unknown_mailbox(id),
     }
 }
 

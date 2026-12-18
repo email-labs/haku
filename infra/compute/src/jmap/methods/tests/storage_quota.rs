@@ -163,3 +163,104 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
     assert_eq!(replies[1][1]["list"][0]["hardLimit"], 500);
     Ok(())
 }
+
+#[tokio::test]
+async fn refused_drafts_and_extracted_imports_leave_no_message_objects() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use haku_core::storage_quota::StorageLimits;
+    use haku_protocol::jmap::email::part_blob_id;
+    use haku_storage::MessageObjectKey;
+
+    let fixture = Fixture::new().await?;
+    let account = fixture.account();
+    let mailbox = fixture
+        .databases
+        .mailboxes(instance(), &fixture.mail_account_id)
+        .await?
+        .mailboxes
+        .remove(0)
+        .id;
+    let embedded = b"Subject: Attached Message\r\n\r\nHello\r\n";
+    let parent = format!(
+        "Subject: Parent\r\nContent-Type: application/octet-stream\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+        STANDARD.encode(embedded),
+    );
+    let parent_key = fixture
+        .message_storage
+        .put(instance(), parent.as_bytes())
+        .await?;
+    fixture
+        .databases
+        .deliver_message(
+            instance(),
+            &address()?,
+            &haku_storage::MessageDelivery {
+                message: crate::message_index::index_message(
+                    uuid::Uuid::from_u128(1).into(),
+                    parent.as_bytes(),
+                    1,
+                ),
+                fingerprint: haku_storage::DeliveryFingerprint::of(parent.as_bytes()),
+            },
+            StorageLimits::default(),
+        )
+        .await?
+        .context("parent delivered")?;
+    let parent_path = fixture.message_storage.object_path(instance(), &parent_key);
+    let object_dir = parent_path.parent().context("message object directory")?;
+    let blob_id = part_blob_id(parent_key.as_str(), 0);
+
+    let calls = json!([
+        ["Email/import", {"accountId": account, "emails": {
+            "part": {"blobId": blob_id, "mailboxIds": {mailbox.clone(): true}}
+        }}, "import"],
+        ["Email/set", {"accountId": account, "create": {
+            "draft": {"mailboxIds": {mailbox: true}, "subject": "Draft"}
+        }}, "draft"]
+    ]);
+
+    let size = u64::try_from(parent.len())?;
+    for (limits, detail) in [
+        (
+            StorageLimits {
+                mail_account: Some(size),
+                instance: None,
+            },
+            "The mail account's storage is full",
+        ),
+        (
+            StorageLimits {
+                mail_account: None,
+                instance: Some(size),
+            },
+            "The organization's storage is full",
+        ),
+    ] {
+        fixture
+            .storage_quotas
+            .set_limits(instance(), &address()?, limits)?;
+        let responses = fixture.request(calls.clone()).await?;
+        for (response, id) in responses.iter().zip(["part", "draft"]) {
+            assert_eq!(
+                response[1]["notCreated"][id]["type"], "overQuota",
+                "{response}"
+            );
+            assert_eq!(response[1]["notCreated"][id]["description"], detail);
+        }
+        let objects = std::fs::read_dir(object_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].path(), parent_path);
+    }
+
+    fixture
+        .storage_quotas
+        .set_limits(instance(), &address()?, StorageLimits::default())?;
+    let accepted = fixture.request(calls).await?;
+    assert_eq!(
+        accepted[0][1]["created"]["part"]["blobId"],
+        MessageObjectKey::of(embedded).as_str()
+    );
+    assert!(accepted[1][1]["created"]["draft"]["blobId"].is_string());
+    Ok(())
+}

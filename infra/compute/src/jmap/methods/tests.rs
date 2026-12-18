@@ -594,7 +594,7 @@ async fn client_creates_a_seven_bit_draft_and_reads_its_identity() -> Result<()>
                 ["Email/set", {
                     "accountId": account,
                     "create": {"draft": {
-                        "mailboxIds": {mailbox: true},
+                        "mailboxIds": {mailbox.as_str(): true},
                         "keywords": {"$draft": true},
                         "from": [{"email": "reader@example.test", "name": "Éditeur"}],
                         "bcc": [{"email": "blind@example.net"}],
@@ -627,7 +627,108 @@ async fn client_creates_a_seven_bit_draft_and_reads_its_identity() -> Result<()>
         Some("Ça marche.")
     );
     assert!(email.bcc().is_some());
+    assert_shared_message_metadata(&fixture, &mailbox, &blob, raw).await?;
     Ok(())
+}
+
+async fn assert_shared_message_metadata(
+    fixture: &Fixture,
+    mailbox: &str,
+    blob: &haku_storage::MessageObjectKey,
+    raw: Vec<u8>,
+) -> Result<()> {
+    fixture.storage_quotas.set_limits(
+        instance(),
+        &address()?,
+        StorageLimits {
+            mail_account: None,
+            instance: Some(u64::try_from(raw.len())?),
+        },
+    )?;
+    let imported = fixture
+        .request(json!([
+            ["Email/import", {"accountId": fixture.account(), "emails": {
+                "same": {"blobId": blob.as_str(), "mailboxIds": {mailbox: true}}
+            }}, "import"]
+        ]))
+        .await?;
+    assert_eq!(imported[0][1]["created"]["same"]["blobId"], blob.as_str());
+    let jmap = fixture
+        .databases
+        .mailbox_contents(instance(), &fixture.mail_account_id, "INBOX")
+        .await?
+        .context("JMAP INBOX")?;
+    assert_eq!(jmap.messages.len(), 2);
+
+    let inbox = append_and_deliver(raw).await?;
+    assert_eq!(inbox.messages.len(), 2);
+    let draft = &jmap.messages[0];
+    for entry in [&jmap.messages[1], &inbox.messages[0], &inbox.messages[1]] {
+        assert_eq!(entry.envelope, draft.envelope);
+        assert_eq!(entry.body_structure, draft.body_structure);
+    }
+    assert!(draft.envelope.is_some());
+    assert!(draft.body_structure.is_some());
+    assert_eq!(inbox.messages[0].received_at, 1);
+    // SMTP adds trace headers and takes the server's receipt time.
+    assert!(inbox.messages[1].size > draft.size);
+    assert!(inbox.messages[1].received_at > inbox.messages[0].received_at);
+    Ok(())
+}
+
+async fn append_and_deliver(raw: Vec<u8>) -> Result<haku_core::imap::MailboxContents> {
+    use axum::{
+        body::Body,
+        extract::State,
+        http::{HeaderMap, HeaderValue, StatusCode},
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use haku_contract::{APPEND_REQUEST_HEADER, AppendMessageRequest};
+    use haku_core::imap::AppendOutcome;
+    use std::sync::Arc;
+
+    let (_directory, compute) = crate::delivery::tests::test_compute(1024 * 1024).await?;
+    let address = address()?;
+    let access = crate::delivery::tests::create_mail_account(&compute, address.as_str()).await?;
+    let (instance_id, id) = crate::access::parse_access(&access)
+        .map_err(|status| anyhow::anyhow!("invalid test Mail Account access: {status}"))?;
+    let request = AppendMessageRequest {
+        mail_account: access,
+        mailbox_name: "INBOX".to_owned(),
+        received_at: Some(1),
+        deleted: false,
+        keywords: Vec::new(),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        APPEND_REQUEST_HEADER,
+        HeaderValue::from_str(&STANDARD.encode(serde_json::to_vec(&request)?))?,
+    );
+    let appended = crate::imap::append_message(
+        State(Arc::clone(&compute)),
+        headers,
+        Body::from(raw.clone()),
+    )
+    .await
+    .map_err(|status| anyhow::anyhow!("APPEND failed: {status}"))?;
+    assert!(matches!(appended.0, AppendOutcome::Appended { .. }));
+
+    let headers = crate::delivery::tests::delivery_headers(
+        &[address.as_str()],
+        "192.0.2.1",
+        "client.example",
+        "SMTP",
+    )?;
+    let delivered =
+        crate::delivery::deliver_message(State(Arc::clone(&compute)), headers, Body::from(raw))
+            .await
+            .map_err(|error| anyhow::anyhow!("SMTP failed: {error:?}"))?;
+    assert_eq!(delivered, StatusCode::NO_CONTENT);
+    compute
+        .databases
+        .mailbox_contents(instance_id, &id, "INBOX")
+        .await?
+        .context("SMTP and IMAP INBOX")
 }
 
 #[tokio::test]
