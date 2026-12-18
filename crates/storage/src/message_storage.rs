@@ -77,7 +77,7 @@ pub struct MessageStorage {
     next_partial: AtomicU64,
 }
 
-/// A message object could not be written or read.
+/// A message object could not be written, read or removed.
 #[derive(Debug, thiserror::Error)]
 #[error("message storage failed")]
 pub struct MessageStorageError(#[from] std::io::Error);
@@ -169,6 +169,25 @@ impl MessageStorage {
         Ok(fs::read(self.object_path(instance_id, key)).await?)
     }
 
+    /// Removes a Message Object of the Instance durably.
+    ///
+    /// An object that is already missing counts as removed. The caller ensures
+    /// that nothing refers to the object any more.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object cannot be removed or its removal cannot be flushed.
+    pub async fn remove(
+        &self,
+        instance_id: InstanceId,
+        key: &MessageObjectKey,
+    ) -> Result<(), MessageStorageError> {
+        missing_is_ok(fs::remove_file(self.object_path(instance_id, key)).await)?;
+        // A missing object may have been unlinked by a removal that has not been flushed yet.
+        missing_is_ok(sync_directory(&self.instance_directory(instance_id)).await)?;
+        Ok(())
+    }
+
     /// Locates a validated Message Object within the given Instance's storage.
     #[must_use]
     pub fn object_path(&self, instance_id: InstanceId, key: &MessageObjectKey) -> PathBuf {
@@ -180,7 +199,15 @@ impl MessageStorage {
     }
 }
 
-/// Flushes a directory so a rename or new entry in it survives a crash.
+/// Flushes a directory so a rename, new entry or removal in it survives a crash.
 async fn sync_directory(directory: &Path) -> std::io::Result<()> {
     fs::File::open(directory).await?.sync_all().await
+}
+
+/// Accepts the absence of the file or directory an operation names.
+fn missing_is_ok(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }

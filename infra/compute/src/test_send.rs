@@ -1,6 +1,6 @@
 //! Prepares, queues and releases isolated Test Send Message Objects.
 
-use std::{io::ErrorKind, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Json,
@@ -174,12 +174,12 @@ pub(crate) async fn release(
         .await
         .map_err(|error| registry_error(&error))?;
     if let Some((instance, key)) = object {
-        let path = compute.test_message_storage.object_path(
-            instance.into(),
-            &key.parse()
-                .map_err(|error| internal_error_caused_by("invalid Test Send object key", error))?,
-        );
-        remove_object(&path)
+        let key = key
+            .parse()
+            .map_err(|error| internal_error_caused_by("invalid Test Send object key", error))?;
+        compute
+            .test_message_storage
+            .remove(instance.into(), &key)
             .await
             .map_err(|error| internal_error_caused_by("cannot release Test Send object", error))?;
         producer::clear_object(&compute.registry, test_id, instance)
@@ -187,22 +187,6 @@ pub(crate) async fn release(
             .map_err(|error| registry_error(&error))?;
     }
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn remove_object(path: &std::path::Path) -> std::io::Result<()> {
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let directory = path
-        .parent()
-        .expect("a Message Object has an Instance directory");
-    match tokio::fs::File::open(directory).await {
-        Ok(directory) => directory.sync_all().await,
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 fn registry_error(error: &JobRegistryError) -> StatusCode {
