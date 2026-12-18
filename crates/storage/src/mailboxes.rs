@@ -1,44 +1,13 @@
 //! Reading a mail account's credential, mailboxes and their messages.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroU32};
 
-use haku_core::message::Uid;
+use haku_core::{
+    imap::{MailboxContents, MailboxMessage},
+    message::Uid,
+};
 
 use crate::{InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey};
-
-/// A mailbox and its messages at one moment.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MailboxContents {
-    /// The mailbox's stable ID.
-    pub id: String,
-    /// The IMAP UIDVALIDITY of the mailbox.
-    pub uid_validity: u32,
-    /// The UID the next message will get.
-    pub uid_next: u32,
-    /// The persisted change counter of the mail account at this snapshot.
-    pub change_counter: u64,
-    /// The messages in ascending UID order.
-    pub messages: Vec<MailboxEntry>,
-}
-
-/// One message in a mailbox.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MailboxEntry {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Size of the message object in octets.
-    pub size: u64,
-    /// When the message was received, in seconds since the Unix epoch.
-    pub received_at: i64,
-    /// Whether the message carries `\Deleted` in this mailbox.
-    pub deleted: bool,
-    /// Keywords stored on this message (e.g. `$seen`, `$flagged`).
-    pub keywords: Vec<String>,
-    /// Encoded IMAP envelope, if available.
-    pub envelope: Option<Vec<u8>>,
-    /// Encoded IMAP body structure, if available.
-    pub body_structure: Option<Vec<u8>>,
-}
 
 /// A mailbox could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +62,8 @@ impl InstanceDatabases {
         else {
             return Ok(None);
         };
+        let uid_validity = decode_nonzero(uid_validity)?.into();
+        let uid_next = decode_nonzero(uid_next)?.into();
         let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool, Option<Vec<u8>>, Option<Vec<u8>>)>(
             "SELECT mm.message_id, mm.uid, m.size, m.received_at, mm.deleted != 0, m.imap_envelope, m.imap_body_structure
              FROM mailbox_messages mm JOIN messages m ON m.id = mm.message_id
@@ -123,11 +94,8 @@ impl InstanceDatabases {
             .into_iter()
             .map(
                 |(message_id, uid, size, received_at, deleted, envelope, body_structure)| {
-                    Ok(MailboxEntry {
-                        uid: u32::try_from(uid)
-                            .ok()
-                            .and_then(Uid::new)
-                            .ok_or_else(invalid)?,
+                    Ok(MailboxMessage {
+                        uid: Uid::from(decode_nonzero(uid)?),
                         size: u64::try_from(size).map_err(|_size_error| invalid())?,
                         received_at,
                         deleted,
@@ -140,8 +108,8 @@ impl InstanceDatabases {
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
         Ok(Some(MailboxContents {
             id,
-            uid_validity: u32::try_from(uid_validity).map_err(|_uid_error| invalid())?,
-            uid_next: u32::try_from(uid_next).map_err(|_uid_error| invalid())?,
+            uid_validity,
+            uid_next,
             change_counter: u64::try_from(change_counter).map_err(|_invalid| invalid())?,
             messages,
         }))
@@ -208,4 +176,11 @@ pub(crate) async fn next_uid_validity(
     }
     *last_uid_validity = next;
     Ok(Some(next))
+}
+
+pub(crate) fn decode_nonzero(value: i64) -> Result<NonZeroU32, sqlx::Error> {
+    u32::try_from(value)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or_else(invalid)
 }

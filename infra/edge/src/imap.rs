@@ -5,8 +5,8 @@ use std::{net::IpAddr, time::Duration};
 use haku_contract::MailAccountAccess;
 use haku_core::imap::FlagUpdateMode;
 use haku_protocol::imap::{
-    AppendResult, Authentication, Credentials, Event, ExpungeResult, FetchRequest, MailboxRead,
-    SearchResult, Session, StoreRequest, StoreResult, TransferResult,
+    Authentication, Credentials, Event, FetchRequest, MailboxRead, SearchResult, Session,
+    StoreRequest,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -305,11 +305,11 @@ fn reject_without_access(event: &Event, session: &mut Session) {
         | Event::SubscribeMailbox { .. } => {
             session.mailbox_mutated(None);
         }
-        Event::StoreFlags(_) => session.flags_stored(StoreResult::Unavailable),
-        Event::CopyMessages(_) => session.messages_copied(TransferResult::Unavailable),
-        Event::MoveMessages(_) => session.messages_moved(TransferResult::Unavailable),
-        Event::ExpungeMailbox(_) => session.mailbox_expunged(ExpungeResult::Unavailable),
-        Event::AppendMessage(_) => session.message_appended(AppendResult::Unavailable),
+        Event::StoreFlags(_) => session.flags_stored(None),
+        Event::CopyMessages(_) => session.messages_copied(None),
+        Event::MoveMessages(_) => session.messages_moved(None),
+        Event::ExpungeMailbox(_) => session.mailbox_expunged(None),
+        Event::AppendMessage(_) => session.message_appended(None),
         Event::SearchMailbox(_) => session.mailbox_searched(SearchResult::Unavailable),
         Event::Reply(_) | Event::Authenticate(_) | Event::StartTls | Event::Close => {}
     }
@@ -388,8 +388,8 @@ where
         keywords: vec![String::from("$seen")],
     };
     match compute.store_flags(access, &store).await {
-        StoreResult::Completed { change_counter, .. } => Ok(Some(Some(change_counter))),
-        StoreResult::NotFound | StoreResult::Unavailable => Ok(None),
+        Some(outcome) if outcome.found => Ok(Some(Some(outcome.change_counter))),
+        Some(_) | None => Ok(None),
     }
 }
 
@@ -399,25 +399,28 @@ mod tests {
         Json, Router,
         body::to_bytes,
         http::{HeaderMap, StatusCode},
+        response::IntoResponse,
         routing::post,
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use haku_contract::{
         APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AUTHENTICATE_MAIL_ACCOUNT_PATH,
-        AppendMessageRequest, AppendOutcome, AuthenticateMailAccountRequest,
-        AuthenticateMailAccountResponse, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
-        CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH,
-        ExpungeMailboxRequest, ExpungeMailboxResponse, LIST_MAILBOXES_PATH,
+        AppendMessageRequest, AuthenticateMailAccountRequest, AuthenticateMailAccountResponse,
+        COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH,
+        DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, LIST_MAILBOXES_PATH,
         LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
         ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
         MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
-        MailboxContents, MailboxMessage, MailboxMutationResponse, READ_MAILBOX_PATH,
-        READ_MESSAGE_PATH, RENAME_MAILBOX_PATH, ReadMailboxRequest, ReadMailboxResponse,
-        ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH,
-        SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest,
-        StoreFlagsResponse, SubscribeMailboxRequest, TransferMessagesRequest, TransferOutcome,
+        MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH, RENAME_MAILBOX_PATH,
+        ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest, RenameMailboxRequest,
+        SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
+        SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
     };
-    use haku_core::imap::{MailboxMutationOutcome, StoredMessageFlags, SubscribedMailbox};
+    use haku_core::imap::{
+        AppendOutcome, ExpungeOutcome, MailboxContents, MailboxMessage, MailboxMutationOutcome,
+        StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
+    };
+    use haku_core::message::{Uid, UidValidity};
     use secrecy::{ExposeSecret, SecretString};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -474,8 +477,9 @@ mod tests {
                     Json(ReadMailboxResponse {
                         mailbox: (request.name == "INBOX").then(|| MailboxContents {
                             id: "inbox".to_owned(),
-                            uid_validity: 7,
-                            uid_next: 2,
+                            uid_validity: UidValidity::new(7)
+                                .expect("fixture UID field is non-zero"),
+                            uid_next: Uid::new(2).expect("fixture UID field is non-zero"),
                             change_counter: 1,
                             messages: vec![MailboxMessage {
                                 envelope: None,
@@ -667,6 +671,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn zero_uid_fields_from_compute_are_temporary_failures() -> anyhow::Result<()> {
+        let router = fake_organise_base()
+            .route(
+                COPY_MESSAGES_PATH,
+                post(|| async {
+                    r#"{"completed":{"destination_uid_validity":0,"source_uids":[1],"destination_uids":[2],"change_counter":42}}"#
+                }),
+            )
+            .route(
+                APPEND_MESSAGE_PATH,
+                post(|| async {
+                    r#"{"appended":{"uid_validity":0,"uid":2,"change_counter":42,"size":3,"received_at":0,"deleted":false,"keywords":[],"imap_metadata":{"envelope":[],"body_structure":[]}}}"#
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let output = converse(
+            Compute::new(url, SecretString::from("0".repeat(64))),
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT Broken\r\n\
+             c SELECT INBOX\r\n\
+             d COPY 1 Archive\r\n\
+             e APPEND INBOX {3}\r\nabc\r\n\
+             f LOGOUT\r\n",
+        )
+        .await?;
+        assert!(
+            output.contains("c OK [READ-WRITE] SELECT completed"),
+            "{output}"
+        );
+        for tag in ["b", "d", "e"] {
+            let reply =
+                format!("{tag} NO [UNAVAILABLE] Mail data is unavailable, try again later\r\n");
+            assert!(output.contains(&reply), "{output}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn failed_mailbox_changes_are_temporary_failures() -> anyhow::Result<()> {
         // This stand-in serves no Mailbox changes, so each call to it fails.
         let output = converse(
@@ -712,12 +756,18 @@ mod tests {
             )
             .route(
                 READ_MAILBOX_PATH,
-                post(|Json(_request): Json<ReadMailboxRequest>| async move {
+                post(|Json(request): Json<ReadMailboxRequest>| async move {
+                    if request.name == "Broken" {
+                        return r#"{"mailbox":{"id":"broken","uid_validity":7,"uid_next":0,"change_counter":1,"messages":[]}}"#
+                            .into_response();
+                    }
                     Json(ReadMailboxResponse {
                         mailbox: Some(MailboxContents {
                             id: "inbox".to_owned(),
-                            uid_validity: 7,
-                            uid_next: 2,
+                            uid_validity: UidValidity::new(7)
+                                .expect("fixture UID field is non-zero"),
+                            uid_next: Uid::new(2)
+                                .expect("fixture UID field is non-zero"),
                             change_counter: 1,
                             messages: vec![MailboxMessage {
                                 envelope: None,
@@ -729,7 +779,7 @@ mod tests {
                                 keywords: Vec::new(),
                             }],
                         }),
-                    })
+                    }).into_response()
                 }),
             )
             .route(
@@ -794,7 +844,7 @@ mod tests {
             .route(
                 STORE_FLAGS_PATH,
                 post(|Json(request): Json<StoreFlagsRequest>| async move {
-                    Json(StoreFlagsResponse {
+                    Json(StoreFlagsOutcome {
                         found: true,
                         change_counter: 2,
                         messages: request
@@ -813,7 +863,8 @@ mod tests {
                 COPY_MESSAGES_PATH,
                 post(|Json(request): Json<TransferMessagesRequest>| async move {
                     Json(TransferOutcome::Completed {
-                        destination_uid_validity: 9,
+                        destination_uid_validity: UidValidity::new(9)
+                            .expect("fixture UID field is non-zero"),
                         source_uids: request.uids,
                         destination_uids: vec![test_uid(11)],
                         change_counter: 3,
@@ -824,7 +875,8 @@ mod tests {
                 MOVE_MESSAGES_PATH,
                 post(|Json(request): Json<TransferMessagesRequest>| async move {
                     Json(TransferOutcome::Completed {
-                        destination_uid_validity: 9,
+                        destination_uid_validity: UidValidity::new(9)
+                            .expect("fixture UID field is non-zero"),
                         source_uids: request.uids,
                         destination_uids: vec![test_uid(12)],
                         change_counter: 4,
@@ -834,7 +886,7 @@ mod tests {
             .route(
                 EXPUNGE_MAILBOX_PATH,
                 post(|Json(_request): Json<ExpungeMailboxRequest>| async move {
-                    Json(ExpungeMailboxResponse {
+                    Json(ExpungeOutcome {
                         found: true,
                         change_counter: 5,
                         expunged_uids: vec![test_uid(1)],
@@ -852,7 +904,7 @@ mod tests {
                         serde_json::from_slice(&raw).expect("valid append header");
                     let bytes = to_bytes(body, 1024).await.expect("body fits");
                     Json(AppendOutcome::Appended {
-                        uid_validity: 7,
+                        uid_validity: UidValidity::new(7).expect("fixture UID field is non-zero"),
                         uid: test_uid(2),
                         change_counter: 6,
                         size: bytes.len() as u64,

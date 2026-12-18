@@ -5,11 +5,10 @@ use std::{
     ops::ControlFlow,
 };
 
-use haku_core::storage_quota::StorageQuotaScope;
 use haku_core::{
     imap::{
-        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
-        SubscribedMailbox,
+        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxMutationOutcome, MailboxSearch,
+        StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     },
     message::{MessageId, ThreadId, Uid},
     storage_quota::StorageLimits,
@@ -22,7 +21,7 @@ use crate::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
         write_mail_account,
     },
-    mailboxes::next_uid_validity,
+    mailboxes::{decode_nonzero, next_uid_validity},
     message_write::{
         MessageInsert, Placement, assign_thread, copy_message, delete_unplaced_messages,
         insert_keywords, insert_message, place_message, reserve_uids,
@@ -71,54 +70,6 @@ impl WriteMailError {
     }
 }
 
-/// Result of [`InstanceDatabases::store_flags`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoreFlagsResult {
-    /// Whether the target mailbox exists for the mail account.
-    pub found: bool,
-    /// Whether any message flag changed.
-    pub changed: bool,
-    /// The mail account's change counter after the operation.
-    pub change_counter: u64,
-    /// Resulting flags for each matching message, in ascending UID order.
-    pub messages: Vec<StoredMessageFlags>,
-}
-
-/// Outcome of `COPY` or `MOVE`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TransferOutcome {
-    /// Messages were transferred (or the resolved set was empty).
-    Completed {
-        /// Destination mailbox's UIDVALIDITY.
-        destination_uid_validity: u32,
-        /// Source UIDs copied or moved, in ascending UID order.
-        source_uids: Vec<Uid>,
-        /// Assigned destination UIDs, paired 1-to-1 with `source_uids`.
-        destination_uids: Vec<Uid>,
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-        /// Whether any state was modified.
-        changed: bool,
-    },
-    /// The source mailbox does not exist for this mail account.
-    SourceNotFound,
-    /// The destination mailbox does not exist for this mail account.
-    DestinationNotFound,
-    /// A `COPY` would add a Message that does not fit a Storage Quota. `MOVE` is never refused.
-    OverStorageQuota(StorageQuotaScope),
-}
-
-/// Result of [`InstanceDatabases::expunge_mailbox`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExpungeResult {
-    /// Whether the mailbox exists for this mail account.
-    pub found: bool,
-    /// The mail account's change counter after the operation.
-    pub change_counter: u64,
-    /// UIDs permanently removed from the mailbox, in ascending UID order.
-    pub expunged_uids: Vec<Uid>,
-}
-
 /// A message uploaded via IMAP `APPEND`.
 #[derive(Clone, Debug)]
 pub struct AppendMessage {
@@ -128,24 +79,6 @@ pub struct AppendMessage {
     pub deleted: bool,
     /// Initial persistent keywords on the message.
     pub keywords: Vec<String>,
-}
-
-/// Outcome of [`InstanceDatabases::append_message`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AppendResult {
-    /// The message was stored in the destination mailbox.
-    Appended {
-        /// Destination mailbox ID.
-        uid_validity: u32,
-        /// Assigned UID in the destination mailbox.
-        uid: Uid,
-        /// Mail account change counter after the append.
-        change_counter: u64,
-    },
-    /// Destination mailbox does not exist for this mail account.
-    MailboxNotFound,
-    /// Adding the Message would exceed a Storage Quota.
-    OverStorageQuota(StorageQuotaScope),
 }
 
 /// Result of [`InstanceDatabases::search_mailbox`].
@@ -398,7 +331,9 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Updates flags on the given UIDs in a mailbox and returns the resulting flags.
+    /// Updates flags on the given UIDs in a mailbox.
+    ///
+    /// Returns the resulting flags and whether the operation changed any flags.
     ///
     /// # Errors
     ///
@@ -417,28 +352,32 @@ impl InstanceDatabases {
         mode: FlagUpdateMode,
         deleted: bool,
         keywords: &[String],
-    ) -> Result<StoreFlagsResult, WriteMailError> {
+    ) -> Result<(StoreFlagsOutcome, bool), WriteMailError> {
         let target_keywords = canonicalize_keywords(keywords);
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
                 let Some(account) = read_account_state(connection, counter).await? else {
-                    return Ok(Some(StoreFlagsResult {
-                        found: false,
-                        changed: false,
-                        change_counter: 0,
-                        messages: Vec::new(),
-                    }));
+                    return Ok(Some((
+                        StoreFlagsOutcome {
+                            found: false,
+                            change_counter: 0,
+                            messages: Vec::new(),
+                        },
+                        false,
+                    )));
                 };
                 let Some(_mailbox) =
                     read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
                 else {
-                    return Ok(Some(StoreFlagsResult {
-                        found: false,
-                        changed: false,
-                        change_counter: account.change_counter_u64()?,
-                        messages: Vec::new(),
-                    }));
+                    return Ok(Some((
+                        StoreFlagsOutcome {
+                            found: false,
+                            change_counter: account.change_counter_u64()?,
+                            messages: Vec::new(),
+                        },
+                        false,
+                    )));
                 };
                 Ok(try_store_flags(
                     connection,
@@ -590,12 +529,12 @@ impl InstanceDatabases {
         mail_account_id: &MailAccountId,
         mailbox_id: &str,
         uids: Option<&[Uid]>,
-    ) -> Result<ExpungeResult, WriteMailError> {
+    ) -> Result<ExpungeOutcome, WriteMailError> {
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
                 let Some(account) = read_account_state(connection, counter).await? else {
-                    return Ok(Some(ExpungeResult {
+                    return Ok(Some(ExpungeOutcome {
                         found: false,
                         change_counter: 0,
                         expunged_uids: Vec::new(),
@@ -604,7 +543,7 @@ impl InstanceDatabases {
                 let Some(_mailbox) =
                     read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
                 else {
-                    return Ok(Some(ExpungeResult {
+                    return Ok(Some(ExpungeOutcome {
                         found: false,
                         change_counter: account.change_counter_u64()?,
                         expunged_uids: Vec::new(),
@@ -633,20 +572,20 @@ impl InstanceDatabases {
         message: &AppendMessage,
         storage_limits: StorageLimits,
         now: i64,
-    ) -> Result<AppendResult, WriteMailError> {
+    ) -> Result<AppendOutcome, WriteMailError> {
         let Some(mailbox_name) = normalize_mailbox_name(mailbox_name) else {
-            return Ok(AppendResult::MailboxNotFound);
+            return Ok(AppendOutcome::MailboxNotFound);
         };
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
                 let Some(account) = read_account_state(connection, counter).await? else {
-                    return Ok(Some(AppendResult::MailboxNotFound));
+                    return Ok(Some(AppendOutcome::MailboxNotFound));
                 };
                 let Some(mailbox) =
                     read_mailbox_by_name(connection, mail_account_id, &mailbox_name).await?
                 else {
-                    return Ok(Some(AppendResult::MailboxNotFound));
+                    return Ok(Some(AppendOutcome::MailboxNotFound));
                 };
                 let thread_id =
                     assign_thread(connection, mail_account_id, &message.message).await?;
@@ -1241,30 +1180,34 @@ async fn try_store_flags(
     mode: FlagUpdateMode,
     deleted: bool,
     target_keywords: &[String],
-) -> Result<Option<StoreFlagsResult>, sqlx::Error> {
+) -> Result<Option<(StoreFlagsOutcome, bool)>, sqlx::Error> {
     let entries = load_flag_entries(connection, mailbox_id, uids).await?;
     let updates: Vec<FlagDelta> = entries
         .iter()
         .map(|entry| compute_flag_delta(entry, mode, deleted, target_keywords))
         .collect();
     if updates.iter().all(|delta| !delta.any_changed()) {
-        return Ok(Some(StoreFlagsResult {
-            found: true,
-            changed: false,
-            change_counter: account.change_counter_u64()?,
-            messages: updates.into_iter().map(|delta| delta.stored).collect(),
-        }));
+        return Ok(Some((
+            StoreFlagsOutcome {
+                found: true,
+                change_counter: account.change_counter_u64()?,
+                messages: updates.into_iter().map(|delta| delta.stored).collect(),
+            },
+            false,
+        )));
     }
     account
         .counter
         .write(connection, async |transaction, change| {
             apply_flag_deltas(transaction, mailbox_id, change, &updates).await?;
-            Ok(Attempt::Commit(StoreFlagsResult {
-                found: true,
-                changed: true,
-                change_counter: counter_u64(change.number())?,
-                messages: updates.into_iter().map(|delta| delta.stored).collect(),
-            }))
+            Ok(Attempt::Commit((
+                StoreFlagsOutcome {
+                    found: true,
+                    change_counter: counter_u64(change.number())?,
+                    messages: updates.into_iter().map(|delta| delta.stored).collect(),
+                },
+                true,
+            )))
         })
         .await
 }
@@ -1444,17 +1387,16 @@ async fn try_transfer_messages(
 ) -> Result<Option<TransferOutcome>, sqlx::Error> {
     let remove_source = mode.removes_source();
     let entries = load_transfer_entries(connection, &source.id, uids).await?;
-    let dest_uid_validity =
-        u32::try_from(destination.uid_validity).map_err(|_err| invalid_value())?;
+    let destination_uid_validity = decode_nonzero(destination.uid_validity)?.into();
     if entries.is_empty() {
         return Ok(Some(TransferOutcome::Completed {
-            destination_uid_validity: dest_uid_validity,
+            destination_uid_validity,
             source_uids: Vec::new(),
             destination_uids: Vec::new(),
             change_counter: account.change_counter_u64()?,
-            changed: false,
         }));
     }
+    let first_uid = decode_uid(destination.uid_next)?;
     let existing_in_dest = if source.id == destination.id {
         HashSet::new()
     } else {
@@ -1503,6 +1445,7 @@ async fn try_transfer_messages(
                 change,
                 source,
                 destination,
+                first_uid,
                 &entries,
                 &existing_in_dest,
                 fallback_message_ids,
@@ -1510,11 +1453,10 @@ async fn try_transfer_messages(
             )
             .await?;
             Ok(Attempt::Commit(TransferOutcome::Completed {
-                destination_uid_validity: dest_uid_validity,
+                destination_uid_validity,
                 source_uids,
                 destination_uids,
                 change_counter: counter_u64(change.number())?,
-                changed: true,
             }))
         })
         .await
@@ -1614,6 +1556,7 @@ async fn apply_transfer(
     change: &mut MailAccountChange,
     source: &MailboxRowInfo,
     destination: &MailboxRowInfo,
+    first_uid: Uid,
     entries: &[TransferEntry],
     existing_in_dest: &HashSet<String>,
     fallback_message_ids: &[MessageId],
@@ -1623,8 +1566,15 @@ async fn apply_transfer(
     let mut destination_uids = Vec::with_capacity(entries.len());
     let mut fallback_iter = fallback_message_ids.iter();
     for (offset, entry) in entries.iter().enumerate() {
-        let new_uid_i64 = destination.uid_next + i64::try_from(offset).expect("offset fits");
-        let new_uid = decode_uid(new_uid_i64)?;
+        let offset = u32::try_from(offset).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+        let new_uid = first_uid
+            .get()
+            .checked_add(offset)
+            .and_then(Uid::new)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("destination mailbox UID range exhausted".into())
+            })?;
+        let new_uid_i64 = i64::from(new_uid.get());
         let target_message_id = transfer_single_entry(
             transaction,
             change,
@@ -1706,10 +1656,10 @@ async fn try_expunge_mailbox(
     account: &AccountState,
     mailbox_id: &str,
     uids: Option<&[Uid]>,
-) -> Result<Option<ExpungeResult>, sqlx::Error> {
+) -> Result<Option<ExpungeOutcome>, sqlx::Error> {
     let targets = load_expunge_targets(connection, mailbox_id, uids).await?;
     if targets.is_empty() {
-        return Ok(Some(ExpungeResult {
+        return Ok(Some(ExpungeOutcome {
             found: true,
             change_counter: account.change_counter_u64()?,
             expunged_uids: Vec::new(),
@@ -1731,7 +1681,7 @@ async fn try_expunge_mailbox(
             }
             delete_unplaced_messages(transaction, change, removed_messages).await?;
             change.record(DataType::Mailbox, mailbox_id, ChangeKind::Counts);
-            Ok(Attempt::Commit(ExpungeResult {
+            Ok(Attempt::Commit(ExpungeOutcome {
                 found: true,
                 change_counter: counter_u64(change.number())?,
                 expunged_uids,
@@ -1795,8 +1745,8 @@ async fn try_append_message(
     message: &AppendMessage,
     storage_limits: StorageLimits,
     now: i64,
-) -> Result<Option<AppendResult>, sqlx::Error> {
-    let uid_validity = u32::try_from(mailbox.uid_validity).map_err(|_err| invalid_value())?;
+) -> Result<Option<AppendOutcome>, sqlx::Error> {
+    let uid_validity = decode_nonzero(mailbox.uid_validity)?.into();
     let uid = decode_uid(mailbox.uid_next)?;
     let keywords = canonicalize_keywords(&message.keywords);
     account
@@ -1814,7 +1764,7 @@ async fn try_append_message(
             )
             .await?
             {
-                return Ok(Attempt::Abandon(AppendResult::OverStorageQuota(scope)));
+                return Ok(Attempt::Abandon(AppendOutcome::OverStorageQuota(scope)));
             }
             if !reserve_uids(transaction, &mailbox.id, mailbox.uid_next, 1).await? {
                 return Ok(Attempt::Conflict);
@@ -1835,10 +1785,15 @@ async fn try_append_message(
                 },
             )
             .await?;
-            Ok(Attempt::Commit(AppendResult::Appended {
+            Ok(Attempt::Commit(AppendOutcome::Appended {
                 uid_validity,
                 uid,
                 change_counter: counter_u64(change.number())?,
+                size: message.message.size,
+                received_at: message.message.received_at,
+                deleted: message.deleted,
+                keywords: message.keywords.clone(),
+                imap_metadata: message.message.imap_metadata.clone(),
             }))
         })
         .await
@@ -2001,12 +1956,5 @@ fn placeholders(count: usize) -> String {
 }
 
 fn decode_uid(uid: i64) -> Result<Uid, sqlx::Error> {
-    u32::try_from(uid)
-        .ok()
-        .and_then(Uid::new)
-        .ok_or_else(invalid_value)
-}
-
-fn invalid_value() -> sqlx::Error {
-    sqlx::Error::Protocol("invalid value in the instance database".into())
+    decode_nonzero(uid).map(Uid::from)
 }

@@ -90,8 +90,8 @@ async fn mailbox_contents_list_messages_by_uid() -> TestResult {
         .mailbox_contents(instance(1), &account, "INBOX")
         .await?
         .ok_or("INBOX exists")?;
-    assert_eq!(inbox.uid_next, 3);
-    assert!(inbox.uid_validity > 0);
+    assert_eq!(inbox.uid_next.get(), 3);
+    assert!(inbox.uid_validity.get() > 0);
     let uids: Vec<u32> = inbox.messages.iter().map(|entry| entry.uid.get()).collect();
     assert_eq!(uids, [1, 2]);
     assert_eq!(inbox.messages[1].size, 20);
@@ -152,5 +152,38 @@ async fn another_mail_account_cannot_read_the_mailbox() -> TestResult {
         .await?
         .ok_or("INBOX exists")?;
     assert_eq!(own.messages, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mailbox_contents_rejects_zero_uid_fields() -> TestResult {
+    use sqlx::Connection;
+
+    let (directory, databases) = seeded().await?;
+    let account = databases
+        .mail_account_credential(instance(1), &address())
+        .await?
+        .ok_or("mail account exists")?
+        .id;
+    let path = directory.path().join(format!("{}.sqlite3", instance(1)));
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut connection)
+        .await?;
+    for (uid_validity, uid_next) in [(0, 3), (1, 0)] {
+        sqlx::query("UPDATE mailboxes SET uid_validity = ?, uid_next = ? WHERE role = 'inbox'")
+            .bind(uid_validity)
+            .bind(uid_next)
+            .execute(&mut connection)
+            .await?;
+        assert!(
+            databases
+                .mailbox_contents(instance(1), &account, "INBOX")
+                .await
+                .is_err(),
+            "UIDVALIDITY {uid_validity} and UIDNEXT {uid_next} must both be non-zero"
+        );
+    }
     Ok(())
 }

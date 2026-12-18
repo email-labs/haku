@@ -1122,8 +1122,9 @@ pub(crate) mod tests {
 
         #[test]
         fn storage_refusals_keep_their_compute_wire_outcomes() -> anyhow::Result<()> {
-            use haku_contract::{AppendOutcome, RecipientCheck, TransferOutcome};
+            use haku_contract::RecipientCheck;
             use haku_core::{
+                imap::{AppendOutcome, TransferOutcome},
                 storage_quota::StorageQuotaScope::{Instance, MailAccount},
                 submission::{SubmissionOutcome, SubmissionRejection},
             };

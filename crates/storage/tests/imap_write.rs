@@ -6,14 +6,14 @@ use haku_core::storage_quota::StorageLimits;
 use haku_core::{
     email_address::EmailAddress,
     imap::{
-        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
-        SubscribedMailbox,
+        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxMutationOutcome, MailboxSearch,
+        StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     },
     message::{MessageId, ThreadId, Uid},
 };
 use haku_storage::{
-    AppendMessage, AppendResult, DataType, DeliveryFingerprint, ExpungeResult, InstanceDatabases,
-    InstanceId, MailAccountId, MessageDelivery, NewMessage, StoreFlagsResult, TransferOutcome,
+    AppendMessage, DataType, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId,
+    MessageDelivery, NewMessage,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -251,7 +251,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .await?
         .ok_or("INBOX exists")?;
 
-    let stored = db
+    let (stored, changed) = db
         .store_flags(
             instance(1),
             &account,
@@ -262,11 +262,11 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
             &["$seen".into(), "$Forwarded".into()],
         )
         .await?;
+    assert!(changed);
     assert_eq!(
         stored,
-        StoreFlagsResult {
+        StoreFlagsOutcome {
             found: true,
-            changed: true,
             change_counter: 4,
             messages: vec![StoredMessageFlags {
                 uid: m1.uid,
@@ -293,7 +293,6 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         TransferOutcome::Completed {
             ref source_uids,
             ref destination_uids,
-            changed: true,
             ..
         } if source_uids == &[m1.uid, m2.uid] && destination_uids == &[uid(1), uid(2)]
     ));
@@ -313,7 +312,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .await?;
     assert_eq!(
         expunged,
-        ExpungeResult {
+        ExpungeOutcome {
             found: true,
             change_counter: 7,
             expunged_uids: vec![m1.uid],
@@ -395,7 +394,6 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         TransferOutcome::Completed {
             ref source_uids,
             ref destination_uids,
-            changed: true,
             ..
         } if source_uids == &[m2.uid] && destination_uids == &[uid(1)]
     ));
@@ -483,7 +481,7 @@ async fn append_threads_with_existing_conversation() -> TestResult {
             NOW,
         )
         .await?;
-    assert!(matches!(appended, AppendResult::Appended { uid: u, .. } if u == uid(2)));
+    assert!(matches!(appended, AppendOutcome::Appended { uid: u, .. } if u == uid(2)));
     let thread = db
         .threads(instance(1), &account, &[ThreadId::from(first.id)])
         .await?;
@@ -621,6 +619,7 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
             &["$seen".into()],
         )
         .await?
+        .0
         .found
     );
     assert!(
@@ -690,7 +689,7 @@ async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
         let outcome = db
             .append_message(instance, &account, "INBOX", &sample, limits, NOW)
             .await?;
-        assert_eq!(outcome, AppendResult::OverStorageQuota(scope));
+        assert_eq!(outcome, AppendOutcome::OverStorageQuota(scope));
     }
     assert_eq!(db.instance_storage_usage(instance, NOW).await?, 0);
     assert_eq!(
@@ -711,7 +710,7 @@ async fn append_refusals_leave_usage_and_next_uid_available() -> TestResult {
             NOW,
         )
         .await?;
-    assert!(matches!(outcome, AppendResult::Appended { uid: u, .. } if u == uid(1)));
+    assert!(matches!(outcome, AppendOutcome::Appended { uid: u, .. } if u == uid(1)));
     assert_eq!(db.instance_storage_usage(instance, NOW).await?, 512);
     assert_eq!(
         db.mail_account_storage_usage(instance, &address()).await?,
@@ -870,7 +869,7 @@ async fn a_copy_into_another_mailbox_shares_the_message_so_a_full_mail_account_a
 
     assert!(matches!(
         outcome,
-        TransferOutcome::Completed { changed: true, .. }
+        TransferOutcome::Completed { source_uids, .. } if !source_uids.is_empty()
     ));
     assert_eq!(
         db.mail_account_storage_usage(instance(1), &address())
@@ -933,7 +932,7 @@ async fn a_move_is_never_refused_for_storage() -> TestResult {
 
     assert!(matches!(
         outcome,
-        TransferOutcome::Completed { changed: true, .. }
+        TransferOutcome::Completed { source_uids, .. } if !source_uids.is_empty()
     ));
     Ok(())
 }

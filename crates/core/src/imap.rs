@@ -5,7 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::message::Uid;
+use crate::{
+    message::{ImapMetadata, Uid, UidValidity},
+    storage_quota::{StorageQuotaScope, storage_quota_wire},
+};
 
 /// One entry in a Mail Account's IMAP subscription list.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -112,6 +115,128 @@ pub enum MailboxSearch {
     },
 }
 
+/// A mailbox and its messages at one moment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MailboxContents {
+    /// The stable Mailbox ID used to read its Messages.
+    pub id: String,
+    /// The IMAP UIDVALIDITY.
+    pub uid_validity: UidValidity,
+    /// The UID the next message will get.
+    pub uid_next: Uid,
+    /// The persisted change counter of the mail account at this snapshot.
+    pub change_counter: u64,
+    /// The messages in ascending UID order.
+    pub messages: Vec<MailboxMessage>,
+}
+
+/// One message of a mailbox.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MailboxMessage {
+    /// The message's UID in the mailbox.
+    pub uid: Uid,
+    /// Size of the stored message in octets.
+    pub size: u64,
+    /// When the message was received, in seconds since the Unix epoch.
+    pub received_at: i64,
+    /// Whether `\Deleted` is set in this mailbox.
+    pub deleted: bool,
+    /// Persistent keywords on the message.
+    pub keywords: Vec<String>,
+    /// Encoded IMAP envelope, if available.
+    pub envelope: Option<Vec<u8>>,
+    /// Encoded IMAP body structure, if available.
+    pub body_structure: Option<Vec<u8>>,
+}
+
+impl MailboxMessage {
+    /// Whether the message has the `\Seen` flag (`$seen` keyword).
+    #[must_use]
+    pub fn has_seen(&self) -> bool {
+        self.keywords
+            .iter()
+            .any(|keyword| keyword.eq_ignore_ascii_case("$seen"))
+    }
+}
+
+/// Outcome of `STORE`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StoreFlagsOutcome {
+    /// Whether the mailbox exists for the mail account.
+    pub found: bool,
+    /// The mail account's change counter after the operation.
+    pub change_counter: u64,
+    /// Resulting flags for each matching UID, in ascending UID order.
+    pub messages: Vec<StoredMessageFlags>,
+}
+
+/// Outcome of `COPY` or `MOVE`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferOutcome {
+    /// Messages were transferred (or the resolved set was empty).
+    Completed {
+        /// Destination mailbox's UIDVALIDITY.
+        destination_uid_validity: UidValidity,
+        /// Source UIDs transferred, in ascending UID order.
+        source_uids: Vec<Uid>,
+        /// Assigned destination UIDs, paired 1-to-1 with `source_uids`.
+        destination_uids: Vec<Uid>,
+        /// The mail account's change counter after the operation.
+        change_counter: u64,
+    },
+    /// The source mailbox does not exist.
+    SourceNotFound,
+    /// The destination mailbox does not exist.
+    DestinationNotFound,
+    /// A storage quota was reached. Its scope is the legacy wire outcome string.
+    #[serde(untagged)]
+    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
+}
+
+/// Outcome of `EXPUNGE`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ExpungeOutcome {
+    /// Whether the mailbox exists.
+    pub found: bool,
+    /// The mail account's change counter after the operation.
+    pub change_counter: u64,
+    /// Expunged UIDs in ascending UID order.
+    pub expunged_uids: Vec<Uid>,
+}
+
+/// Outcome of `APPEND`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppendOutcome {
+    /// The message was appended.
+    Appended {
+        /// Destination mailbox's UIDVALIDITY.
+        uid_validity: UidValidity,
+        /// Assigned UID in the destination mailbox.
+        uid: Uid,
+        /// The mail account's change counter after the append.
+        change_counter: u64,
+        /// Stored message size in octets.
+        size: u64,
+        /// Stored internal date in seconds since the Unix epoch.
+        received_at: i64,
+        /// Whether `\Deleted` is set.
+        deleted: bool,
+        /// Stored persistent keywords.
+        keywords: Vec<String>,
+        /// Encoded IMAP envelope and body structure.
+        imap_metadata: ImapMetadata,
+    },
+    /// The destination mailbox does not exist.
+    MailboxNotFound,
+    /// The message exceeds the server's size limit.
+    MessageTooLarge,
+    /// A storage quota was reached. Its scope is the legacy wire outcome string.
+    #[serde(untagged)]
+    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Debug;
@@ -120,8 +245,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags,
-        SubscribedMailbox,
+        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMutationOutcome,
+        MailboxSearch, StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     };
     use crate::message::Uid;
 
@@ -133,6 +258,91 @@ mod tests {
         assert_eq!(serde_json::to_value(value)?, wire);
         assert_eq!(&serde_json::from_value::<T>(wire)?, value);
         Ok(())
+    }
+
+    fn assert_wire_bytes<T: DeserializeOwned + Serialize>(wire: &str) -> serde_json::Result<()> {
+        let value: T = serde_json::from_str(wire)?;
+        assert_eq!(serde_json::to_string(&value)?, wire);
+        Ok(())
+    }
+
+    #[test]
+    fn mailbox_contents_keeps_its_json_and_rejects_zero_uid_fields() -> serde_json::Result<()> {
+        let wire = r#"{"id":"inbox","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"],"envelope":null,"body_structure":[1,2]}]}"#;
+        assert_wire_bytes::<MailboxContents>(wire)?;
+        for field in [r#""uid_validity":7"#, r#""uid_next":3"#] {
+            let (name, _value) = field.split_once(':').expect("JSON field has a colon");
+            assert!(
+                serde_json::from_str::<MailboxContents>(&wire.replace(field, &format!("{name}:0")))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn append_outcome_keeps_its_json_and_rejects_zero_uid_validity() -> serde_json::Result<()> {
+        let appended = r#"{"appended":{"uid_validity":7,"uid":2,"change_counter":42,"size":100,"received_at":-1,"deleted":true,"keywords":["$seen"],"imap_metadata":{"envelope":[1],"body_structure":[2]}}}"#;
+        assert_wire_bytes::<AppendOutcome>(appended)?;
+        assert!(
+            serde_json::from_str::<AppendOutcome>(
+                &appended.replace(r#""uid_validity":7"#, r#""uid_validity":0"#)
+            )
+            .is_err()
+        );
+
+        for wire in [
+            r#""mailbox_not_found""#,
+            r#""message_too_large""#,
+            r#""mail_account_over_storage_quota""#,
+            r#""instance_over_storage_quota""#,
+        ] {
+            assert_wire_bytes::<AppendOutcome>(wire)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_outcome_keeps_its_json_and_rejects_zero_uid_validity() -> serde_json::Result<()> {
+        let completed = r#"{"completed":{"destination_uid_validity":9,"source_uids":[1,2],"destination_uids":[4,5],"change_counter":42}}"#;
+        assert_wire_bytes::<TransferOutcome>(completed)?;
+        assert!(
+            serde_json::from_str::<TransferOutcome>(&completed.replace(
+                r#""destination_uid_validity":9"#,
+                r#""destination_uid_validity":0"#
+            ))
+            .is_err()
+        );
+
+        for wire in [
+            r#""source_not_found""#,
+            r#""destination_not_found""#,
+            r#""mail_account_over_storage_quota""#,
+            r#""instance_over_storage_quota""#,
+        ] {
+            assert_wire_bytes::<TransferOutcome>(wire)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn store_flags_outcome_keeps_its_json() -> serde_json::Result<()> {
+        assert_wire_bytes::<StoreFlagsOutcome>(
+            r#"{"found":true,"change_counter":42,"messages":[{"uid":2,"deleted":true,"keywords":["$seen"]}]}"#,
+        )?;
+        assert_wire_bytes::<StoreFlagsOutcome>(
+            r#"{"found":false,"change_counter":42,"messages":[]}"#,
+        )
+    }
+
+    #[test]
+    fn expunge_outcome_keeps_its_json() -> serde_json::Result<()> {
+        assert_wire_bytes::<ExpungeOutcome>(
+            r#"{"found":true,"change_counter":42,"expunged_uids":[2,4]}"#,
+        )?;
+        assert_wire_bytes::<ExpungeOutcome>(
+            r#"{"found":false,"change_counter":42,"expunged_uids":[]}"#,
+        )
     }
 
     #[test]

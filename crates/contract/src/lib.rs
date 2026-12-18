@@ -3,10 +3,10 @@
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::imap::{
-    FlagUpdateMode, MailboxMutationOutcome, MailboxSearch, StoredMessageFlags, SubscribedMailbox,
+    FlagUpdateMode, MailboxContents, MailboxMutationOutcome, MailboxSearch, SubscribedMailbox,
 };
 use haku_core::message::Uid;
-use haku_core::storage_quota::{StorageLimits, StorageQuotaScope};
+use haku_core::storage_quota::{StorageLimits, StorageQuotaScope, storage_quota_wire};
 use haku_core::submission::SubmissionId;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -787,40 +787,6 @@ pub struct ReadMailboxResponse {
     pub mailbox: Option<MailboxContents>,
 }
 
-/// A mailbox and its messages at one moment.
-#[derive(Debug, Deserialize, Serialize)]
-pub struct MailboxContents {
-    /// The mailbox ID to name in a [`ReadMessageRequest`].
-    pub id: String,
-    /// The IMAP UIDVALIDITY.
-    pub uid_validity: u32,
-    /// The UID the next message will get.
-    pub uid_next: u32,
-    /// The persisted change counter of the mail account at this snapshot.
-    pub change_counter: u64,
-    /// The messages in ascending UID order.
-    pub messages: Vec<MailboxMessage>,
-}
-
-/// One message of a mailbox.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct MailboxMessage {
-    /// The message's UID in the mailbox.
-    pub uid: Uid,
-    /// Size of the stored message in octets.
-    pub size: u64,
-    /// When the message was received, in seconds since the Unix epoch.
-    pub received_at: i64,
-    /// Whether `\Deleted` is set in this mailbox.
-    pub deleted: bool,
-    /// Persistent keywords on the message.
-    pub keywords: Vec<String>,
-    /// Encoded IMAP envelope, if available.
-    pub envelope: Option<Vec<u8>>,
-    /// Encoded IMAP body structure, if available.
-    pub body_structure: Option<Vec<u8>>,
-}
-
 /// Reads a stored message by its UID in a mailbox.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -974,17 +940,6 @@ pub struct StoreFlagsRequest {
     pub keywords: Vec<String>,
 }
 
-/// Answer to a [`StoreFlagsRequest`].
-#[derive(Debug, Deserialize, Serialize)]
-pub struct StoreFlagsResponse {
-    /// Whether the mailbox exists for the mail account.
-    pub found: bool,
-    /// The mail account's change counter after the operation.
-    pub change_counter: u64,
-    /// Resulting flags for each matching UID, in ascending UID order.
-    pub messages: Vec<StoredMessageFlags>,
-}
-
 /// Copies or moves messages from a selected mailbox to another mailbox.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -999,30 +954,6 @@ pub struct TransferMessagesRequest {
     pub uids: Vec<Uid>,
 }
 
-/// Outcome of `COPY` or `MOVE`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransferOutcome {
-    /// Messages were transferred (or the resolved set was empty).
-    Completed {
-        /// Destination mailbox's UIDVALIDITY.
-        destination_uid_validity: u32,
-        /// Source UIDs transferred, in ascending UID order.
-        source_uids: Vec<Uid>,
-        /// Assigned destination UIDs, paired 1-to-1 with `source_uids`.
-        destination_uids: Vec<Uid>,
-        /// The mail account's change counter after the operation.
-        change_counter: u64,
-    },
-    /// The source mailbox does not exist.
-    SourceNotFound,
-    /// The destination mailbox does not exist.
-    DestinationNotFound,
-    /// A storage quota was reached. Its scope is the legacy wire outcome string.
-    #[serde(untagged)]
-    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
-}
-
 /// Expunges `\Deleted` messages from a mailbox.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1033,17 +964,6 @@ pub struct ExpungeMailboxRequest {
     pub mailbox_id: String,
     /// Optional UID filter (`UID EXPUNGE`).
     pub uids: Option<Vec<Uid>>,
-}
-
-/// Answer to an [`ExpungeMailboxRequest`].
-#[derive(Debug, Deserialize, Serialize)]
-pub struct ExpungeMailboxResponse {
-    /// Whether the mailbox exists.
-    pub found: bool,
-    /// The mail account's change counter after the operation.
-    pub change_counter: u64,
-    /// Expunged UIDs in ascending UID order.
-    pub expunged_uids: Vec<Uid>,
 }
 
 /// Metadata sent in [`APPEND_REQUEST_HEADER`] when streaming a message to [`APPEND_MESSAGE_PATH`].
@@ -1060,38 +980,6 @@ pub struct AppendMessageRequest {
     pub deleted: bool,
     /// Initial persistent keywords.
     pub keywords: Vec<String>,
-}
-
-/// Outcome of [`APPEND_MESSAGE_PATH`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AppendOutcome {
-    /// The message was appended.
-    Appended {
-        /// Destination mailbox's UIDVALIDITY.
-        uid_validity: u32,
-        /// Assigned UID in the destination mailbox.
-        uid: Uid,
-        /// The mail account's change counter after the append.
-        change_counter: u64,
-        /// Stored message size in octets.
-        size: u64,
-        /// Stored internal date in seconds since the Unix epoch.
-        received_at: i64,
-        /// Whether `\Deleted` is set.
-        deleted: bool,
-        /// Stored persistent keywords.
-        keywords: Vec<String>,
-        /// Encoded IMAP envelope and body structure.
-        imap_metadata: haku_core::message::ImapMetadata,
-    },
-    /// The destination mailbox does not exist.
-    MailboxNotFound,
-    /// The message exceeds the server's size limit.
-    MessageTooLarge,
-    /// A storage quota was reached. Its scope is the legacy wire outcome string.
-    #[serde(untagged)]
-    OverStorageQuota(#[serde(with = "storage_quota_wire")] StorageQuotaScope),
 }
 
 /// Searches one mailbox for matching message UIDs.
@@ -1113,39 +1001,4 @@ pub struct SearchMailboxResponse {
     pub found: bool,
     /// Matching UIDs in ascending UID order.
     pub uids: Vec<Uid>,
-}
-
-mod storage_quota_wire {
-    use super::StorageQuotaScope;
-    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
-
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "Serde passes fields by reference"
-    )]
-    pub(super) fn serialize<S: Serializer>(
-        scope: &StorageQuotaScope,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(match scope {
-            StorageQuotaScope::MailAccount => "mail_account_over_storage_quota",
-            StorageQuotaScope::Instance => "instance_over_storage_quota",
-        })
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<StorageQuotaScope, D::Error> {
-        match String::deserialize(deserializer)?.as_str() {
-            "mail_account_over_storage_quota" => Ok(StorageQuotaScope::MailAccount),
-            "instance_over_storage_quota" => Ok(StorageQuotaScope::Instance),
-            other => Err(D::Error::unknown_variant(
-                other,
-                &[
-                    "mail_account_over_storage_quota",
-                    "instance_over_storage_quota",
-                ],
-            )),
-        }
-    }
 }

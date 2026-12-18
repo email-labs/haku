@@ -34,3 +34,45 @@ pub enum StorageQuotaScope {
     #[error("The organization's storage is full")]
     Instance,
 }
+
+/// Serde adapter for the legacy storage quota outcome strings.
+pub mod storage_quota_wire {
+    use super::StorageQuotaScope;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    /// Encodes the quota scope as its legacy outcome string.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the serializer.
+    pub fn serialize<S: Serializer>(
+        scope: &StorageQuotaScope,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match scope {
+            StorageQuotaScope::MailAccount => "mail_account_over_storage_quota",
+            StorageQuotaScope::Instance => "instance_over_storage_quota",
+        })
+    }
+
+    /// Decodes a legacy quota outcome string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value is not a recognized outcome string.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<StorageQuotaScope, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "mail_account_over_storage_quota" => Ok(StorageQuotaScope::MailAccount),
+            "instance_over_storage_quota" => Ok(StorageQuotaScope::Instance),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "mail_account_over_storage_quota",
+                    "instance_over_storage_quota",
+                ],
+            )),
+        }
+    }
+}
