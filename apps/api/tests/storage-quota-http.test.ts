@@ -6,6 +6,7 @@ import { Option, Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { mailAccounts } from "../src/schema";
+import { answer, startCompute } from "./compute";
 import { accessTests } from "./access";
 import {
   deploymentSecret,
@@ -19,22 +20,19 @@ const address = "box+test@example.test";
 const busyAddress = "busy@example.test";
 const garbledAddress = "garbled@example.test";
 const computeRequest = Schema.Struct({ address: Schema.optionalKey(Schema.String) });
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const body: unknown = await request.json();
-    const { address: requested } = Schema.decodeUnknownSync(computeRequest)(body);
+const compute = startCompute({
+  "/internal/storage-usage": (request) => {
+    const { address: requested } = Schema.decodeUnknownSync(computeRequest)(request);
     switch (requested) {
       case undefined:
       case address:
         return Response.json({ usage_bytes: "17" });
       case busyAddress:
-        return new Response(null, { status: 503 });
+        return answer(503);
       case garbledAddress:
         return Response.json({ usage_bytes: "many" });
       default:
-        return new Response(null, { status: 404 });
+        return answer(404);
     }
   },
 });

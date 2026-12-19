@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { and, eq, inArray } from "drizzle-orm";
-import { Context, Effect, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, ManagedRuntime, Redacted } from "effect";
 
 import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
@@ -15,7 +15,9 @@ import {
   organizations,
   recordChecks,
 } from "../src/schema";
+import { answer, decodeRecordChecksRequest, recordChecksOf, startCompute } from "./compute";
 import { insertInstance } from "./fixtures";
+import { deploymentSecret } from "./management";
 
 const database = ManagedRuntime.make(registryLayer(await Effect.runPromise(registryUrl)));
 const query = <A, E>(
@@ -24,14 +26,8 @@ const query = <A, E>(
 const organization = OrganizationId.make();
 const instance = InstanceId.make();
 const otherInstance = InstanceId.make();
-const secret = "c".repeat(64);
 const newDomain = () => `${crypto.randomUUID()}.example.test`;
-const CheckRequest = Schema.Struct({
-  instance_id: Schema.String,
-  domain: Schema.String,
-  token: Schema.String,
-});
-const requests: (typeof CheckRequest.Type)[] = [];
+const requests: ReturnType<typeof decodeRecordChecksRequest>[] = [];
 const outcomes = new Map<string, "passes" | "mismatched" | "unknown">();
 const mxOutcomes = new Map<string, "passes" | "mismatched">();
 const mxFirst = new Set<string>();
@@ -52,53 +48,29 @@ const selectorChecks = new Map<
     result: "passes" | "missing";
   }[]
 >();
-const edgeHostname = "mx.example.test";
-const otherHost = "mail.other.test.";
 
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/internal/check-records") {
-      return new Response(null, { status: 404 });
-    }
-    if (request.headers.get("Authorization") !== `Bearer ${secret}`) {
-      return new Response(null, { status: 401 });
-    }
-    const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
+const compute = startCompute({
+  "/internal/check-records": async (request) => {
+    const body = decodeRecordChecksRequest(request);
     requests.push(body);
     await beforeReply.get(body.domain)?.();
-    if (invalidDomainNames.has(body.domain)) return new Response(null, { status: 400 });
-    if (unavailable.has(body.domain)) return new Response(null, { status: 503 });
-    const result = outcomes.get(body.domain) ?? "missing";
-    const expectedValue = body.token;
-    const foundValue =
-      result === "passes" ? expectedValue : result === "mismatched" ? otherValue : null;
-    const mxResult = mxOutcomes.get(body.domain) ?? "missing";
+    if (invalidDomainNames.has(body.domain)) return answer(400);
+    if (unavailable.has(body.domain)) return answer(503);
     const records = [
-      {
-        purpose: "ownership",
-        type: "TXT",
-        name: "proof.example.test",
-        expected_value: expectedValue,
-        found_value: foundValue,
-        result,
-      },
-      {
-        purpose: "mx",
-        type: "MX",
-        name: wrongDomain.has(body.domain) ? "unrelated.test" : body.domain,
-        expected_value: edgeHostname,
-        found_value:
-          mxResult === "passes" ? "Mx.Example.Test." : mxResult === "mismatched" ? otherHost : null,
-        result: mxResult,
-      },
+      ...recordChecksOf(body, {
+        ownership: outcomes.get(body.domain) ?? "missing",
+        mx: mxOutcomes.get(body.domain) ?? "missing",
+      })
+        .filter(({ purpose }) => purpose !== omittedPurpose.get(body.domain))
+        .map((record) =>
+          record.purpose === "mx" && wrongDomain.has(body.domain)
+            ? { ...record, name: "unrelated.test" }
+            : record,
+        ),
       ...(selectorChecks.get(body.domain) ?? []),
     ];
     if (mxFirst.has(body.domain)) records.reverse();
-    return Response.json(
-      records.filter(({ purpose }) => purpose !== omittedPurpose.get(body.domain)),
-    );
+    return Response.json(records);
   },
 });
 
@@ -110,7 +82,7 @@ async function run(action: string, domain: string, instanceId: string = instance
       env: {
         ...process.env,
         HAKU_COMPUTE_URL: compute.url.href,
-        HAKU_CONTROL_PLANE_SECRET: secret,
+        HAKU_CONTROL_PLANE_SECRET: Redacted.value(deploymentSecret),
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -200,7 +172,7 @@ test("claim prints and saves every Record Check and keeps its token across comma
     {
       purpose: "ownership",
       type: "TXT",
-      name: "proof.example.test",
+      name: `_haku.${domain}`,
       expected_value: expect.stringMatching(/^[0-9a-f-]{36}$/),
       found_value: null,
       result: "missing",
@@ -213,7 +185,7 @@ test("claim prints and saves every Record Check and keeps its token across comma
       {
         purpose: "ownership",
         type: "TXT",
-        name: "proof.example.test",
+        name: `_haku.${domain}`,
         expected_value: expect.stringMatching(/^[0-9a-f-]{36}$/),
         found_value: null,
         result: "missing",
@@ -293,7 +265,7 @@ test("a passing ownership check admits the Domain while saving a mismatched MX c
     {
       purpose: "ownership",
       type: "TXT",
-      name: "proof.example.test",
+      name: `_haku.${domain}`,
       expected_value: expect.stringMatching(/^[0-9a-f-]{36}$/),
       found_value: expect.stringMatching(/^[0-9a-f-]{36}$/),
       result: "passes",
@@ -305,7 +277,7 @@ test("a passing ownership check admits the Domain while saving a mismatched MX c
       expect.objectContaining({
         purpose: "ownership",
         type: "TXT",
-        name: "proof.example.test",
+        name: `_haku.${domain}`,
         result: "passes",
         checked_at: expect.any(Date),
       }),
@@ -386,7 +358,7 @@ test("a passing MX alone never admits a Domain while checks replace saved result
     expect(saved).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          name: "proof.example.test",
+          name: `_haku.${domain}`,
           result,
           found_value,
           checked_at: expect.any(Date),
@@ -394,8 +366,8 @@ test("a passing MX alone never admits a Domain while checks replace saved result
         expect.objectContaining(mx),
       ]),
     );
-    expect(saved.find((row) => row.name === "proof.example.test")?.checked_at).not.toEqual(
-      previous.find((row) => row.name === "proof.example.test")?.checked_at,
+    expect(saved.find((row) => row.name === `_haku.${domain}`)?.checked_at).not.toEqual(
+      previous.find((row) => row.name === `_haku.${domain}`)?.checked_at,
     );
   }
 });

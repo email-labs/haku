@@ -13,7 +13,7 @@ import {
   TestSendId,
 } from "@haku/id";
 import { eq, sql } from "drizzle-orm";
-import { Effect, Redacted, Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import {
@@ -30,14 +30,15 @@ import {
   sendingActivations,
   testSendResults,
 } from "../src/schema";
+import {
+  answer,
+  decodeRecordChecksRequest,
+  edgeHostname,
+  recordChecksOf,
+  startCompute,
+} from "./compute";
 import { accessTests } from "./access";
-import { deploymentSecret, expectProblem, startManagementApi, type TestUser } from "./management";
-
-const CheckRequest = Schema.Struct({
-  instance_id: Schema.String,
-  domain: Schema.String,
-  token: Schema.String,
-});
+import { expectProblem, startManagementApi, type TestUser } from "./management";
 
 const UsageRequest = Schema.Struct({
   instance_id: Schema.String,
@@ -57,61 +58,31 @@ const beforeDeletion = new Map<InstanceId, () => Promise<void>>();
 /** Instances whose data Compute deleted, which it answers for only once nothing routes to them. */
 const deletedData: InstanceId[] = [];
 const beforeCheckReply = new Map<string, () => Promise<void>>();
-const edgeHostname = "mx.example.test";
 
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.headers.get("Authorization") !== `Bearer ${Redacted.value(deploymentSecret)}`) {
-      return new Response(null, { status: 401 });
-    }
-    const { pathname } = new URL(request.url);
-    if (request.method === "POST" && pathname === "/internal/check-records") {
-      const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
-      await beforeCheckReply.get(body.domain)?.();
-      if (invalidDomainNames.has(body.domain)) return new Response(null, { status: 400 });
-      if (unavailableCheckDomains.has(body.domain)) return new Response(null, { status: 503 });
-      return Response.json([
-        {
-          purpose: "ownership",
-          type: "TXT",
-          name: `_haku.${body.domain}`,
-          expected_value: body.token,
-          found_value: null,
-          result: "missing",
-        },
-        {
-          purpose: "mx",
-          type: "MX",
-          name: body.domain,
-          expected_value: edgeHostname,
-          found_value: null,
-          result: "missing",
-        },
-      ]);
-    }
-    if (request.method === "POST" && pathname === "/internal/instances/delete") {
-      const { instance_id: instanceId } = Schema.decodeUnknownSync(DeleteRequest)(
-        await request.json(),
-      );
-      await beforeDeletion.get(instanceId)?.();
-      beforeDeletion.delete(instanceId);
-      const routed = await routesOf(instanceId);
-      if (routed.length > 0) return new Response(null, { status: 412 });
-      const failure = failingDeletions.get(instanceId)?.shift();
-      if (failure !== undefined) return new Response(null, { status: failure });
-      deletedData.push(instanceId);
-      return new Response(null, { status: 204 });
-    }
-    if (request.method === "POST" && pathname === "/internal/storage-usage") {
-      const body = Schema.decodeUnknownSync(UsageRequest)(await request.json());
-      if (unavailableUsageInstances.has(body.instance_id)) {
-        return new Response(null, { status: 503 });
-      }
-      return Response.json({ usage_bytes: usageByInstance.get(body.instance_id) ?? "0" });
-    }
-    return new Response(null, { status: 404 });
+const compute = startCompute({
+  "/internal/check-records": async (request) => {
+    const body = decodeRecordChecksRequest(request);
+    await beforeCheckReply.get(body.domain)?.();
+    if (invalidDomainNames.has(body.domain)) return answer(400);
+    if (unavailableCheckDomains.has(body.domain)) return answer(503);
+    return Response.json(recordChecksOf(body, { ownership: "missing", mx: "missing" }));
+  },
+  "/internal/instances/delete": async (request) => {
+    const { instance_id: instanceId } = Schema.decodeUnknownSync(DeleteRequest)(request);
+    await beforeDeletion.get(instanceId)?.();
+    beforeDeletion.delete(instanceId);
+    const routed = await routesOf(instanceId);
+    if (routed.length > 0) return answer(412);
+    const failure = failingDeletions.get(instanceId)?.shift();
+    if (failure !== undefined) return answer(failure);
+    deletedData.push(instanceId);
+    return answer(204);
+  },
+  "/internal/storage-usage": (request) => {
+    const { instance_id: instanceId } = Schema.decodeUnknownSync(UsageRequest)(request);
+    return unavailableUsageInstances.has(instanceId)
+      ? answer(503)
+      : Response.json({ usage_bytes: usageByInstance.get(instanceId) ?? "0" });
   },
 });
 
