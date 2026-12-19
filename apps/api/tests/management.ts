@@ -163,9 +163,7 @@ export async function startManagementApi({
               yield* registry.delete(domains).where(inArray(domains.instanceId, instanceIds));
               yield* registry.delete(instances).where(inArray(instances.id, instanceIds));
             }
-            yield* registry
-              .delete(organizations)
-              .where(inArray(organizations.id, organizationIds));
+            yield* registry.delete(organizations).where(inArray(organizations.id, organizationIds));
           }
           yield* registry.delete(apiKeys).where(inArray(apiKeys.referenceId, madeUsers));
           yield* registry.delete(users).where(inArray(users.id, madeUsers));

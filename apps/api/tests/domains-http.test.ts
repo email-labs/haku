@@ -613,7 +613,10 @@ test("deleting a pending Domain leaves the Instance that has it admitted routed"
   const held = await addDomainFor(owner, holder.id, shared);
   const pending = await addDomainFor(owner, bystander.id, shared);
   ownershipOutcomes.set(outcomeKey(holder.id, shared), "passes");
-  await api.request({ path: `/v1/domains/${held.id}/record-checks`, method: "POST" }, owner.session);
+  await api.request(
+    { path: `/v1/domains/${held.id}/record-checks`, method: "POST" },
+    owner.session,
+  );
 
   expect((await deleteDomain(owner, pending.id)).status).toBe(204);
   expect(await routesOf(shared)).toEqual([{ instanceId: holder.id }]);

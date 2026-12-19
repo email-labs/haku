@@ -278,35 +278,30 @@ const findExistingMailAccount = Effect.fn("findExistingMailAccount")(function* (
   return existing;
 });
 
-const commitMailAccount = Effect.fn("commitMailAccount")(function* ({
+const commitMailAccount = Effect.fn("commitMailAccount")(function* <E, R>({
   id,
   instanceId,
   address,
   domain,
   storageLimitBytes,
+  beforeCommit,
 }: {
   readonly id: MailAccountId;
   readonly instanceId: InstanceId;
   readonly address: string;
   readonly domain: string;
   readonly storageLimitBytes: string | null | undefined;
+  /** Runs while no other create can commit this address. Its failure leaves the address free. */
+  readonly beforeCommit: Effect.Effect<unknown, E, R>;
 }) {
   const registry = yield* Registry;
-  return yield* registry.transaction((transaction) =>
+  yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
-      // Locked against deletion of the Domain, which is refused once this Mail Account exists.
-      const [admitted] = yield* transaction
-        .select({ name: domains.name })
-        .from(domains)
-        .where(and(eq(domains.name, domain), eq(domains.instanceId, instanceId)))
-        .for("share");
-      if (admitted === undefined) {
-        return yield* domainNotAdmitted();
-      }
+      // Reserves the address: another create's insert waits here until this one commits or fails.
       const [inserted] = yield* transaction
         .insert(mailAccounts)
         .values({ id, instanceId, address, domain })
-        .onConflictDoNothing({ target: [mailAccounts.instanceId, mailAccounts.address] })
+        .onConflictDoNothing()
         .returning({ id: mailAccounts.id });
       if (inserted === undefined) {
         const [existing] = yield* transaction
@@ -318,21 +313,21 @@ const commitMailAccount = Effect.fn("commitMailAccount")(function* ({
         }
         return yield* new ServerError();
       }
+      yield* beforeCommit;
+      // Locked against deletion of the Domain, which is refused once this Mail Account exists.
+      const [admitted] = yield* transaction
+        .select({ name: domains.name })
+        .from(domains)
+        .where(and(eq(domains.name, domain), eq(domains.instanceId, instanceId)))
+        .for("share");
+      if (admitted === undefined) {
+        return yield* domainNotAdmitted();
+      }
       if (storageLimitBytes !== undefined && storageLimitBytes !== null) {
-        const bytes = BigInt(storageLimitBytes);
         yield* transaction
           .insert(mailAccountStorageLimits)
-          .values({ mailAccountId: inserted.id, bytes })
-          .onConflictDoUpdate({
-            target: mailAccountStorageLimits.mailAccountId,
-            set: { bytes },
-          });
-      } else if (storageLimitBytes === null) {
-        yield* transaction
-          .delete(mailAccountStorageLimits)
-          .where(eq(mailAccountStorageLimits.mailAccountId, inserted.id));
+          .values({ mailAccountId: id, bytes: BigInt(storageLimitBytes) });
       }
-      return inserted.id;
     }),
   );
 });
@@ -419,8 +414,9 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
 
 /**
  * Creates a Mail Account on an admitted Domain of the Instance and returns its generated password
- * once. Provisions Compute before indexing in the registry so uncommitted accounts never appear
- * in lists, and retries after a half-failed create replace the unseen password on Compute.
+ * once. Provisions Compute before indexing in the registry, so a create that failed halfway is
+ * never listed and can be repeated. Of overlapping creates for one address, only the one that
+ * commits in the registry succeeds, and no other changes the password it returns.
  */
 export const createMailAccount = Effect.fn("createMailAccount")(function* (
   config: ComputeConfig,
@@ -450,36 +446,26 @@ export const createMailAccount = Effect.fn("createMailAccount")(function* (
     Base64Url.encode(yield* random.randomBytes(generatedPasswordBytes)),
   );
 
-  let provisioned = yield* provisionMailAccountOnCompute(config, {
-    instanceId,
-    id: candidateId,
-    address,
-    password,
-    replacePassword: false,
-  });
-
-  if (!provisioned.created) {
-    const raced = yield* findExistingMailAccount(instanceId, address);
-    if (raced !== undefined) {
-      return yield* mailAccountAlreadyExists(raced.id);
-    }
-    // Compute has the account from an earlier attempt that failed before the registry committed,
-    // so the caller never saw its password. Replace it with the password we are about to return.
-    provisioned = yield* provisionMailAccountOnCompute(config, {
+  const provision = (replacePassword: boolean) =>
+    provisionMailAccountOnCompute(config, {
       instanceId,
       id: candidateId,
       address,
       password,
-      replacePassword: true,
+      replacePassword,
     });
-  }
 
-  const id = yield* commitMailAccount({
-    id: provisioned.id,
+  const { id, created } = yield* provision(false);
+  yield* commitMailAccount({
+    id,
     instanceId,
     address,
     domain,
     storageLimitBytes: payload.storageLimitBytes,
+    // Compute already had it, from a create that failed halfway or one still running. Its password
+    // may be replaced only while the address is reserved: otherwise the other create could still
+    // commit and return a password that no longer works.
+    beforeCommit: created ? Effect.void : provision(true),
   });
 
   const overrideBytes =
