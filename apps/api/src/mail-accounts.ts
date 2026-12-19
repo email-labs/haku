@@ -3,25 +3,28 @@
 import type { listQuery } from "@haku/contract/lists";
 import { mailAccountAddress, type mailAccountCreate } from "@haku/contract/mail-accounts";
 import { managementApi } from "@haku/contract/management-api";
-import { Conflict, NotFound, ServerError, Unavailable } from "@haku/contract/problems";
+import { Conflict, NotFound, ServerError } from "@haku/contract/problems";
 import { storageBytes } from "@haku/contract/storage-quotas";
 import { type InstanceId, MailAccountId } from "@haku/id";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { Effect, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { Base64Url } from "effect/encoding";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ownedByCaller } from "./caller";
-import type { controlPlaneConfig } from "./config";
+import {
+  askCompute,
+  callCompute,
+  type ComputeConfig,
+  computeErrors,
+  missingOnCompute,
+} from "./compute";
 import { Registry } from "./database";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { domains, instances, mailAccounts, mailAccountStorageLimits } from "./schema";
 import { readStorageUsage } from "./storage-quotas";
-
-type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 type MailAccountListQuery = Schema.Struct.Type<typeof listQuery> & {
   readonly prefix?: string;
@@ -60,13 +63,7 @@ const canonicalizePrefix = (rawPrefix: string) => {
 
 const escapeLikePattern = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 
-const computeUnavailable = (failure: { readonly _tag: string }) =>
-  Effect.logWarning("Compute was unavailable during Mail Account operation").pipe(
-    Effect.annotateLogs({ event: "mail_account_compute_unavailable", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new Unavailable())),
-  );
-
-const provisionMailAccountOnCompute = Effect.fn("provisionMailAccountOnCompute")(function* (
+const provisionMailAccountOnCompute = (
   config: ComputeConfig,
   {
     instanceId,
@@ -81,121 +78,25 @@ const provisionMailAccountOnCompute = Effect.fn("provisionMailAccountOnCompute")
     readonly password: Redacted.Redacted<string>;
     readonly replacePassword: boolean;
   },
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/mail-accounts", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({
-      instance_id: instanceId,
-      id,
-      address,
-      password: Redacted.value(password),
-      replace_password: replacePassword,
-    }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 404 || response.status === 412) {
-    return yield* domainNotAdmitted();
-  }
-  if (response.status !== 200 && response.status !== 201) {
-    yield* Effect.logWarning("Compute refused to provision Mail Account").pipe(
-      Effect.annotateLogs({
-        event: "mail_account_provision_unavailable",
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-  return yield* HttpClientResponse.schemaBodyJson(
+) =>
+  askCompute(
+    config,
+    {
+      path: "/internal/mail-accounts",
+      body: {
+        instance_id: instanceId,
+        id,
+        address,
+        password: Redacted.value(password),
+        replace_password: replacePassword,
+      },
+    },
     Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
-  )(response);
-});
-
-const resetMailAccountPasswordOnCompute = Effect.fn("resetMailAccountPasswordOnCompute")(function* (
-  config: ComputeConfig,
-  {
-    instanceId,
-    id,
-    address,
-    password,
-  }: {
-    readonly instanceId: InstanceId;
-    readonly id: MailAccountId;
-    readonly address: string;
-    readonly password: Redacted.Redacted<string>;
-  },
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/mail-accounts/password-reset", config.computeUrl),
   ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({
-      instance_id: instanceId,
-      id,
-      address,
-      password: Redacted.value(password),
-    }),
+    Effect.catchTag("ComputeRefused", (refusal) =>
+      Effect.fail(refusal.status === 404 || refusal.status === 412 ? domainNotAdmitted() : refusal),
+    ),
   );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 404) {
-    return yield* new NotFound();
-  }
-  if (response.status !== 204) {
-    yield* Effect.logWarning("Compute refused to reset Mail Account password").pipe(
-      Effect.annotateLogs({
-        event: "mail_account_password_reset_unavailable",
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-});
-
-const removeMailAccountOnCompute = Effect.fn("removeMailAccountOnCompute")(function* (
-  config: ComputeConfig,
-  {
-    instanceId,
-    id,
-    address,
-  }: { readonly instanceId: InstanceId; readonly id: MailAccountId; readonly address: string },
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/mail-accounts/remove", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({ instance_id: instanceId, id, address }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status !== 204) {
-    yield* Effect.logWarning("Compute refused to remove Mail Account").pipe(
-      Effect.annotateLogs({
-        event: "mail_account_removal_unavailable",
-        mail_account_id: id,
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-});
 
 const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(function* (
   config: ComputeConfig,
@@ -203,37 +104,18 @@ const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(f
   addresses: readonly string[],
 ) {
   if (addresses.length === 0) {
-    return {} as Record<string, string>;
+    const none: Readonly<Record<string, string>> = {};
+    return none;
   }
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/storage-usage/mail-accounts", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({ instance_id: instanceId, addresses }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 404) {
-    return yield* new NotFound();
-  }
-  if (response.status !== 200) {
-    yield* Effect.logWarning("Compute refused to report Mail Accounts storage usage").pipe(
-      Effect.annotateLogs({
-        event: "mail_accounts_storage_usage_unavailable",
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-  const body = yield* HttpClientResponse.schemaBodyJson(
+  const { usage_bytes: usage } = yield* askCompute(
+    config,
+    {
+      path: "/internal/storage-usage/mail-accounts",
+      body: { instance_id: instanceId, addresses },
+    },
     Schema.Struct({ usage_bytes: Schema.Record(Schema.String, storageBytes) }),
-  )(response);
-  return body.usage_bytes;
+  ).pipe(Effect.catchTag("ComputeRefused", missingOnCompute));
+  return usage;
 });
 
 const readOwnedInstance = Effect.fn("readOwnedInstanceForMailAccounts")(function* (
@@ -535,12 +417,15 @@ export const resetMailAccountPassword = Effect.fn("resetMailAccountPassword")(fu
   const password = Redacted.make(
     Base64Url.encode(yield* random.randomBytes(generatedPasswordBytes)),
   );
-  yield* resetMailAccountPasswordOnCompute(config, {
-    instanceId: found.instanceId,
-    id: mailAccountId,
-    address: found.address,
-    password,
-  });
+  yield* callCompute(config, {
+    path: "/internal/mail-accounts/password-reset",
+    body: {
+      instance_id: found.instanceId,
+      id: mailAccountId,
+      address: found.address,
+      password: Redacted.value(password),
+    },
+  }).pipe(Effect.catchTag("ComputeRefused", missingOnCompute));
   return { password: Redacted.value(password) };
 });
 
@@ -566,21 +451,21 @@ export const deleteMailAccount = Effect.fn("deleteMailAccount")(function* (
   if (found === undefined) {
     return yield* new NotFound();
   }
-  yield* removeMailAccountOnCompute(config, found);
+  yield* callCompute(config, {
+    path: "/internal/mail-accounts/remove",
+    body: { instance_id: found.instanceId, id: found.id, address: found.address },
+  });
   // Its storage limit goes with it.
   yield* registry.delete(mailAccounts).where(eq(mailAccounts.id, found.id));
 });
 
 const mailAccountErrors = {
+  ComputeUnavailable: computeErrors.ComputeUnavailable,
+  ComputeRefused: computeErrors.ComputeRefused,
   EffectDrizzleQueryError: operationFailed,
-  HttpClientError: computeUnavailable,
-  HttpBodyError: operationFailed,
-  TimeoutError: computeUnavailable,
 };
 
-const mailAccountReadErrors = { ...mailAccountErrors, SchemaError: operationFailed };
-
-const mailAccountCreateErrors = { ...mailAccountReadErrors, SqlError: operationFailed };
+const mailAccountReadErrors = { ...computeErrors, EffectDrizzleQueryError: operationFailed };
 
 /** Implements the Mail Accounts endpoints. */
 export function mailAccountHandlers(config: ComputeConfig) {
@@ -593,7 +478,7 @@ export function mailAccountHandlers(config: ComputeConfig) {
       )
       .handle("create", ({ params, payload }) =>
         createMailAccount(config, params.instanceId, payload).pipe(
-          Effect.catchTags(mailAccountCreateErrors),
+          Effect.catchTags({ ...mailAccountReadErrors, SqlError: operationFailed }),
         ),
       )
       .handle("read", ({ params }) =>

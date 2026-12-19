@@ -8,16 +8,22 @@ import {
 } from "@haku/contract/domains";
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
-import { Conflict, NotFound, Unavailable } from "@haku/contract/problems";
+import { Conflict, NotFound } from "@haku/contract/problems";
 import { DomainId, InstanceId } from "@haku/id";
 import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
 import { ownedByCaller } from "./caller";
-import type { controlPlaneConfig } from "./config";
+import {
+  askCompute,
+  type ComputeConfig,
+  computeErrors,
+  ComputeUnavailable,
+  InvalidComputeResponse,
+} from "./compute";
 import { Registry } from "./database";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
@@ -30,8 +36,6 @@ import {
   recordCheckResult,
   recordChecks,
 } from "./schema";
-
-type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 /** Identifies a Domain, pending or admitted, of an Instance. */
 export interface DomainTarget {
@@ -85,20 +89,7 @@ export class InvalidDomainName extends Data.TaggedError("InvalidDomainName")<{
   readonly message: string;
 }> {}
 
-/** Compute could not be reached in time or refused the Record Check with a non-200 status. */
-export class ComputeUnavailable extends Data.TaggedError("ComputeUnavailable")<{
-  readonly message: string;
-  readonly status?: number;
-  readonly cause?: unknown;
-}> {}
-
-/** Compute returned a response that failed decoding or lacked valid ownership and MX checks. */
-export class InvalidComputeResponse extends Data.TaggedError("InvalidComputeResponse")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
-
-/** An unexpected Platform Registry or request-encoding failure interrupted the Domain operation. */
+/** An unexpected Platform Registry failure interrupted the Domain operation. */
 export class DomainOperationFailed extends Data.TaggedError("DomainOperationFailed")<{
   readonly message: string;
   readonly cause?: unknown;
@@ -175,51 +166,28 @@ export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks"
   target: DomainTarget,
   token: string,
 ) {
-  const http = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/check-records", config.computeUrl),
+  const records = yield* askCompute(
+    config,
+    {
+      path: "/internal/check-records",
+      body: { instance_id: target.instanceId, domain: target.domain, token },
+    },
+    ComputeRecordChecks,
   ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({
-      instance_id: target.instanceId,
-      domain: target.domain,
-      token,
-    }),
-    Effect.mapError(
-      (cause) =>
-        new DomainOperationFailed({ message: "Could not encode the Compute request", cause }),
+    Effect.catchTag("ComputeRefused", ({ status }) =>
+      Effect.fail(
+        status === 400
+          ? new InvalidDomainName({
+              domain: target.domain,
+              message:
+                "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
+            })
+          : new ComputeUnavailable({
+              status,
+              message: `Compute refused the Record Check (HTTP ${status})`,
+            }),
+      ),
     ),
-  );
-  const response = yield* http.execute(request).pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.timeout("30 seconds"),
-    Effect.mapError(
-      (cause) => new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
-    ),
-  );
-  if (response.status === 400) {
-    return yield* new InvalidDomainName({
-      domain: target.domain,
-      message:
-        "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
-    });
-  }
-  if (response.status !== 200) {
-    return yield* new ComputeUnavailable({
-      status: response.status,
-      message: `Compute refused the Record Check (HTTP ${response.status})`,
-    });
-  }
-  const records = yield* HttpClientResponse.schemaBodyJson(ComputeRecordChecks)(response).pipe(
-    Effect.timeout("30 seconds"),
-    Effect.catchTags({
-      TimeoutError: (cause) =>
-        Effect.fail(new ComputeUnavailable({ message: "Could not reach the Compute API", cause })),
-      HttpClientError: (cause) =>
-        Effect.fail(new InvalidComputeResponse({ message: "Invalid Compute API response", cause })),
-      SchemaError: (cause) =>
-        Effect.fail(new InvalidComputeResponse({ message: "Invalid Compute API response", cause })),
-    }),
   );
   const [ownership, extraOwnership] = records.filter((record) => record.purpose === "ownership");
   const [mx, extraMx] = records.filter((record) => record.purpose === "mx");
@@ -471,12 +439,6 @@ const invalidDomain = (message: string) =>
     detail: "Request validation failed",
     errors: [{ path: ["payload", "name"], message }],
   });
-
-const computeUnavailable = (failure: { readonly _tag: string }) =>
-  Effect.logWarning("Compute was unavailable during Domain operation").pipe(
-    Effect.annotateLogs({ event: "domain_compute_unavailable", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new Unavailable())),
-  );
 
 const decodeRequiredRecords = (rows: readonly SavedCheckRow[]) =>
   Effect.forEach(rows, (row) =>
@@ -740,8 +702,8 @@ export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (ha
           DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
           DomainTokenChanged: operationFailed,
           InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
-          ComputeUnavailable: computeUnavailable,
-          InvalidComputeResponse: operationFailed,
+          ComputeUnavailable: computeErrors.ComputeUnavailable,
+          InvalidComputeResponse: computeErrors.InvalidComputeResponse,
           DomainOperationFailed: operationFailed,
           EffectDrizzleQueryError: operationFailed,
           SchemaError: operationFailed,
@@ -763,8 +725,8 @@ export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (ha
           DomainNotFound: () => Effect.fail(new NotFound()),
           DomainTokenChanged: operationFailed,
           InvalidDomainName: operationFailed,
-          ComputeUnavailable: computeUnavailable,
-          InvalidComputeResponse: operationFailed,
+          ComputeUnavailable: computeErrors.ComputeUnavailable,
+          InvalidComputeResponse: computeErrors.InvalidComputeResponse,
           DomainOperationFailed: operationFailed,
           EffectDrizzleQueryError: operationFailed,
           SchemaError: operationFailed,

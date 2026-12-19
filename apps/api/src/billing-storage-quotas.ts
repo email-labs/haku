@@ -12,8 +12,8 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { bearerCheck } from "./authorization";
 import { Registry } from "./database";
+import { operationFailed } from "./failures";
 import { instances } from "./schema";
-import { storageQuotaOperationFailed } from "./storage-quotas";
 
 type BillingRequest = typeof billingStorageQuotaRequest.Type;
 
@@ -45,7 +45,7 @@ export const billingStorageQuotaHandlers = HttpApiBuilder.group(
     handlers.handle("manage", ({ payload }) =>
       execute(payload).pipe(
         Effect.catchTags({
-          EffectDrizzleQueryError: storageQuotaOperationFailed,
+          EffectDrizzleQueryError: operationFailed,
         }),
       ),
     ),

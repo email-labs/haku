@@ -25,7 +25,7 @@ import { type Auth, authRoutes, isAuthPath } from "./auth";
 import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
 import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
 import { authorizeCallers } from "./caller";
-import type { controlPlaneConfig } from "./config";
+import type { ComputeConfig } from "./compute";
 import type { Registry } from "./database";
 import { domainHandlers, domainsLayer } from "./domains";
 import { instanceHandlers } from "./instances";
@@ -129,7 +129,7 @@ export function managementApi<E, AuthE>({
   publicUrl,
   billingSecret,
 }: {
-  readonly compute: Effect.Success<typeof controlPlaneConfig>;
+  readonly compute: ComputeConfig;
   readonly registry: Layer.Layer<Registry, E>;
   readonly auth: Layer.Layer<Auth, AuthE>;
   readonly publicUrl: Option.Option<URL>;
