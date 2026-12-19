@@ -125,10 +125,8 @@ pub(crate) async fn usage(
     Json(request): Json<StorageUsageRequest>,
 ) -> Result<Json<StorageUsageResponse>, StatusCode> {
     let instance_id = request.instance_id;
+    compute.require_instance(instance_id).await?;
     let bytes = if let Some(address) = request.address {
-        if compute.route(address.domain()).await? != Some(instance_id) {
-            return Err(StatusCode::NOT_FOUND);
-        }
         compute
             .databases
             .mail_account_storage_usage(instance_id, &address)
@@ -138,15 +136,6 @@ pub(crate) async fn usage(
             })?
             .ok_or(StatusCode::NOT_FOUND)?
     } else {
-        let exists =
-            sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
-                .bind(Text(instance_id))
-                .fetch_optional(&compute.registry)
-                .await
-                .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
-        if exists.is_none() {
-            return Err(StatusCode::NOT_FOUND);
-        }
         let now = crate::delivery::received_at()
             .ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
         compute
@@ -173,15 +162,7 @@ pub(crate) async fn mail_accounts_usage(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let instance_id = request.instance_id;
-    let exists =
-        sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
-            .bind(Text(instance_id))
-            .fetch_optional(&compute.registry)
-            .await
-            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
-    if exists.is_none() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    compute.require_instance(instance_id).await?;
     let usage = compute
         .databases
         .mail_accounts_storage_usage(instance_id, &request.addresses)
@@ -199,7 +180,8 @@ pub(crate) async fn mail_accounts_usage(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use axum::http::StatusCode;
+    use axum::{Json, extract::State, http::StatusCode};
+    use haku_contract::{MailAccountsStorageUsageRequest, StorageUsageRequest};
     use haku_core::email_address::EmailAddress;
     use haku_id::{InstanceId, MailAccountId};
     use sqlx::{postgres::PgPoolOptions, types::Text};
@@ -289,6 +271,58 @@ mod tests {
             .limits(InstanceId::from_u128(8), &"plain@example.test".parse()?)
             .await;
         assert_eq!(missing, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_a_listed_mail_account_whose_domain_no_longer_routes() -> Result<()> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(());
+        };
+        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
+        // The temporary tables are visible only to this endpoint's registry connection.
+        compute.registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE instances (id text);
+             CREATE TEMP TABLE domain_routes (domain text, instance_id text)",
+        )
+        .execute(&compute.registry)
+        .await?;
+        let instance_id = InstanceId::generate();
+        sqlx::query("INSERT INTO instances VALUES ($1)")
+            .bind(Text(instance_id))
+            .execute(&compute.registry)
+            .await?;
+        let address: EmailAddress = "mail@example.test".parse()?;
+        compute
+            .databases
+            .provision_mail_account(instance_id, None, &address, "hash", false)
+            .await?;
+        let compute = std::sync::Arc::new(compute);
+
+        let listed = super::mail_accounts_usage(
+            State(std::sync::Arc::clone(&compute)),
+            Json(MailAccountsStorageUsageRequest {
+                instance_id,
+                addresses: vec![address.clone()],
+            }),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("listing failed: {status}"))?;
+        let read = super::usage(
+            State(compute),
+            Json(StorageUsageRequest {
+                instance_id,
+                address: Some(address.clone()),
+            }),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("reading failed: {status}"))?;
+        assert_eq!(listed.usage_bytes.get(address.as_str()), Some(&read.usage_bytes));
         Ok(())
     }
 }
