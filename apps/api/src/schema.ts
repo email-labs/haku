@@ -289,15 +289,17 @@ export const mailAccounts = pgTable(
 export const mailAccountStorageLimits = pgTable(
   "mail_account_storage_limits",
   {
-    instanceId: text("instance_id")
-      .$type<InstanceId>()
-      .notNull()
-      .references(() => instances.id),
-    address: text("address").notNull(),
+    mailAccountId: text("mail_account_id")
+      .$type<MailAccountId>()
+      .primaryKey()
+      .references(() => mailAccounts.id, { onDelete: "cascade" }),
     bytes: bigint("bytes", { mode: "bigint" }).notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.instanceId, table.address] }),
+    check(
+      "mail_account_storage_limits_mail_account_id_type",
+      isId(table.mailAccountId, MailAccountId),
+    ),
     check("mail_account_storage_limit_nonnegative", sql`${table.bytes} >= 0`),
   ],
 );

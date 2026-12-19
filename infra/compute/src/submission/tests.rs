@@ -56,13 +56,20 @@ async fn smtp_storage_refusals_leave_no_outbound_message_object() -> Result<()> 
     sqlx::query("UPDATE instances SET storage_limit = NULL")
         .execute(&fixture.compute.registry)
         .await?;
+    let account_id = haku_id::MailAccountId::generate();
     sqlx::query(
-        "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
+        "INSERT INTO mail_accounts (id, instance_id, address, domain) VALUES ($1, $2, $3, $4)",
     )
+    .bind(Text(account_id))
     .bind(Text(fixture.instance))
     .bind(ADDRESS)
+    .bind(DOMAIN)
     .execute(&fixture.compute.registry)
     .await?;
+    sqlx::query("INSERT INTO mail_account_storage_limits (mail_account_id, bytes) VALUES ($1, 0)")
+        .bind(Text(account_id))
+        .execute(&fixture.compute.registry)
+        .await?;
     assert!(matches!(send().await, Err(reason) if reason.as_str() == "mail_account_storage_full"));
     assert!(!fixture.message_directory().exists());
     assert_eq!(fixture.committed().await?, 0);
@@ -1249,6 +1256,7 @@ impl Fixture {
         for table in [
             "domains",
             "instances",
+            "mail_accounts",
             "mail_account_storage_limits",
             "sending_catalog",
             "test_send_results",

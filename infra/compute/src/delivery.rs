@@ -1061,6 +1061,7 @@ pub(crate) mod tests {
             };
             sqlx::raw_sql(
                 "CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL);
+                 CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL);
                  CREATE TEMP TABLE mail_account_storage_limits
                    (LIKE public.mail_account_storage_limits INCLUDING ALL);",
             )

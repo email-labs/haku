@@ -51,6 +51,9 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: cargo build --locked --bin haku-compute --bin haku-edge
       - name: Provision through Compute, receive through Edge and read over JMAP
+        # GitHub rejects a script over 21,000 characters that contains an expression.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           bun run --filter @haku/api db:migrate
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
@@ -180,6 +183,27 @@ jobs:
           PYTHON
           export HAKU_TEST_STORAGE_USAGE
           HAKU_TEST_STORAGE_USAGE=$(cat "$RUNNER_TEMP/storage-usage")
+          export HAKU_SEED_MAIL_ACCOUNT_ID
+          HAKU_SEED_MAIL_ACCOUNT_ID=$(psql "$HAKU_REGISTRY_URL" -At -c \
+            "SELECT id FROM mail_accounts WHERE instance_id = '$HAKU_SEED_INSTANCE_ID' AND address = lower('$HAKU_SEED_MAIL_ADDRESS')")
+          # Without it, the Storage Quota tests would skip.
+          test -n "$HAKU_SEED_MAIL_ACCOUNT_ID"
+          export HAKU_MANAGEMENT_API_KEY
+          HAKU_MANAGEMENT_API_KEY=$(bun -e '
+            import { defaultKeyHasher } from "@better-auth/api-key";
+            import { ApiKeyId, MembershipId, UserId } from "@haku/id";
+            import { SQL } from "bun";
+            const db = new SQL(process.env.HAKU_REGISTRY_URL!);
+            const userId = UserId.make();
+            const key = "haku_ci_" + crypto.randomUUID().replaceAll("-", "");
+            const hashed = await defaultKeyHasher(key);
+            const [inst] = await db`SELECT organization_id FROM instances WHERE id = ${process.env.HAKU_SEED_INSTANCE_ID}`;
+            await db`INSERT INTO users (id, name, email, email_verified, is_administrator) VALUES (${userId}, ${"CI"}, ${"ci@example.test"}, true, true)`;
+            await db`INSERT INTO memberships (id, organization_id, user_id, role) VALUES (${MembershipId.make()}, ${inst.organization_id}, ${userId}, ${"owner"})`;
+            await db`INSERT INTO api_keys (id, config_id, name, key, reference_id, enabled, rate_limit_enabled) VALUES (${ApiKeyId.make()}, ${"user-full"}, ${"ci"}, ${hashed}, ${userId}, true, false)`;
+            await db.close();
+            process.stdout.write(key);
+          ')
           bun test apps/api/tests/storage-quotas.test.ts
           bun test apps/api/tests/billing-storage-quotas.test.ts
           python3 - <<'PYTHON'
@@ -528,7 +552,7 @@ jobs:
 
           # Edge keeps delivering to a cached address while PostgreSQL is down,
           # even after a refresh marks its cached routes as expired.
-          docker stop "${{ job.services.postgres.id }}"
+          docker stop "$POSTGRES_CONTAINER"
           kill -HUP "$edge_pid"
           python3 - <<'PYTHON'
           import os

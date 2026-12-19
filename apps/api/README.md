@@ -198,19 +198,23 @@ override restores its Instance default. A billing-managed Instance still
 allows users to set its Mail Account default and overrides.
 
 The `managementClient` of `@haku/sdk/management` exposes these methods under
-`client.storageQuotas`. Storage Quotas still take `HAKU_CONTROL_PLANE_SECRET` as
-their token, while every other resource takes an [API Key](#call-the-management-api-as-a-user).
+`client.storageQuotas`, using an [API Key](#call-the-management-api-as-a-user)
+(`HAKU_CONTROL_PLANE_SECRET` is never accepted on the management API).
+The HTTP routes are `GET` and `PATCH` at `/v1/instances/{instanceId}/storage-quota`
+and `/v1/mail-accounts/{mailAccountId}/storage-quota`.
 
-| Method | Result |
-| --- | --- |
-| `readInstance` | Instance usage, its limit and the Mail Account default |
-| `updateInstance` | Instance quota after applying the supplied settings |
-| `readMailAccount` | Mail Account usage, its override and its effective limit |
-| `updateMailAccount` | Mail Account quota after setting or clearing the override |
+| Method | Path | Result |
+| --- | --- | --- |
+| `readInstance` | `GET /v1/instances/{instanceId}/storage-quota` | Instance usage, its limit and the Mail Account default |
+| `updateInstance` | `PATCH /v1/instances/{instanceId}/storage-quota` | Instance quota after applying the supplied settings |
+| `readMailAccount` | `GET /v1/mail-accounts/{mailAccountId}/storage-quota` | Mail Account usage, its override and its effective limit |
+| `updateMailAccount` | `PATCH /v1/mail-accounts/{mailAccountId}/storage-quota` | Mail Account quota after setting or clearing the override |
 
 Each method takes a request with `params` and, for updates, a `payload`.
 For example, `client.storageQuotas.readInstance({ params: { instanceId } })`
-reads an Instance quota. Limits and usage are decimal byte
+reads an Instance quota, and
+`client.storageQuotas.readMailAccount({ params: { mailAccountId } })`
+reads a Mail Account quota. Limits and usage are decimal byte
 strings, and `null` clears a limit. Its methods return Promises and reject with
 the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
 `UnauthorizedError`, `ForbiddenError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`

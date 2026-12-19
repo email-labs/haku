@@ -1,17 +1,11 @@
 /** Shared wire schemas for the Storage Quota management API. */
 
-import { InstanceId } from "@haku/id";
+import { InstanceId, MailAccountId } from "@haku/id";
 import { Schema } from "effect";
-import {
-  HttpApiEndpoint,
-  HttpApiError,
-  HttpApiGroup,
-  HttpApiMiddleware,
-  HttpApiSecurity,
-  OpenApi,
-} from "effect/http-api";
+import { HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/http-api";
 
-import { NotFound, problemType, ServerError, Unauthorized, Unavailable } from "./problems";
+import { Authorization } from "./authorization";
+import { NotFound, problemType, ServerError, Unavailable } from "./problems";
 
 /** Nonnegative signed 64-bit byte count encoded as a decimal string. */
 export const storageBytes = Schema.String.check(
@@ -45,30 +39,20 @@ export const mailAccountStorageQuota = Schema.Struct({
   usageBytes: storageBytes,
 });
 
-/** Refusal when an administrator attempts to replace a billing-managed limit. */
+/** Refusal when a User attempts to replace a billing-managed limit. */
 export class BillingManaged extends HttpApiError.Problem<BillingManaged>()("BillingManaged", {
   type: problemType("billing-managed"),
   status: 403,
   title: "The billing plan manages this Instance storage limit",
 }) {}
 
-/** Bearer authorization for deployment administrators. */
-export class StorageQuotaAuthorization extends HttpApiMiddleware.Service<StorageQuotaAuthorization>()(
-  "haku/StorageQuotaAuthorization",
-  {
-    error: Unauthorized,
-    security: { bearer: HttpApiSecurity.bearer },
-    requiredForClient: true,
-  },
-) {}
-
 const instancePath = "/v1/instances/:instanceId/storage-quota";
-const mailAccountPath = "/v1/instances/:instanceId/mail-accounts/:address/storage-quota";
+const mailAccountPath = "/v1/mail-accounts/:mailAccountId/storage-quota";
 const instanceParams = { instanceId };
-const mailAccountParams = { instanceId, address: Schema.String };
+const mailAccountParams = { mailAccountId: MailAccountId.schema };
 const errors = [HttpApiError.BadRequestProblem, NotFound, Unavailable, ServerError];
 
-/** Reads and updates Storage Quotas, for deployment administrators. */
+/** Reads and updates Storage Quotas in Organizations the caller owns. */
 export const storageQuotasGroup = HttpApiGroup.make("storageQuotas")
   .add(
     HttpApiEndpoint.get("readInstance", instancePath, {
@@ -106,4 +90,4 @@ export const storageQuotasGroup = HttpApiGroup.make("storageQuotas")
       "Sets a Mail Account override. Null restores the Instance default.",
     ),
   )
-  .middleware(StorageQuotaAuthorization);
+  .middleware(Authorization);

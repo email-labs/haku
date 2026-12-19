@@ -47,10 +47,7 @@ export type InstanceStorageQuota = typeof instanceStorageQuota.Type;
 /** A Mail Account's storage usage, override and effective limit. */
 export type MailAccountStorageQuota = typeof mailAccountStorageQuota.Type;
 
-/**
- * Creates a client for every management API resource. The token is an API Key, except for Storage
- * Quotas, which still take the deployment secret.
- */
+/** Creates a client for every management API resource, authenticated with an API Key. */
 export function managementClient(origin: URL, token: string) {
   return promiseClient(Effect.runSync(managementEffects(origin, Redacted.make(token))));
 }

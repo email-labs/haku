@@ -1,0 +1,214 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c53b19b7-ebd1-484a-b57c-f9a9d732e538",
+  "prevIds": [
+    "158d7f27-ed00-41dd-8353-d4f8d1ed4898"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "n|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "e|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "n|con|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public",
+        "e|col|public.mail_account_storage_limits.instance_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mail_account_storage_limits",
+        "mail_account_id"
+      ],
+      "writes": [
+        "s|col|public.mail_account_storage_limits.mail_account_id",
+        "n|col|public.mail_account_storage_limits.mail_account_id",
+        "e|col|public.mail_account_storage_limits.mail_account_id"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mail_account_storage_limits",
+        "instance_id"
+      ],
+      "writes": [
+        "s|col|public.mail_account_storage_limits.instance_id",
+        "n|col|public.mail_account_storage_limits.instance_id",
+        "e|col|public.mail_account_storage_limits.instance_id"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mail_account_storage_limits",
+        "address"
+      ],
+      "writes": [
+        "s|col|public.mail_account_storage_limits.address",
+        "n|col|public.mail_account_storage_limits.address",
+        "e|col|public.mail_account_storage_limits.address"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_pk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|pk|public.mail_account_storage_limits"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public",
+        "n|col|public.mail_account_storage_limits.mail_account_id"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.mail_account_storage_limits.address.instance_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|fk|public.mail_account_storage_limits.mail_account_storage_limits_BTqrfjwZsN4Z_fkey",
+        "n|fk|public.mail_account_storage_limits.mail_account_storage_limits_BTqrfjwZsN4Z_fkey",
+        "e|fk|public.mail_account_storage_limits.mail_account_storage_limits_BTqrfjwZsN4Z_fkey",
+        "n|con|public.mail_account_storage_limits.mail_account_storage_limits_BTqrfjwZsN4Z_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public",
+        "n|tbl|public.mail_accounts",
+        "n|sch|public",
+        "n|col|public.mail_account_storage_limits.mail_account_id",
+        "n|col|public.mail_accounts.id",
+        "e|uniqueness|public.mail_accounts.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|ck|public.mail_account_storage_limits.mail_account_storage_limits_mail_account_id_type",
+        "n|ck|public.mail_account_storage_limits.mail_account_storage_limits_mail_account_id_type",
+        "e|ck|public.mail_account_storage_limits.mail_account_storage_limits_mail_account_id_type",
+        "n|con|public.mail_account_storage_limits.mail_account_storage_limits_mail_account_id_type"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public",
+        "n|col|public.mail_account_storage_limits.mail_account_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_account_storage_limits",
+        "name": "mail_account_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_account_storage_limits",
+        "name": "mail_account_storage_limits_BTqrfjwZsN4Z_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mail_account_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "mail_accounts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_account_storage_limits",
+        "name": "mail_account_storage_limits_mail_account_id_type",
+        "value": "\"mail_account_id\" ~ '^acct_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"mail_account_storage_limits\",\"instance_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"mail_account_storage_limits\",\"address\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"mail_account_storage_limits\",\"mail_account_storage_limits_instance_id_instances_id_fkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "pks\u0000[\"public\",\"mail_account_storage_limits\",\"mail_account_storage_limits_pkey\"]",
+      "set": {
+        "columns": [
+          "mail_account_id"
+        ]
+      }
+    }
+  ]
+}
