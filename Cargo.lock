@@ -713,7 +713,7 @@ name = "haku-auth"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "haku-telemetry",
  "hickory-proto",
  "mail-auth",
@@ -730,7 +730,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
  "haku-auth",
@@ -805,7 +805,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "haku-contract",
  "haku-core",
