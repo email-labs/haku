@@ -484,6 +484,7 @@ jobs:
           process.stdout.write(token);
           BUN
           python3 - <<'PYTHON'
+          import base64
           import imaplib
           import json
           import os
@@ -495,6 +496,7 @@ jobs:
 
           api_url = os.environ["HAKU_STORAGE_API_URL"]
           api_key = (Path(os.environ["RUNNER_TEMP"]) / "api-key").read_text().strip()
+          jmap_origin = os.environ["HAKU_EDGE_JMAP_ORIGIN"]
           tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
 
           def api(method, path, payload=None):
@@ -545,8 +547,44 @@ jobs:
           assert read["id"] == created["id"]
           assert "password" not in read
 
+          def jmap_auth(secret, expected):
+              credentials = base64.b64encode(f"{address}:{secret}".encode()).decode()
+              request = urllib.request.Request(
+                  jmap_origin + "/.well-known/jmap",
+                  headers={"Authorization": "Basic " + credentials},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=10, context=tls) as response:
+                      assert response.status == expected, (response.status, expected)
+              except urllib.error.HTTPError as error:
+                  assert error.code == expected, (error.code, expected)
+
           with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
               imap.login(address, password)
+              assert imap.select("INBOX") == ("OK", [b"0"])
+
+          # Warm Compute's credential cache before resetting the password.
+          jmap_auth(password, 200)
+          jmap_auth(password, 200)
+
+          status, reset = api("POST", f"/v1/mail-accounts/{created['id']}/password-reset")
+          assert status == 200, (status, reset)
+          new_password = reset["password"]
+          assert len(new_password) >= 32 and new_password != password
+
+          # Old password is refused immediately (including cached JMAP sign-in).
+          jmap_auth(password, 401)
+          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+              try:
+                  imap.login(address, password)
+                  raise SystemExit("old password was accepted over IMAP after reset")
+              except imaplib.IMAP4.error:
+                  pass
+
+          # New password works over IMAP and JMAP.
+          jmap_auth(new_password, 200)
+          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+              imap.login(address, new_password)
               assert imap.select("INBOX") == ("OK", [b"0"])
           PYTHON
 

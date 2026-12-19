@@ -179,6 +179,21 @@ pub struct RemoveMailAccountRequest {
     pub address: EmailAddress,
 }
 
+/// The control-plane operation for resetting a mail account's password.
+pub const RESET_MAIL_ACCOUNT_PASSWORD_PATH: &str = "/internal/mail-accounts/password-reset";
+
+/// Replaces a mail account's password using the platform registry's route for its address.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetMailAccountPasswordRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: InstanceId,
+    /// The address under a registered, routed domain.
+    pub address: EmailAddress,
+    /// The replacement mail credential.
+    pub password: SecretString,
+}
+
 /// The Edge operation that waits for committed routing changes.
 pub const ROUTING_CHANGES_PATH: &str = "/internal/routing/changes";
 

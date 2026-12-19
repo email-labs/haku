@@ -118,6 +118,49 @@ const provisionMailAccountOnCompute = Effect.fn("provisionMailAccountOnCompute")
   )(response);
 });
 
+const resetMailAccountPasswordOnCompute = Effect.fn("resetMailAccountPasswordOnCompute")(function* (
+  config: ComputeConfig,
+  {
+    instanceId,
+    address,
+    password,
+  }: {
+    readonly instanceId: InstanceId;
+    readonly address: string;
+    readonly password: Redacted.Redacted<string>;
+  },
+) {
+  const client = yield* HttpClient.HttpClient;
+  const request = yield* HttpClientRequest.post(
+    new URL("/internal/mail-accounts/password-reset", config.computeUrl),
+  ).pipe(
+    HttpClientRequest.bearerToken(config.secret),
+    HttpClientRequest.bodyJson({
+      instance_id: instanceId,
+      address,
+      password: Redacted.value(password),
+    }),
+  );
+  const response = yield* client
+    .execute(request)
+    .pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout("30 seconds"),
+    );
+  if (response.status === 404) {
+    return yield* new NotFound();
+  }
+  if (response.status !== 204) {
+    yield* Effect.logWarning("Compute refused to reset Mail Account password").pipe(
+      Effect.annotateLogs({
+        event: "mail_account_password_reset_unavailable",
+        status: response.status,
+      }),
+    );
+    return yield* new Unavailable();
+  }
+});
+
 const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(function* (
   config: ComputeConfig,
   instanceId: InstanceId,
@@ -437,12 +480,45 @@ export const readMailAccount = Effect.fn("readMailAccount")(function* (
   };
 });
 
-const mailAccountReadErrors = {
+/** Generates a new password for a Mail Account, updates Compute, and returns the password once. */
+export const resetMailAccountPassword = Effect.fn("resetMailAccountPassword")(function* (
+  config: ComputeConfig,
+  mailAccountId: MailAccountId,
+) {
+  const registry = yield* Registry;
+  const random = yield* SecureRandom.SecureRandom;
+  const [found] = yield* registry
+    .select({
+      instanceId: mailAccounts.instanceId,
+      address: mailAccounts.address,
+    })
+    .from(mailAccounts)
+    .innerJoin(instances, eq(mailAccounts.instanceId, instances.id))
+    .where(and(eq(mailAccounts.id, mailAccountId), yield* ownedByCaller(instances.organizationId)));
+  if (found === undefined) {
+    return yield* new NotFound();
+  }
+  const password = Redacted.make(
+    Base64Url.encode(yield* random.randomBytes(generatedPasswordBytes)),
+  );
+  yield* resetMailAccountPasswordOnCompute(config, {
+    instanceId: found.instanceId,
+    address: found.address,
+    password,
+  });
+  return { password: Redacted.value(password) };
+});
+
+const mailAccountResetErrors = {
   EffectDrizzleQueryError: operationFailed,
   HttpClientError: computeUnavailable,
   HttpBodyError: operationFailed,
-  SchemaError: operationFailed,
   TimeoutError: computeUnavailable,
+};
+
+const mailAccountReadErrors = {
+  ...mailAccountResetErrors,
+  SchemaError: operationFailed,
 };
 
 const mailAccountCreateErrors = {
@@ -466,6 +542,11 @@ export function mailAccountHandlers(config: ComputeConfig) {
       )
       .handle("read", ({ params }) =>
         readMailAccount(config, params.mailAccountId).pipe(Effect.catchTags(mailAccountReadErrors)),
+      )
+      .handle("resetPassword", ({ params }) =>
+        resetMailAccountPassword(config, params.mailAccountId).pipe(
+          Effect.catchTags(mailAccountResetErrors),
+        ),
       ),
   );
 }

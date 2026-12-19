@@ -135,3 +135,62 @@ async fn batch_storage_usage_reads_existing_mail_accounts_in_one_call()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn reset_mail_account_password_updates_only_password_hash()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let databases = InstanceDatabases::new(directory.path().to_owned());
+    let instance = InstanceId::from_u128(12);
+    let address = "alice@example.test".parse()?;
+    let missing = "missing@example.test".parse()?;
+
+    assert!(
+        !databases
+            .reset_mail_account_password(instance, &missing, "hash-missing")
+            .await?
+    );
+
+    let created = databases
+        .provision_mail_account(instance, None, &address, "hash-1", false)
+        .await?;
+    assert!(created.created);
+
+    let file = directory.path().join(format!("{instance}.sqlite3"));
+    let database = SqlitePool::connect(&format!("sqlite://{}", file.display())).await?;
+    sqlx::query("UPDATE mail_accounts SET storage_usage = 512 WHERE address = ?")
+        .bind("alice@example.test")
+        .execute(&database)
+        .await?;
+
+    assert!(
+        databases
+            .reset_mail_account_password(instance, &address, "hash-2")
+            .await?
+    );
+
+    let (id, hash, usage) = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT id, password_hash, storage_usage FROM mail_accounts WHERE address = ?",
+    )
+    .bind("alice@example.test")
+    .fetch_one(&database)
+    .await?;
+    assert_eq!(id, created.id.to_string());
+    assert_eq!(hash, "hash-2");
+    assert_eq!(usage, 512);
+
+    let mailbox_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mailboxes WHERE mail_account_id = ?")
+            .bind(created.id.to_string())
+            .fetch_one(&database)
+            .await?;
+    assert_eq!(mailbox_count, 1);
+
+    let missing_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mail_accounts WHERE address = ?")
+            .bind("missing@example.test")
+            .fetch_one(&database)
+            .await?;
+    assert_eq!(missing_count, 0);
+    Ok(())
+}
