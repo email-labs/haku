@@ -1024,6 +1024,656 @@
           }
         },
         "description": "Reads an Instance, its Primary Domain and its Storage Quota usage and limits."
+      },
+      "patch": {
+        "tags": [
+          "instances"
+        ],
+        "operationId": "instances.update",
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "organizationId": {
+                      "type": "string",
+                      "pattern": "^org_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "primaryDomain": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "admitted"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "organizationId",
+                    "primaryDomain"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Makes another of the Instance's Domains its Primary Domain.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "primaryDomainId": {
+                    "type": "string",
+                    "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                  }
+                },
+                "required": [
+                  "primaryDomainId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/instances/{instanceId}/domains": {
+      "get": {
+        "tags": [
+          "domains"
+        ],
+        "operationId": "domains.list",
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "description": "The `nextCursor` of the previous page."
+            },
+            "required": false
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                          },
+                          "instanceId": {
+                            "type": "string",
+                            "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "pending",
+                              "admitted"
+                            ]
+                          },
+                          "isPrimary": {
+                            "type": "boolean"
+                          },
+                          "requiredRecords": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "purpose": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ownership",
+                                    "mx",
+                                    "dkim"
+                                  ]
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "TXT",
+                                    "MX"
+                                  ]
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "expectedValue": {
+                                  "type": "string"
+                                },
+                                "check": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "foundValue": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "result": {
+                                          "type": "string",
+                                          "enum": [
+                                            "passes",
+                                            "missing",
+                                            "mismatched",
+                                            "unknown"
+                                          ]
+                                        },
+                                        "checkedAt": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "foundValue",
+                                        "result",
+                                        "checkedAt"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "purpose",
+                                "type",
+                                "name",
+                                "expectedValue",
+                                "check"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "instanceId",
+                          "name",
+                          "status",
+                          "isPrimary",
+                          "requiredRecords"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Lists an Instance's Domains, oldest first. Filter by exact Domain name with `name`."
+      },
+      "post": {
+        "tags": [
+          "domains"
+        ],
+        "operationId": "domains.create",
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "instanceId": {
+                      "type": "string",
+                      "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "admitted"
+                      ]
+                    },
+                    "isPrimary": {
+                      "type": "boolean"
+                    },
+                    "requiredRecords": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "purpose": {
+                            "type": "string",
+                            "enum": [
+                              "ownership",
+                              "mx",
+                              "dkim"
+                            ]
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "TXT",
+                              "MX"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "expectedValue": {
+                            "type": "string"
+                          },
+                          "check": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "foundValue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "result": {
+                                    "type": "string",
+                                    "enum": [
+                                      "passes",
+                                      "missing",
+                                      "mismatched",
+                                      "unknown"
+                                    ]
+                                  },
+                                  "checkedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "foundValue",
+                                  "result",
+                                  "checkedAt"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "purpose",
+                          "type",
+                          "name",
+                          "expectedValue",
+                          "check"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "instanceId",
+                    "name",
+                    "status",
+                    "isPrimary",
+                    "requiredRecords"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Adds a pending Domain to an Instance and runs its initial Required Record checks.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 1,
+                    "maxLength": 253
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/v1/domains/{domainId}": {
@@ -1227,6 +1877,229 @@
           }
         },
         "description": "Reads a Domain, its status, whether it is primary, and its Required Records with their latest Record Checks."
+      }
+    },
+    "/v1/domains/{domainId}/record-checks": {
+      "post": {
+        "tags": [
+          "domains"
+        ],
+        "operationId": "domains.checkRecords",
+        "parameters": [
+          {
+            "name": "domainId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "instanceId": {
+                      "type": "string",
+                      "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "admitted"
+                      ]
+                    },
+                    "isPrimary": {
+                      "type": "boolean"
+                    },
+                    "requiredRecords": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "purpose": {
+                            "type": "string",
+                            "enum": [
+                              "ownership",
+                              "mx",
+                              "dkim"
+                            ]
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "TXT",
+                              "MX"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "expectedValue": {
+                            "type": "string"
+                          },
+                          "check": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "foundValue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "result": {
+                                    "type": "string",
+                                    "enum": [
+                                      "passes",
+                                      "missing",
+                                      "mismatched",
+                                      "unknown"
+                                    ]
+                                  },
+                                  "checkedAt": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "foundValue",
+                                  "result",
+                                  "checkedAt"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "purpose",
+                          "type",
+                          "name",
+                          "expectedValue",
+                          "check"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "instanceId",
+                    "name",
+                    "status",
+                    "isPrimary",
+                    "requiredRecords"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain."
       }
     },
     "/v1/instances/{instanceId}/storage-quota": {

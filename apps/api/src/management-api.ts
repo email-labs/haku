@@ -29,7 +29,7 @@ import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
 import { authorizeCallers } from "./caller";
 import type { controlPlaneConfig } from "./config";
 import type { Registry } from "./database";
-import { domainHandlers } from "./domains";
+import { domainHandlers, domainsLayer } from "./domains";
 import { instanceHandlers } from "./instances";
 import { organizationHandlers } from "./organizations";
 import { storageQuotaHandlers } from "./storage-quotas";
@@ -142,7 +142,7 @@ export function managementApi<E, AuthE>({
         Layer.mergeAll(
           organizationHandlers,
           instanceHandlers(compute),
-          domainHandlers,
+          domainHandlers(compute),
           storageQuotaHandlers(compute),
         ),
       ),
@@ -154,6 +154,7 @@ export function managementApi<E, AuthE>({
     requestBoundary,
   ).pipe(
     Layer.provide(authorizeCallers(publicUrl)),
+    Layer.provideMerge(domainsLayer(compute)),
     Layer.provideMerge(
       Layer.mergeAll(
         registry,

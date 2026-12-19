@@ -2,10 +2,17 @@
 
 import { DomainId, InstanceId } from "@haku/id";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/http-api";
+import {
+  HttpApiEndpoint,
+  HttpApiError,
+  HttpApiGroup,
+  HttpApiSchema,
+  OpenApi,
+} from "effect/http-api";
 
 import { Authorization } from "./authorization";
-import { NotFound, ServerError } from "./problems";
+import { listOf, listQuery } from "./lists";
+import { Conflict, NotFound, ServerError, Unavailable } from "./problems";
 
 /** Whether a Domain is still pending ownership verification or admitted to mail routing. */
 export const domainStatus = Schema.Literals(["pending", "admitted"]);
@@ -59,9 +66,35 @@ export const domainName = Schema.String.check(
   Schema.isMaxLength(253),
 );
 
-/** Reads Domains in Organizations the caller owns. */
+/** Input to add a pending Domain to an Instance. */
+export const domainCreate = Schema.Struct({
+  name: domainName,
+});
+
+/** Lists, adds, reads and checks Domains in Organizations the caller owns. */
 export const domainsGroup = HttpApiGroup.make("domains")
   .add(
+    HttpApiEndpoint.get("list", "/v1/instances/:instanceId/domains", {
+      params: { instanceId: InstanceId.schema },
+      query: {
+        ...listQuery,
+        name: Schema.optionalKey(domainName),
+      },
+      success: listOf(domain),
+      error: [HttpApiError.BadRequestProblem, NotFound, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Lists an Instance's Domains, oldest first. Filter by exact Domain name with `name`.",
+    ),
+    HttpApiEndpoint.post("create", "/v1/instances/:instanceId/domains", {
+      params: { instanceId: InstanceId.schema },
+      payload: domainCreate,
+      success: domain.pipe(HttpApiSchema.status(201)),
+      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Adds a pending Domain to an Instance and runs its initial Required Record checks.",
+    ),
     HttpApiEndpoint.get("read", "/v1/domains/:domainId", {
       params: { domainId: DomainId.schema },
       success: domain,
@@ -69,6 +102,14 @@ export const domainsGroup = HttpApiGroup.make("domains")
     }).annotate(
       OpenApi.Description,
       "Reads a Domain, its status, whether it is primary, and its Required Records with their latest Record Checks.",
+    ),
+    HttpApiEndpoint.post("checkRecords", "/v1/domains/:domainId/record-checks", {
+      params: { domainId: DomainId.schema },
+      success: domain,
+      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain.",
     ),
   )
   .middleware(Authorization);

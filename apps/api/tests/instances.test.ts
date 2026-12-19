@@ -187,6 +187,16 @@ accessTests(api, "GET /v1/instances/{id}", async (owner) => {
   return { path: `/v1/instances/${created.id}` };
 });
 
+accessTests(api, "PATCH /v1/instances/{id}", async (owner) => {
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  return {
+    path: `/v1/instances/${created.id}`,
+    method: "PATCH",
+    payload: { primaryDomainId: created.primaryDomain.id },
+  };
+});
+
 accessTests(api, "GET /v1/domains/{id}", async (owner) => {
   const organizationId = await api.createOrganization(owner);
   const created = await createInstanceFor(owner, organizationId);
@@ -485,11 +495,88 @@ test("GET /v1/domains/{id} distinguishes primary and secondary Domains", async (
   });
 });
 
+test("PATCH /v1/instances/{id} makes another of its Domains primary and refuses Domains not belonging to it", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
+  const sibling = await createInstanceFor(owner, org);
+
+  const otherUser = await api.createUser();
+  const otherOrg = await api.createOrganization(otherUser);
+  const otherInst = await createInstanceFor(otherUser, otherOrg);
+
+  // Add a second Domain to `inst` via the management API.
+  const addResponse = await api.request(
+    { path: `/v1/instances/${inst.id}/domains`, payload: { name: newDomain() } },
+    owner.session,
+  );
+  expect(addResponse.status).toBe(201);
+  const second = decodeDomain(await addResponse.json());
+  expect(second.isPrimary).toBe(false);
+
+  // Switch Primary Domain to `second`.
+  const patchResponse = await api.request(
+    {
+      path: `/v1/instances/${inst.id}`,
+      method: "PATCH",
+      payload: { primaryDomainId: second.id },
+    },
+    owner.session,
+  );
+  expect(patchResponse.status).toBe(200);
+  expect(decodeInstance(await patchResponse.json())).toEqual({
+    id: inst.id,
+    organizationId: org,
+    primaryDomain: { id: second.id, name: second.name, status: "pending" },
+  });
+
+  // Reading the Instance and both Domains reflects the new Primary Domain.
+  const readInst = await api.request({ path: `/v1/instances/${inst.id}` }, owner.session);
+  expect(readInst.status).toBe(200);
+  expect(decodeInstanceDetails(await readInst.json()).primaryDomain).toEqual({
+    id: second.id,
+    name: second.name,
+    status: "pending",
+  });
+  const readOld = await api.request(
+    { path: `/v1/domains/${inst.primaryDomain.id}` },
+    owner.session,
+  );
+  expect(decodeDomain(await readOld.json()).isPrimary).toBe(false);
+  const readNew = await api.request({ path: `/v1/domains/${second.id}` }, owner.session);
+  expect(decodeDomain(await readNew.json()).isPrimary).toBe(true);
+
+  // Refuses a Domain from another Instance of the same User, another User's Instance, or unknown ID.
+  for (const foreignDomainId of [
+    sibling.primaryDomain.id,
+    otherInst.primaryDomain.id,
+    DomainId.make(),
+  ]) {
+    const refused = await api.request(
+      {
+        path: `/v1/instances/${inst.id}`,
+        method: "PATCH",
+        payload: { primaryDomainId: foreignDomainId },
+      },
+      owner.session,
+    );
+    await expectProblem(refused, 404, "not-found");
+  }
+
+  // Primary Domain remained `second` after the refused updates.
+  const stillSecond = await api.request({ path: `/v1/instances/${inst.id}` }, owner.session);
+  expect(decodeInstanceDetails(await stillSecond.json()).primaryDomain.id).toBe(second.id);
+});
+
 test("invalid payloads, queries and IDs are bad requests that name the field", async () => {
   const owner = await api.createUser();
   const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
   const cursor = (text: string) => Buffer.from(text).toString("base64url");
-  const cases: readonly [{ readonly path: string; readonly payload?: object }, string][] = [
+  const cases: readonly [
+    { readonly path: string; readonly method?: string; readonly payload?: object },
+    string,
+  ][] = [
     [{ path: `/v1/organizations/${org}/instances`, payload: { domain: "" } }, "payload.domain"],
     [{ path: `/v1/organizations/${org}/instances`, payload: { domain: "   " } }, "payload.domain"],
     [
@@ -500,6 +587,14 @@ test("invalid payloads, queries and IDs are bad requests that name the field", a
     [{ path: `/v1/organizations/${org}/instances?limit=101` }, "query.limit"],
     [{ path: `/v1/organizations/${org}/instances?cursor=${cursor("inst_1")}` }, "query.cursor"],
     [{ path: "/v1/instances/not-an-instance" }, "params.instanceId"],
+    [
+      {
+        path: `/v1/instances/${inst.id}`,
+        method: "PATCH",
+        payload: { primaryDomainId: "not-a-domain" },
+      },
+      "payload.primaryDomainId",
+    ],
     [{ path: "/v1/domains/not-a-domain" }, "params.domainId"],
   ];
   for (const [request, field] of cases) {
