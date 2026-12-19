@@ -5,85 +5,41 @@ import { domain as domainSchema } from "@haku/contract/domains";
 import { instance as instanceSchema } from "@haku/contract/instances";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { eq, sql } from "drizzle-orm";
-import { Effect, Redacted, Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings, domainRoutes } from "../src/schema";
-import { accessTests } from "./access";
 import {
-  deploymentSecret,
-  expectProblem,
-  registryLockWaits,
-  startManagementApi,
-  type TestUser,
-} from "./management";
-
-const CheckRequest = Schema.Struct({
-  instance_id: Schema.String,
-  domain: Schema.String,
-  token: Schema.String,
-});
+  answer,
+  decodeRecordChecksRequest,
+  edgeHostname,
+  recordChecksOf,
+  startCompute,
+} from "./compute";
+import { accessTests } from "./access";
+import { expectProblem, registryLockWaits, startManagementApi, type TestUser } from "./management";
 
 const ownershipOutcomes = new Map<string, "passes" | "missing" | "mismatched" | "unknown">();
 const mxOutcomes = new Map<string, "passes" | "missing" | "mismatched" | "unknown">();
 const invalidDomainNames = new Set<string>();
 const unavailableCheckDomains = new Set<string>();
 const beforeCheckReply = new Map<string, () => Promise<void>>();
-const edgeHostname = "mx.example.test";
 
 const outcomeKey = (instanceId: string, domain: string) => `${instanceId}:${domain}`;
 
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.headers.get("Authorization") !== `Bearer ${Redacted.value(deploymentSecret)}`) {
-      return new Response(null, { status: 401 });
-    }
-    const { pathname } = new URL(request.url);
-    if (request.method === "POST" && pathname === "/internal/check-records") {
-      const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
-      await beforeCheckReply.get(body.domain)?.();
-      if (invalidDomainNames.has(body.domain)) return new Response(null, { status: 400 });
-      if (unavailableCheckDomains.has(body.domain)) return new Response(null, { status: 503 });
-      const ownershipResult =
-        ownershipOutcomes.get(outcomeKey(body.instance_id, body.domain)) ??
-        ownershipOutcomes.get(body.domain) ??
-        "missing";
-      const mxResult =
-        mxOutcomes.get(outcomeKey(body.instance_id, body.domain)) ??
-        mxOutcomes.get(body.domain) ??
-        "missing";
-      return Response.json([
-        {
-          purpose: "ownership",
-          type: "TXT",
-          name: `_haku.${body.domain}`,
-          expected_value: body.token,
-          found_value:
-            ownershipResult === "passes"
-              ? body.token
-              : ownershipResult === "mismatched"
-                ? "wrong-token"
-                : null,
-          result: ownershipResult,
-        },
-        {
-          purpose: "mx",
-          type: "MX",
-          name: body.domain,
-          expected_value: edgeHostname,
-          found_value:
-            mxResult === "passes"
-              ? `${edgeHostname}.`
-              : mxResult === "mismatched"
-                ? "other.example.test."
-                : null,
-          result: mxResult,
-        },
-      ]);
-    }
-    return new Response(null, { status: 404 });
+const compute = startCompute({
+  "/internal/check-records": async (request) => {
+    const body = decodeRecordChecksRequest(request);
+    await beforeCheckReply.get(body.domain)?.();
+    if (invalidDomainNames.has(body.domain)) return answer(400);
+    if (unavailableCheckDomains.has(body.domain)) return answer(503);
+    const key = outcomeKey(body.instance_id, body.domain);
+    return Response.json(
+      recordChecksOf(body, {
+        ownership: ownershipOutcomes.get(key) ?? ownershipOutcomes.get(body.domain) ?? "missing",
+        mx: mxOutcomes.get(key) ?? mxOutcomes.get(body.domain) ?? "missing",
+      }),
+    );
   },
 });
 

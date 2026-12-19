@@ -9,24 +9,13 @@ import {
   mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
 import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
-import { Redacted, Schema } from "effect";
+import { Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings } from "../src/schema";
+import { answer, decodeRecordChecksRequest, recordChecksOf, startCompute } from "./compute";
 import { accessTests } from "./access";
-import {
-  deploymentSecret,
-  expectProblem,
-  registryLockWaits,
-  startManagementApi,
-  type TestUser,
-} from "./management";
-
-const CheckRequest = Schema.Struct({
-  instance_id: Schema.String,
-  domain: Schema.String,
-  token: Schema.String,
-});
+import { expectProblem, registryLockWaits, startManagementApi, type TestUser } from "./management";
 
 const CreateComputeRequest = Schema.Struct({
   instance_id: Schema.String,
@@ -81,115 +70,80 @@ const afterProvision = new Map<
   (outcome: { readonly created: boolean; readonly replaced: boolean }) => Promise<void>
 >();
 
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.headers.get("Authorization") !== `Bearer ${Redacted.value(deploymentSecret)}`) {
-      return new Response(null, { status: 401 });
+const compute = startCompute({
+  "/internal/check-records": (request) =>
+    Response.json(
+      recordChecksOf(decodeRecordChecksRequest(request), { ownership: "passes", mx: "passes" }),
+    ),
+  "/internal/mail-accounts": async (request) => {
+    if (failNextCreate) {
+      failNextCreate = false;
+      return answer(503);
     }
-    const { pathname } = new URL(request.url);
-    if (request.method === "POST" && pathname === "/internal/check-records") {
-      const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
-      return Response.json([
-        {
-          purpose: "ownership",
-          type: "TXT",
-          name: `_haku.${body.domain}`,
-          expected_value: body.token,
-          found_value: body.token,
-          result: "passes",
-        },
-        {
-          purpose: "mx",
-          type: "MX",
-          name: body.domain,
-          expected_value: "mx.example.test",
-          found_value: "mx.example.test.",
-          result: "passes",
-        },
-      ]);
+    const body = Schema.decodeUnknownSync(CreateComputeRequest)(request);
+    await beforeProvisionReply.get(body.address)?.();
+    const key = computeAccountKey(body.instance_id, body.address);
+    const existing = computeAccounts.get(key);
+    if (existing !== undefined) {
+      const replaced = body.replace_password === true;
+      if (replaced) {
+        existing.password = body.password;
+      }
+      await afterProvision.get(body.address)?.({ created: false, replaced });
+      return Response.json({ created: false, id: existing.id }, { status: 200 });
     }
-    if (request.method === "POST" && pathname === "/internal/mail-accounts") {
-      if (failNextCreate) {
-        failNextCreate = false;
-        return new Response(null, { status: 503 });
-      }
-      const body = Schema.decodeUnknownSync(CreateComputeRequest)(await request.json());
-      await beforeProvisionReply.get(body.address)?.();
-      const key = computeAccountKey(body.instance_id, body.address);
-      const existing = computeAccounts.get(key);
-      if (existing !== undefined) {
-        const replaced = body.replace_password === true;
-        if (replaced) {
-          existing.password = body.password;
-        }
-        await afterProvision.get(body.address)?.({ created: false, replaced });
-        return Response.json({ created: false, id: existing.id }, { status: 200 });
-      }
-      const id = body.id ?? MailAccountId.make();
-      computeAccounts.set(key, { id, password: body.password, usageBytes: "0" });
-      await afterProvision.get(body.address)?.({ created: true, replaced: false });
-      return Response.json({ created: true, id }, { status: 201 });
+    const id = body.id ?? MailAccountId.make();
+    computeAccounts.set(key, { id, password: body.password, usageBytes: "0" });
+    await afterProvision.get(body.address)?.({ created: true, replaced: false });
+    return Response.json({ created: true, id }, { status: 201 });
+  },
+  "/internal/mail-accounts/password-reset": (request) => {
+    if (failNextPasswordReset) {
+      failNextPasswordReset = false;
+      return answer(503);
     }
-    if (request.method === "POST" && pathname === "/internal/mail-accounts/password-reset") {
-      if (failNextPasswordReset) {
-        failNextPasswordReset = false;
-        return new Response(null, { status: 503 });
-      }
-      const body = Schema.decodeUnknownSync(ResetPasswordComputeRequest)(await request.json());
-      const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
-      if (stored?.id !== body.id) {
-        return new Response(null, { status: 404 });
-      }
-      stored.password = body.password;
-      return new Response(null, { status: 204 });
+    const body = Schema.decodeUnknownSync(ResetPasswordComputeRequest)(request);
+    const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
+    if (stored?.id !== body.id) return answer(404);
+    stored.password = body.password;
+    return answer(204);
+  },
+  "/internal/mail-accounts/remove": (request) => {
+    const failure = failNextRemoval;
+    failNextRemoval = undefined;
+    if (failure === "before") return answer(503);
+    const body = Schema.decodeUnknownSync(RemoveComputeRequest)(request);
+    const key = computeAccountKey(body.instance_id, body.address);
+    if (computeAccounts.get(key)?.id === body.id) {
+      computeAccounts.delete(key);
     }
-    if (request.method === "POST" && pathname === "/internal/mail-accounts/remove") {
-      const failure = failNextRemoval;
-      failNextRemoval = undefined;
-      if (failure === "before") {
-        return new Response(null, { status: 503 });
-      }
-      const body = Schema.decodeUnknownSync(RemoveComputeRequest)(await request.json());
-      const key = computeAccountKey(body.instance_id, body.address);
-      if (computeAccounts.get(key)?.id === body.id) {
-        computeAccounts.delete(key);
-      }
-      return new Response(null, { status: failure === "after" ? 503 : 204 });
+    return answer(failure === "after" ? 503 : 204);
+  },
+  "/internal/storage-usage": (request) => {
+    if (failNextUsage) {
+      failNextUsage = false;
+      return answer(503);
     }
-    if (request.method === "POST" && pathname === "/internal/storage-usage") {
-      if (failNextUsage) {
-        failNextUsage = false;
-        return new Response(null, { status: 503 });
-      }
-      const body = Schema.decodeUnknownSync(UsageRequest)(await request.json());
-      if (body.address === undefined) {
-        return Response.json({ usage_bytes: "0" });
-      }
-      const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
-      if (stored === undefined) {
-        return new Response(null, { status: 404 });
-      }
-      return Response.json({ usage_bytes: stored.usageBytes });
+    const body = Schema.decodeUnknownSync(UsageRequest)(request);
+    if (body.address === undefined) return Response.json({ usage_bytes: "0" });
+    const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
+    return stored === undefined ? answer(404) : Response.json({ usage_bytes: stored.usageBytes });
+  },
+  "/internal/storage-usage/mail-accounts": (request) => {
+    batchUsageCalls += 1;
+    if (failNextUsage) {
+      failNextUsage = false;
+      return answer(503);
     }
-    if (request.method === "POST" && pathname === "/internal/storage-usage/mail-accounts") {
-      batchUsageCalls += 1;
-      if (failNextUsage) {
-        failNextUsage = false;
-        return new Response(null, { status: 503 });
+    const body = Schema.decodeUnknownSync(BatchUsageRequest)(request);
+    const usage_bytes: Record<string, string> = {};
+    for (const address of body.addresses) {
+      const stored = computeAccounts.get(computeAccountKey(body.instance_id, address));
+      if (stored !== undefined) {
+        usage_bytes[address] = stored.usageBytes;
       }
-      const body = Schema.decodeUnknownSync(BatchUsageRequest)(await request.json());
-      const usage_bytes: Record<string, string> = {};
-      for (const address of body.addresses) {
-        const stored = computeAccounts.get(computeAccountKey(body.instance_id, address));
-        if (stored !== undefined) {
-          usage_bytes[address] = stored.usageBytes;
-        }
-      }
-      return Response.json({ usage_bytes });
     }
-    return new Response(null, { status: 404 });
+    return Response.json({ usage_bytes });
   },
 });
 

@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { and, eq, inArray } from "drizzle-orm";
-import { Context, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
@@ -18,22 +18,23 @@ import {
   organizations,
   recordChecks,
 } from "../src/schema";
+import {
+  answer,
+  decodeRecordChecksRequest,
+  edgeHostname,
+  recordChecksOf,
+  startCompute,
+} from "./compute";
 import { insertInstance } from "./fixtures";
+import { deploymentSecret } from "./management";
 
 const registry = registryLayer(await Effect.runPromise(registryUrl));
 const organization = OrganizationId.make();
 const instance = InstanceId.make();
 const otherInstance = InstanceId.make();
-const secret = Redacted.make("d".repeat(64));
 const newDomain = () => `${crypto.randomUUID()}.example.test`;
 
-const CheckRequest = Schema.Struct({
-  instance_id: Schema.String,
-  domain: Schema.String,
-  token: Schema.String,
-});
-
-const requests: (typeof CheckRequest.Type)[] = [];
+const requests: ReturnType<typeof decodeRecordChecksRequest>[] = [];
 const outcomes = new Map<string, "passes" | "mismatched" | "unknown">();
 const mxOutcomes = new Map<string, "passes" | "mismatched">();
 const invalidDomainNames = new Set<string>();
@@ -42,62 +43,33 @@ const nonJson = new Set<string>();
 const omittedPurpose = new Map<string, "ownership" | "mx">();
 const wrongDomain = new Set<string>();
 const beforeReply = new Map<string, () => Promise<void>>();
-const edgeHostname = "mx.example.test";
-const otherHost = "mail.other.test.";
-const otherValue = "other-proof";
 
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/internal/check-records") {
-      return new Response(null, { status: 404 });
-    }
-    if (request.headers.get("Authorization") !== `Bearer ${Redacted.value(secret)}`) {
-      return new Response(null, { status: 401 });
-    }
-    const body = Schema.decodeUnknownSync(CheckRequest)(await request.json());
+const compute = startCompute({
+  "/internal/check-records": async (request) => {
+    const body = decodeRecordChecksRequest(request);
     requests.push(body);
     await beforeReply.get(body.domain)?.();
-    if (invalidDomainNames.has(body.domain)) return new Response(null, { status: 400 });
-    if (unavailable.has(body.domain)) return new Response(null, { status: 503 });
-    if (nonJson.has(body.domain)) {
-      return new Response("not-json", { status: 200, headers: { "content-type": "text/plain" } });
-    }
-    const result = outcomes.get(body.domain) ?? "missing";
-    const expectedValue = body.token;
-    const foundValue =
-      result === "passes" ? expectedValue : result === "mismatched" ? otherValue : null;
-    const mxResult = mxOutcomes.get(body.domain) ?? "missing";
-    const records = [
-      {
-        purpose: "ownership",
-        type: "TXT",
-        name: `_haku.${body.domain}`,
-        expected_value: expectedValue,
-        found_value: foundValue,
-        result,
-      },
-      {
-        purpose: "mx",
-        type: "MX",
-        name: wrongDomain.has(body.domain) ? "unrelated.test" : body.domain,
-        expected_value: edgeHostname,
-        found_value:
-          mxResult === "passes" ? "Mx.Example.Test." : mxResult === "mismatched" ? otherHost : null,
-        result: mxResult,
-      },
-    ];
-    return Response.json(
-      records.filter(({ purpose }) => purpose !== omittedPurpose.get(body.domain)),
-    );
+    if (invalidDomainNames.has(body.domain)) return answer(400);
+    if (unavailable.has(body.domain)) return answer(503);
+    if (nonJson.has(body.domain)) return new Response("not-json");
+    const records = recordChecksOf(body, {
+      ownership: outcomes.get(body.domain) ?? "missing",
+      mx: mxOutcomes.get(body.domain) ?? "missing",
+    })
+      .filter(({ purpose }) => purpose !== omittedPurpose.get(body.domain))
+      .map((record) =>
+        record.purpose === "mx" && wrongDomain.has(body.domain)
+          ? { ...record, name: "unrelated.test" }
+          : record,
+      );
+    return Response.json(records);
   },
 });
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(
     registry,
-    domainsLayer({ computeUrl: compute.url, secret }).pipe(
+    domainsLayer({ computeUrl: compute.url, secret: deploymentSecret }).pipe(
       Layer.provide(Layer.mergeAll(registry, FetchHttpClient.layer, SecureRandom.layerWebCrypto)),
     ),
   ),
@@ -347,7 +319,7 @@ test("Compute 503 and unreachable endpoints fail with ComputeUnavailable without
   const unreachableError = await runtime.runPromise(
     Domains.use((service) => service.check({ instanceId: instance, domain })).pipe(
       Effect.provide(
-        domainsLayer({ computeUrl: closedUrl, secret }).pipe(
+        domainsLayer({ computeUrl: closedUrl, secret: deploymentSecret }).pipe(
           Layer.provide(Layer.mergeAll(FetchHttpClient.layer, SecureRandom.layerWebCrypto)),
         ),
       ),

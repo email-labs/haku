@@ -7,13 +7,13 @@ import { Effect, Redacted } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings, domains, instances, memberships, organizations } from "../src/schema";
+import { startCompute } from "./compute";
 import { deploymentSecret, startManagementApi } from "./management";
 
 const GiB = 1024n ** 3n;
-const compute = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch: () => Response.json({ created: true, id: MailAccountId.make() }, { status: 201 }),
+const compute = startCompute({
+  "/internal/mail-accounts": () =>
+    Response.json({ created: true, id: MailAccountId.make() }, { status: 201 }),
 });
 
 let api: Awaited<ReturnType<typeof startManagementApi>>;
