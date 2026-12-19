@@ -97,8 +97,10 @@ async fn registry_limits(
         "SELECT COALESCE(overrides.bytes, instances.mail_account_storage_default_bytes),
                 instances.storage_limit
          FROM instances
+         LEFT JOIN mail_accounts
+           ON mail_accounts.instance_id = instances.id AND mail_accounts.address = $2
          LEFT JOIN mail_account_storage_limits overrides
-           ON overrides.instance_id = instances.id AND overrides.address = $2
+           ON overrides.mail_account_id = mail_accounts.id
          WHERE instances.id = $1",
     )
     .bind(Text(instance_id))
@@ -199,7 +201,7 @@ mod tests {
     use anyhow::Result;
     use axum::http::StatusCode;
     use haku_core::email_address::EmailAddress;
-    use haku_id::InstanceId;
+    use haku_id::{InstanceId, MailAccountId};
     use sqlx::{postgres::PgPoolOptions, types::Text};
 
     use super::StorageQuotaLookup;
@@ -216,6 +218,9 @@ mod tests {
         sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
             .execute(&registry)
             .await?;
+        sqlx::query("CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL)")
+            .execute(&registry)
+            .await?;
         sqlx::query(
             "CREATE TEMP TABLE mail_account_storage_limits
              (LIKE public.mail_account_storage_limits INCLUDING ALL)",
@@ -223,6 +228,8 @@ mod tests {
         .execute(&registry)
         .await?;
         let instance_id = InstanceId::from_u128(7);
+        let zero_id = MailAccountId::from_u128(1);
+        let large_id = MailAccountId::from_u128(2);
         sqlx::query(
             "INSERT INTO instances (id, organization_id, storage_limit, mail_account_storage_default_bytes)
              VALUES ($1, 'org_00000000000000000000000000', 9000, 500)",
@@ -231,10 +238,21 @@ mod tests {
         .execute(&registry)
         .await?;
         sqlx::query(
-            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes)
-             VALUES ($1, 'zero@example.test', 0), ($1, 'large@example.test', 4000)",
+            "INSERT INTO mail_accounts (id, instance_id, address, domain)
+             VALUES ($1, $3, 'zero@example.test', 'example.test'),
+                    ($2, $3, 'large@example.test', 'example.test')",
         )
+        .bind(Text(zero_id))
+        .bind(Text(large_id))
         .bind(Text(instance_id))
+        .execute(&registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (mail_account_id, bytes)
+             VALUES ($1, 0), ($2, 4000)",
+        )
+        .bind(Text(zero_id))
+        .bind(Text(large_id))
         .execute(&registry)
         .await?;
         let lookup = StorageQuotaLookup::Registry(registry.clone());

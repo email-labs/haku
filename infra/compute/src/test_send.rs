@@ -377,11 +377,20 @@ mod tests {
         sqlx::query("UPDATE instances SET storage_limit = 0")
             .execute(registry)
             .await?;
+        let account_id = haku_id::MailAccountId::generate();
         sqlx::query(
-            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
+            "INSERT INTO mail_accounts (id, instance_id, address, domain) VALUES ($1, $2, $3, $4)",
         )
+        .bind(Text(account_id))
         .bind(Text(instance))
         .bind(sender.as_str())
+        .bind(&domain)
+        .execute(registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (mail_account_id, bytes) VALUES ($1, 0)",
+        )
+        .bind(Text(account_id))
         .execute(registry)
         .await?;
         sqlx::query(

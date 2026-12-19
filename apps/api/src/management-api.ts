@@ -4,7 +4,6 @@ import { STATUS_CODES } from "node:http";
 
 import { managementApi as contract } from "@haku/contract/management-api";
 import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
-import { StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { RequestId } from "@haku/id";
 import { ByteSize, Cause, Effect, Layer, Option, Redacted } from "effect";
 import { SecureRandom } from "effect/crypto";
@@ -23,7 +22,6 @@ import {
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 
 import { type Auth, authRoutes, isAuthPath } from "./auth";
-import { bearerCheck } from "./authorization";
 import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
 import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
 import { authorizeCallers } from "./caller";
@@ -164,9 +162,6 @@ export function managementApi<E, AuthE>({
         FetchHttpClient.layer,
         SecureRandom.layerWebCrypto,
         HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
-        Layer.succeed(StorageQuotaAuthorization, {
-          bearer: bearerCheck(Option.some(compute.secret)),
-        }),
         authorizeBilling(billingSecret),
         HttpServer.layerServices,
       ),

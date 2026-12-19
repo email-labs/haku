@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { InstanceId, OrganizationId } from "@haku/id";
-import { StorageQuotaAuthorization, storageQuotasGroup } from "@haku/contract/storage-quotas";
+import { Authorization, CurrentCaller } from "@haku/contract/authorization";
+import { storageQuotasGroup } from "@haku/contract/storage-quotas";
+import { InstanceId, MailAccountId, OrganizationId, UserId } from "@haku/id";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
@@ -217,7 +218,7 @@ await test("the Effect client round-trips each declared quota operation", async 
     billingManaged: false,
   };
   const mailQuota = { limitBytes: null, effectiveLimitBytes: "1000", usageBytes: "17" };
-  const address = "box+test@example.test";
+  const mailAccountId = MailAccountId.make();
   const quotaApi = HttpApi.make("quotas")
     .add(storageQuotasGroup)
     .middleware(HttpApiMiddleware.ProblemDetails);
@@ -232,11 +233,11 @@ await test("the Effect client round-trips each declared quota operation", async 
         return Effect.succeed({ ...instanceQuota, limitBytes: "50" });
       })
       .handle("readMailAccount", ({ params }) => {
-        assert.equal(params.address, address);
+        assert.equal(params.mailAccountId, mailAccountId);
         return Effect.succeed(mailQuota);
       })
       .handle("updateMailAccount", ({ params, payload }) => {
-        assert.equal(params.address, address);
+        assert.equal(params.mailAccountId, mailAccountId);
         assert.deepEqual(payload, { limitBytes: "5" });
         return Effect.succeed({ ...mailQuota, limitBytes: "5", effectiveLimitBytes: "5" });
       }),
@@ -248,10 +249,14 @@ await test("the Effect client round-trips each declared quota operation", async 
         Layer.mergeAll(
           HttpServer.layerServices,
           HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
-          Layer.succeed(StorageQuotaAuthorization, {
+          Layer.succeed(Authorization, {
             bearer: (response, { credential }) => {
               assert.equal(Redacted.value(credential), "secret");
-              return response;
+              return Effect.provideService(response, CurrentCaller, {
+                kind: "user",
+                userId: UserId.make(),
+                isAdministrator: false,
+              });
             },
           }),
         ),
@@ -304,15 +309,13 @@ await test("the Effect client round-trips each declared quota operation", async 
       },
     );
     assert.deepEqual(
-      await Effect.runPromise(
-        client.readMailAccount({ params: { instanceId: instance, address } }),
-      ),
+      await Effect.runPromise(client.readMailAccount({ params: { mailAccountId } })),
       mailQuota,
     );
     assert.deepEqual(
       await Effect.runPromise(
         client.updateMailAccount({
-          params: { instanceId: instance, address },
+          params: { mailAccountId },
           payload: { limitBytes: "5" },
         }),
       ),

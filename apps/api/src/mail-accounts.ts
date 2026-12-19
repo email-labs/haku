@@ -234,20 +234,15 @@ const commitMailAccount = Effect.fn("commitMailAccount")(function* ({
         const bytes = BigInt(storageLimitBytes);
         yield* transaction
           .insert(mailAccountStorageLimits)
-          .values({ instanceId, address, bytes })
+          .values({ mailAccountId: inserted.id, bytes })
           .onConflictDoUpdate({
-            target: [mailAccountStorageLimits.instanceId, mailAccountStorageLimits.address],
+            target: mailAccountStorageLimits.mailAccountId,
             set: { bytes },
           });
       } else if (storageLimitBytes === null) {
         yield* transaction
           .delete(mailAccountStorageLimits)
-          .where(
-            and(
-              eq(mailAccountStorageLimits.instanceId, instanceId),
-              eq(mailAccountStorageLimits.address, address),
-            ),
-          );
+          .where(eq(mailAccountStorageLimits.mailAccountId, inserted.id));
       }
       return inserted.id;
     }),
@@ -280,10 +275,7 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
         .from(mailAccounts)
         .leftJoin(
           mailAccountStorageLimits,
-          and(
-            eq(mailAccountStorageLimits.instanceId, mailAccounts.instanceId),
-            eq(mailAccountStorageLimits.address, mailAccounts.address),
-          ),
+          eq(mailAccountStorageLimits.mailAccountId, mailAccounts.id),
         )
         .where(
           and(
@@ -430,13 +422,7 @@ export const readMailAccount = Effect.fn("readMailAccount")(function* (
     })
     .from(mailAccounts)
     .innerJoin(instances, eq(mailAccounts.instanceId, instances.id))
-    .leftJoin(
-      mailAccountStorageLimits,
-      and(
-        eq(mailAccountStorageLimits.instanceId, mailAccounts.instanceId),
-        eq(mailAccountStorageLimits.address, mailAccounts.address),
-      ),
-    )
+    .leftJoin(mailAccountStorageLimits, eq(mailAccountStorageLimits.mailAccountId, mailAccounts.id))
     .where(and(eq(mailAccounts.id, mailAccountId), yield* ownedByCaller(instances.organizationId)));
   if (found === undefined) {
     return yield* new NotFound();

@@ -120,13 +120,33 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .bind(Text(instance()))
         .execute(&registry)
         .await?;
+    sqlx::query("CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL)")
+        .execute(&registry)
+        .await?;
     sqlx::query("CREATE TEMP TABLE mail_account_storage_limits (LIKE public.mail_account_storage_limits INCLUDING ALL)")
         .execute(&registry)
         .await?;
-    sqlx::query("INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 1000), ($3, $2, 30), ($1, 'other@example.test', 40)")
-        .bind(Text(instance()))
-        .bind(address()?.as_str())
-        .bind(Text(InstanceId::from_u128(8)))
+    let account_id = haku_id::MailAccountId::from_u128(1);
+    let other_instance_account_id = haku_id::MailAccountId::from_u128(2);
+    let other_account_id = haku_id::MailAccountId::from_u128(3);
+    sqlx::query(
+        "INSERT INTO mail_accounts (id, instance_id, address, domain)
+         VALUES ($1, $4, $6, 'example.test'),
+                ($2, $5, $6, 'example.test'),
+                ($3, $4, 'other@example.test', 'example.test')",
+    )
+    .bind(Text(account_id))
+    .bind(Text(other_instance_account_id))
+    .bind(Text(other_account_id))
+    .bind(Text(instance()))
+    .bind(Text(InstanceId::from_u128(8)))
+    .bind(address()?.as_str())
+    .execute(&registry)
+    .await?;
+    sqlx::query("INSERT INTO mail_account_storage_limits (mail_account_id, bytes) VALUES ($1, 1000), ($2, 30), ($3, 40)")
+        .bind(Text(account_id))
+        .bind(Text(other_instance_account_id))
+        .bind(Text(other_account_id))
         .execute(&registry)
         .await?;
     fixture.storage_quotas = crate::storage_quotas::StorageQuotaLookup::Registry(registry.clone());
@@ -145,9 +165,8 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .context("quota")?;
     assert_eq!(quota["hardLimit"], 1000);
 
-    sqlx::query("DELETE FROM mail_account_storage_limits WHERE instance_id = $1 AND address = $2")
-        .bind(Text(instance()))
-        .bind(address()?.as_str())
+    sqlx::query("DELETE FROM mail_account_storage_limits WHERE mail_account_id = $1")
+        .bind(Text(account_id))
         .execute(&registry)
         .await?;
     let replies = fixture

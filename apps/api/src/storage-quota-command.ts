@@ -75,7 +75,7 @@ await runCommand(
       if (action === "read") {
         return yield* address === undefined
           ? quotas.readInstance(instance)
-          : quotas.readMailAccount(instance, address);
+          : quotas.readMailAccountByAddress(instance, address);
       }
       if (address === undefined) {
         return yield* quotas.updateInstance(instance, {
@@ -86,7 +86,7 @@ await runCommand(
       if (limitBytes === undefined) {
         return yield* new InvalidArguments({ message: "Mail Account updates require --limit" });
       }
-      return yield* quotas.updateMailAccount(instance, address, limitBytes);
+      return yield* quotas.updateMailAccountByAddress(instance, address, limitBytes);
     });
     const result = yield* operation.pipe(Effect.provide(registryLayer(url)));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

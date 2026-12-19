@@ -16,7 +16,6 @@ import {
   domains,
   instances,
   mailAccounts,
-  mailAccountStorageLimits,
   memberships,
   organizations,
   users,
@@ -25,7 +24,7 @@ import {
 /** The origin requests are sent to, and so the only one a session may make changes from. */
 export const origin = "http://localhost";
 
-/** The deployment secret Storage Quotas take, which nothing else on the API accepts. */
+/** The internal control-plane secret, which the management API never accepts. */
 export const deploymentSecret = Redacted.make("a".repeat(64));
 
 /** Request headers that carry a credential. */
@@ -134,6 +133,7 @@ export async function startManagementApi({
   }
 
   return {
+    handler: app.handler,
     request,
     runtime,
     /** The deployment's Administrator, made first so every Organization gets it as an owner. */
@@ -157,9 +157,6 @@ export async function startManagementApi({
               .where(inArray(instances.organizationId, organizationIds));
             const instanceIds = ownedInstances.map(({ id }) => id);
             if (instanceIds.length > 0) {
-              yield* registry
-                .delete(mailAccountStorageLimits)
-                .where(inArray(mailAccountStorageLimits.instanceId, instanceIds));
               yield* registry
                 .delete(mailAccounts)
                 .where(inArray(mailAccounts.instanceId, instanceIds));

@@ -2781,6 +2781,16 @@
               }
             }
           },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The resource was not found",
             "content": {
@@ -2909,11 +2919,18 @@
             }
           },
           "403": {
-            "description": "The billing plan manages this Instance storage limit",
+            "description": "The billing plan manages this Instance storage limit | The credentials do not allow this request",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BillingManagedEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BillingManagedEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ForbiddenEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -2992,7 +3009,7 @@
         }
       }
     },
-    "/v1/instances/{instanceId}/mail-accounts/{address}/storage-quota": {
+    "/v1/mail-accounts/{mailAccountId}/storage-quota": {
       "get": {
         "tags": [
           "storageQuotas"
@@ -3000,19 +3017,11 @@
         "operationId": "storageQuotas.readMailAccount",
         "parameters": [
           {
-            "name": "instanceId",
+            "name": "mailAccountId",
             "in": "path",
             "schema": {
               "type": "string",
-              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
-            },
-            "required": true
-          },
-          {
-            "name": "address",
-            "in": "path",
-            "schema": {
-              "type": "string"
+              "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
             },
             "required": true
           }
@@ -3080,6 +3089,16 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
                 }
               }
             }
@@ -3131,19 +3150,11 @@
         "operationId": "storageQuotas.updateMailAccount",
         "parameters": [
           {
-            "name": "instanceId",
+            "name": "mailAccountId",
             "in": "path",
             "schema": {
               "type": "string",
-              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
-            },
-            "required": true
-          },
-          {
-            "name": "address",
-            "in": "path",
-            "schema": {
-              "type": "string"
+              "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
             },
             "required": true
           }
@@ -3211,6 +3222,16 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
                 }
               }
             }
@@ -3285,6 +3306,39 @@
   },
   "components": {
     "schemas": {
+      "ForbiddenEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/forbidden"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              403
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The credentials do not allow this request"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
       "UnauthorizedEncoded": {
         "type": "object",
         "properties": {
@@ -3545,39 +3599,6 @@
             "type": "string",
             "enum": [
               "The billing plan manages this Instance storage limit"
-            ]
-          }
-        },
-        "required": [
-          "type"
-        ],
-        "additionalProperties": false
-      },
-      "ForbiddenEncoded": {
-        "type": "object",
-        "properties": {
-          "detail": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "https://haku.example/problems/forbidden"
-            ]
-          },
-          "status": {
-            "type": "number",
-            "enum": [
-              403
-            ]
-          },
-          "title": {
-            "type": "string",
-            "enum": [
-              "The credentials do not allow this request"
             ]
           }
         },
