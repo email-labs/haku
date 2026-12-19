@@ -10,7 +10,7 @@
       2,
       "always",
       [
-        "core", "protocol", "storage", "delivery", "jobs", "contract", "auth",
+        "core", "protocol", "storage", "delivery", "jobs", "contract", "id", "auth",
         "edge", "compute", "worker", "relay",
         "api", "console", "cli", "sdk", "ui", "www",
         "deploy", "adr", "research"
