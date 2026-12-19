@@ -55,6 +55,10 @@ Work happens on a branch named `<type>/<short-kebab-description>`, using the com
 
 Enforced by: the pre-commit hook and the `conventions` workflow. While the repository is private, GitHub does not protect `main`, so nothing on GitHub stops a direct push ([#72](https://github.com/email-labs/haku/issues/72)).
 
+## Dependabot
+
+Dependabot cannot follow these conventions, so the `conventions` workflow does not check the branch name, commit format or title of a pull request it opens. Its own commits need no human sign-off. A commit that a person adds to one of its pull requests does, and merge commits are still refused.
+
 ## Checks
 
 CI runs on every pull request. Besides the conventions in this document, it runs these checks as each workspace is added:
