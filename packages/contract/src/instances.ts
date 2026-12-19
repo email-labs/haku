@@ -41,7 +41,7 @@ export const instanceUpdate = Schema.Struct({
   primaryDomainId: DomainId.schema,
 });
 
-/** Lists, creates, reads and updates Instances in Organizations the caller owns. */
+/** Lists, creates, reads, updates and deletes Instances in Organizations the caller owns. */
 export const instancesGroup = HttpApiGroup.make("instances")
   .add(
     HttpApiEndpoint.get("list", "/v1/organizations/:organizationId/instances", {
@@ -73,5 +73,14 @@ export const instancesGroup = HttpApiGroup.make("instances")
       success: instance,
       error: [HttpApiError.BadRequestProblem, NotFound, ServerError],
     }).annotate(OpenApi.Description, "Makes another of the Instance's Domains its Primary Domain."),
+    HttpApiEndpoint.delete("delete", "/v1/instances/:instanceId", {
+      params: { instanceId: InstanceId.schema },
+      query: { confirm: domainName },
+      success: HttpApiSchema.NoContent,
+      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Deletes an Instance with its Domains, Mail Accounts and mail, and drops its queued outgoing mail. `confirm` must be the name of its Primary Domain. If it fails, repeat it to finish the deletion.",
+    ),
   )
   .middleware(Authorization);

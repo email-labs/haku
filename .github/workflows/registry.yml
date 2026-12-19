@@ -431,9 +431,9 @@ jobs:
           wait_for(b"5.7.1")
           PYTHON
 
-          # Create an Organization, Instance and Mail Account through the Management API
-          # and sign in over IMAP with the generated password returned once. Reset the password,
-          # delete the Mail Account and create another at its address.
+          # Create an Organization, Instance and Mail Account through the Management API, sign in
+          # over IMAP with the generated password returned once and reset it. Then delete the Mail
+          # Account, create another at its address and delete the Instance.
           bun - <<'BUN' > "$RUNNER_TEMP/api-key"
           import { Effect, Layer, Option } from "effect";
           import { authLayer, callAuth } from "./apps/api/src/auth";
@@ -569,7 +569,7 @@ jobs:
               except urllib.error.HTTPError as error:
                   assert error.code == expected, (error.code, expected)
 
-          def inbox(password):
+          def inbox(password, address=address):
               with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
                   imap.login(address, password)
                   return imap.select("INBOX")
@@ -635,6 +635,38 @@ jobs:
           assert read["storageQuota"]["limitBytes"] is None
           assert inbox(replacement["password"]) == ("OK", [b"0"])
           wait_for(b"2.1.5")
+
+          # Delete the Instance through the Management API. Nothing of it is left, not even
+          # through a connection that is still signed in, and other Instances keep their mail.
+          password = replacement["password"]
+          instances = Path(os.environ["HAKU_INSTANCE_DIRECTORY"])
+
+          def data():
+              return [path for path in instances.rglob(instance_id + "*") if path.suffix != ".deleted"]
+
+          status, refused = api("DELETE", f"/v1/instances/{instance_id}?confirm=example.test")
+          assert status == 400, (status, refused)
+          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+              imap.login(address, password)
+              assert imap.append("INBOX", None, None, b"Subject: Deleted\r\n\r\nHello\r\n")[0] == "OK"
+              assert len(data()) == 2, data()
+              status, deleted = api("DELETE", f"/v1/instances/{instance_id}?confirm={domain}")
+              assert (status, deleted) == (204, None), (status, deleted)
+              try:
+                  assert imap.select("INBOX")[0] != "OK"
+              except imaplib.IMAP4.abort:
+                  pass
+          assert data() == [], data()
+          try:
+              inbox(password)
+              raise SystemExit("a Mail Account of a deleted Instance signed in")
+          except imaplib.IMAP4.error as error:
+              assert b"AUTHENTICATIONFAILED" in error.args[0], error
+          status, missing = api("GET", f"/v1/instances/{instance_id}")
+          assert status == 404, (status, missing)
+          inbox(os.environ["HAKU_SEED_MAIL_PASSWORD"], "seed-mail@example.test")
+          status, reused = api("POST", f"/v1/organizations/{org['id']}/instances", {"domain": domain})
+          assert status == 201, (status, reused)
           PYTHON
 
           # Edge keeps delivering to a cached address while PostgreSQL is down,
