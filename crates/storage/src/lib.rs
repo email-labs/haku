@@ -4,6 +4,7 @@ mod delivery;
 mod dkim;
 mod fingerprint;
 mod imap_write;
+mod instance_deletion;
 mod jmap_write;
 mod mail_account_write;
 mod mailboxes;
@@ -72,6 +73,11 @@ pub struct CreateMailAccountError(#[from] sqlx::Error);
 #[derive(Debug, thiserror::Error)]
 #[error("could not remove the mail account")]
 pub struct RemoveMailAccountError(#[from] sqlx::Error);
+
+/// An Instance Database could not be deleted.
+#[derive(Debug, thiserror::Error)]
+#[error("could not delete the Instance Database")]
+pub struct DeleteInstanceError(#[from] std::io::Error);
 
 /// A mail account could not be looked up.
 #[derive(Debug, thiserror::Error)]
@@ -272,6 +278,39 @@ impl InstanceDatabases {
         Ok(exists)
     }
 
+    /// Deletes the Instance Database durably, and refuses to open it or create it again.
+    ///
+    /// Repeating it succeeds, so an interrupted deletion can be finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be removed or its removal cannot be flushed.
+    pub async fn delete_instance(
+        &self,
+        instance_id: InstanceId,
+    ) -> Result<(), DeleteInstanceError> {
+        instance_deletion::mark(&self.directory, instance_id).await?;
+        self.remove_database(instance_id).await?;
+        instance_deletion::sync_directory(&self.directory).await?;
+        Ok(())
+    }
+
+    async fn remove_database(&self, instance_id: InstanceId) -> std::io::Result<()> {
+        let database = self.database_path(instance_id);
+        // A crash can leave the rollback journal, which holds pages of the database.
+        let journal = self
+            .directory
+            .join(format!("{instance_id}.sqlite3-journal"));
+        for path in [database, journal] {
+            instance_deletion::missing_is_ok(tokio::fs::remove_file(path).await)?;
+        }
+        Ok(())
+    }
+
+    fn database_path(&self, instance_id: InstanceId) -> PathBuf {
+        self.directory.join(format!("{instance_id}.sqlite3"))
+    }
+
     /// Returns whether the instance has a mail account with this address.
     ///
     /// # Errors
@@ -330,10 +369,15 @@ impl InstanceDatabases {
         create_if_missing: bool,
     ) -> Result<SqliteConnection, sqlx::Error> {
         let options = SqliteConnectOptions::new()
-            .filename(self.directory.join(format!("{instance_id}.sqlite3")))
+            .filename(self.database_path(instance_id))
             .create_if_missing(create_if_missing)
             .busy_timeout(SQLITE_BUSY_TIMEOUT);
         let mut connection = SqliteConnection::connect_with(&options).await?;
+        if instance_deletion::is_marked(&self.directory, instance_id).await? {
+            connection.close().await?;
+            self.remove_database(instance_id).await?;
+            return Err(instance_deletion::deleted_error().into());
+        }
         let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
             .fetch_one(&mut connection)
             .await?;

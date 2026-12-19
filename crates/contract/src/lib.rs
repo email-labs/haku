@@ -199,6 +199,19 @@ pub struct ResetMailAccountPasswordRequest {
     pub password: SecretString,
 }
 
+/// The control-plane operation for deleting all of an Instance's data.
+pub const DELETE_INSTANCE_PATH: &str = "/internal/instances/delete";
+
+/// Deletes an Instance's Mail Accounts, mail, DKIM keys and queued Submissions.
+///
+/// Compute refuses while a Domain still routes to the Instance. Repeating it succeeds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteInstanceRequest {
+    /// The Instance the control plane authorized.
+    pub instance_id: InstanceId,
+}
+
 /// The Edge operation that waits for committed routing changes.
 pub const ROUTING_CHANGES_PATH: &str = "/internal/routing/changes";
 
