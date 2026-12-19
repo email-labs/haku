@@ -8,6 +8,7 @@
     "./domains": "./src/domains.ts",
     "./instances": "./src/instances.ts",
     "./lists": "./src/lists.ts",
+    "./mail-accounts": "./src/mail-accounts.ts",
     "./management-api": "./src/management-api.ts",
     "./organizations": "./src/organizations.ts",
     "./problems": "./src/problems.ts",

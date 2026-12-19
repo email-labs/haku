@@ -2102,6 +2102,597 @@
         "description": "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain."
       }
     },
+    "/v1/instances/{instanceId}/mail-accounts": {
+      "get": {
+        "tags": [
+          "mailAccounts"
+        ],
+        "operationId": "mailAccounts.list",
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "description": "The `nextCursor` of the previous page."
+            },
+            "required": false
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+              "minLength": 1,
+              "maxLength": 254
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                          },
+                          "instanceId": {
+                            "type": "string",
+                            "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                          },
+                          "address": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "active",
+                              "suspended"
+                            ]
+                          },
+                          "storageQuota": {
+                            "type": "object",
+                            "properties": {
+                              "limitBytes": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "effectiveLimitBytes": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "usageBytes": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "limitBytes",
+                              "effectiveLimitBytes",
+                              "usageBytes"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "instanceId",
+                          "address",
+                          "status",
+                          "storageQuota"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Lists an Instance's Mail Accounts, ordered by address. Filter by address prefix with `prefix`."
+      },
+      "post": {
+        "tags": [
+          "mailAccounts"
+        ],
+        "operationId": "mailAccounts.create",
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "instanceId": {
+                      "type": "string",
+                      "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "active",
+                        "suspended"
+                      ]
+                    },
+                    "storageQuota": {
+                      "type": "object",
+                      "properties": {
+                        "limitBytes": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effectiveLimitBytes": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "usageBytes": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "limitBytes",
+                        "effectiveLimitBytes",
+                        "usageBytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "password": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "instanceId",
+                    "address",
+                    "status",
+                    "storageQuota",
+                    "password"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Creates a Mail Account on an admitted Domain of the Instance and returns its generated password once.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "maxLength": 254
+                  },
+                  "storageLimitBytes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "address"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/mail-accounts/{mailAccountId}": {
+      "get": {
+        "tags": [
+          "mailAccounts"
+        ],
+        "operationId": "mailAccounts.read",
+        "parameters": [
+          {
+            "name": "mailAccountId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "instanceId": {
+                      "type": "string",
+                      "pattern": "^inst_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "active",
+                        "suspended"
+                      ]
+                    },
+                    "storageQuota": {
+                      "type": "object",
+                      "properties": {
+                        "limitBytes": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effectiveLimitBytes": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "usageBytes": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "limitBytes",
+                        "effectiveLimitBytes",
+                        "usageBytes"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "instanceId",
+                    "address",
+                    "status",
+                    "storageQuota"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Reads a Mail Account, its status and its Storage Quota usage and limits."
+      }
+    },
     "/v1/instances/{instanceId}/storage-quota": {
       "get": {
         "tags": [
@@ -3049,6 +3640,9 @@
     },
     {
       "name": "domains"
+    },
+    {
+      "name": "mailAccounts"
     },
     {
       "name": "storageQuotas"

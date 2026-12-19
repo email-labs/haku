@@ -1,6 +1,8 @@
 //! Exercise provisioning against real SQLite files.
 
-use haku_id::InstanceId;
+use std::collections::BTreeMap;
+
+use haku_id::{InstanceId, MailAccountId};
 use haku_storage::InstanceDatabases;
 use sqlx::SqlitePool;
 
@@ -37,6 +39,99 @@ async fn concurrent_first_writes_migrate_once_and_keep_the_first_credential()
         databases
             .create_mail_account(other_instance, &address, "other")
             .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn provision_uses_supplied_id_and_replaces_password_only_when_requested()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let databases = InstanceDatabases::new(directory.path().to_owned());
+    let instance = InstanceId::from_u128(10);
+    let address = "alice@example.test".parse()?;
+    let assigned = MailAccountId::generate();
+
+    let first = databases
+        .provision_mail_account(instance, Some(assigned), &address, "hash-1", false)
+        .await?;
+    assert!(first.created);
+    assert_eq!(first.id, assigned);
+
+    let retry = databases
+        .provision_mail_account(
+            instance,
+            Some(MailAccountId::generate()),
+            &address,
+            "hash-2",
+            false,
+        )
+        .await?;
+    assert!(!retry.created);
+    assert_eq!(retry.id, assigned);
+
+    let file = directory.path().join(format!("{instance}.sqlite3"));
+    let database = SqlitePool::connect(&format!("sqlite://{}", file.display())).await?;
+    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM mail_accounts")
+        .fetch_one(&database)
+        .await?;
+    assert_eq!(hash, "hash-1");
+
+    let replaced = databases
+        .provision_mail_account(
+            instance,
+            Some(MailAccountId::generate()),
+            &address,
+            "hash-3",
+            true,
+        )
+        .await?;
+    assert!(!replaced.created);
+    assert_eq!(replaced.id, assigned);
+    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM mail_accounts")
+        .fetch_one(&database)
+        .await?;
+    assert_eq!(hash, "hash-3");
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch_storage_usage_reads_existing_mail_accounts_in_one_call()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let databases = InstanceDatabases::new(directory.path().to_owned());
+    let instance = InstanceId::from_u128(11);
+    let alice = "alice@example.test".parse()?;
+    let bob = "bob@example.test".parse()?;
+    let missing = "missing@example.test".parse()?;
+
+    assert!(
+        databases
+            .mail_accounts_storage_usage(instance, &[])
+            .await?
+            .is_empty()
+    );
+    databases
+        .create_mail_account(instance, &alice, "h1")
+        .await?;
+    databases.create_mail_account(instance, &bob, "h2").await?;
+
+    let file = directory.path().join(format!("{instance}.sqlite3"));
+    let database = SqlitePool::connect(&format!("sqlite://{}", file.display())).await?;
+    sqlx::query("UPDATE mail_accounts SET storage_usage = 1234 WHERE address = ?")
+        .bind("alice@example.test")
+        .execute(&database)
+        .await?;
+
+    let usage = databases
+        .mail_accounts_storage_usage(instance, &[alice, bob, missing])
+        .await?;
+    assert_eq!(
+        usage,
+        BTreeMap::from([
+            ("alice@example.test".to_owned(), 1234),
+            ("bob@example.test".to_owned(), 0),
+        ])
     );
     Ok(())
 }

@@ -2,6 +2,7 @@
 
 import type { domain, primaryDomain, requiredRecord } from "@haku/contract/domains";
 import type { instance, instanceDetails } from "@haku/contract/instances";
+import type { mailAccount, mailAccountCreated } from "@haku/contract/mail-accounts";
 import type { organization } from "@haku/contract/organizations";
 import type {
   instanceStorageQuota,
@@ -30,6 +31,12 @@ export type RequiredRecord = typeof requiredRecord.Type;
 
 /** A Domain connected to an Instance, with its Required Records. */
 export type Domain = typeof domain.Type;
+
+/** A Mail Account in an Instance, with its status and Storage Quota usage and limits. */
+export type MailAccount = typeof mailAccount.Type;
+
+/** A newly created Mail Account with its generated initial password, returned once. */
+export type MailAccountCreated = typeof mailAccountCreated.Type;
 
 /** Settings of an Instance, each a byte count as a decimal string, or null for unlimited. */
 export type InstanceStorageQuotaSettings = typeof instanceStorageQuotaUpdate.Type;

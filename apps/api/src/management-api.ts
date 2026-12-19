@@ -31,6 +31,7 @@ import type { controlPlaneConfig } from "./config";
 import type { Registry } from "./database";
 import { domainHandlers, domainsLayer } from "./domains";
 import { instanceHandlers } from "./instances";
+import { mailAccountHandlers } from "./mail-accounts";
 import { organizationHandlers } from "./organizations";
 import { storageQuotaHandlers } from "./storage-quotas";
 
@@ -143,6 +144,7 @@ export function managementApi<E, AuthE>({
           organizationHandlers,
           instanceHandlers(compute),
           domainHandlers(compute),
+          mailAccountHandlers(compute),
           storageQuotaHandlers(compute),
         ),
       ),

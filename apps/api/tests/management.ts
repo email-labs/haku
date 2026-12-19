@@ -11,7 +11,16 @@ import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { managementApi } from "../src/management-api";
 import { createOrganization } from "../src/organizations";
-import { apiKeys, domains, instances, memberships, organizations, users } from "../src/schema";
+import {
+  apiKeys,
+  domains,
+  instances,
+  mailAccounts,
+  mailAccountStorageLimits,
+  memberships,
+  organizations,
+  users,
+} from "../src/schema";
 
 /** The origin requests are sent to, and so the only one a session may make changes from. */
 export const origin = "http://localhost";
@@ -148,6 +157,12 @@ export async function startManagementApi({
               .where(inArray(instances.organizationId, organizationIds));
             const instanceIds = ownedInstances.map(({ id }) => id);
             if (instanceIds.length > 0) {
+              yield* registry
+                .delete(mailAccountStorageLimits)
+                .where(inArray(mailAccountStorageLimits.instanceId, instanceIds));
+              yield* registry
+                .delete(mailAccounts)
+                .where(inArray(mailAccounts.instanceId, instanceIds));
               yield* registry.delete(domains).where(inArray(domains.instanceId, instanceIds));
               yield* registry.delete(instances).where(inArray(instances.id, instanceIds));
             }
