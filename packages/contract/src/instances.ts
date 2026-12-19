@@ -1,6 +1,6 @@
 /** The Instances group of the management API. */
 
-import { InstanceId, OrganizationId } from "@haku/id";
+import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { Schema } from "effect";
 import {
   HttpApiEndpoint,
@@ -36,7 +36,12 @@ export const instanceCreate = Schema.Struct({
   domain: domainName,
 });
 
-/** Lists, creates and reads Instances in Organizations the caller owns. */
+/** Input to update an Instance's Primary Domain. */
+export const instanceUpdate = Schema.Struct({
+  primaryDomainId: DomainId.schema,
+});
+
+/** Lists, creates, reads and updates Instances in Organizations the caller owns. */
 export const instancesGroup = HttpApiGroup.make("instances")
   .add(
     HttpApiEndpoint.get("list", "/v1/organizations/:organizationId/instances", {
@@ -62,5 +67,11 @@ export const instancesGroup = HttpApiGroup.make("instances")
       OpenApi.Description,
       "Reads an Instance, its Primary Domain and its Storage Quota usage and limits.",
     ),
+    HttpApiEndpoint.patch("update", "/v1/instances/:instanceId", {
+      params: { instanceId: InstanceId.schema },
+      payload: instanceUpdate,
+      success: instance,
+      error: [HttpApiError.BadRequestProblem, NotFound, ServerError],
+    }).annotate(OpenApi.Description, "Makes another of the Instance's Domains its Primary Domain."),
   )
   .middleware(Authorization);

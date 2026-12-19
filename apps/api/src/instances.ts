@@ -234,6 +234,61 @@ export const readInstance = Effect.fn("readInstance")(function* (
   };
 });
 
+/** Makes another of the Instance's Domains its Primary Domain, or fails with `NotFound`. */
+export const updateInstance = Effect.fn("updateInstance")(function* (
+  id: InstanceId,
+  primaryDomainId: DomainId,
+) {
+  const registry = yield* Registry;
+  const ownership = yield* ownedByCaller(instances.organizationId);
+  return yield* registry.transaction((transaction) =>
+    Effect.gen(function* () {
+      const [found] = yield* transaction
+        .select({
+          id: instances.id,
+          organizationId: instances.organizationId,
+        })
+        .from(instances)
+        .where(and(eq(instances.id, id), ownership));
+      if (found === undefined) {
+        return yield* new NotFound();
+      }
+      const [targetDomain] = yield* transaction
+        .select({
+          id: domainClaims.id,
+          name: domainClaims.domain,
+          admittedDomain: domains.name,
+        })
+        .from(domainClaims)
+        .leftJoin(
+          domains,
+          and(
+            eq(domains.name, domainClaims.domain),
+            eq(domains.instanceId, domainClaims.instanceId),
+          ),
+        )
+        .where(and(eq(domainClaims.id, primaryDomainId), eq(domainClaims.instanceId, id)));
+      if (targetDomain === undefined) {
+        return yield* new NotFound();
+      }
+      yield* transaction
+        .update(instances)
+        .set({ primaryDomainId: targetDomain.id })
+        .where(eq(instances.id, id));
+      return {
+        id: found.id,
+        organizationId: found.organizationId,
+        primaryDomain: {
+          id: targetDomain.id,
+          name: targetDomain.name,
+          status:
+            targetDomain.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+        },
+      };
+    }),
+  );
+});
+
 const computeUnavailable = (failure: { readonly _tag: string }) =>
   Effect.logWarning("Compute was unavailable during Instance operation").pipe(
     Effect.annotateLogs({ event: "instance_compute_unavailable", failure: failure._tag }),
@@ -269,6 +324,14 @@ export function instanceHandlers(config: ComputeConfig) {
             HttpBodyError: operationFailed,
             SchemaError: operationFailed,
             TimeoutError: computeUnavailable,
+          }),
+        ),
+      )
+      .handle("update", ({ params, payload }) =>
+        updateInstance(params.instanceId, payload.primaryDomainId).pipe(
+          Effect.catchTags({
+            EffectDrizzleQueryError: operationFailed,
+            SqlError: operationFailed,
           }),
         ),
       ),
