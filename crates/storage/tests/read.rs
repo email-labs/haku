@@ -51,7 +51,13 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(1), &address(), "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     for message in [
         message(1, "Plans", 300, &[]),
@@ -222,7 +228,13 @@ async fn another_instance_cannot_read_the_mail_account() -> TestResult {
     let other = instance(2);
     seeded
         .databases
-        .create_mail_account(other, &address(), "other")
+        .provision_mail_account(
+            other,
+            None,
+            &address(),
+            "other",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let emails = seeded
         .databases

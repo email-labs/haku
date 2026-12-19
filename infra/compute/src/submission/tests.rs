@@ -1384,7 +1384,13 @@ impl Fixture {
     pub(crate) async fn mail_account(&self, address: &EmailAddress) -> Result<MailAccountId> {
         self.compute
             .databases
-            .create_mail_account(self.instance, address, "fixture")
+            .provision_mail_account(
+                self.instance,
+                None,
+                address,
+                "fixture",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         Ok(self
             .compute

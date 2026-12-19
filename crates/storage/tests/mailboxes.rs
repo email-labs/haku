@@ -37,7 +37,13 @@ async fn seeded() -> Result<(tempfile::TempDir, InstanceDatabases), Box<dyn std:
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(1), &address(), "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     for id in 1..=2 {
         databases
@@ -120,7 +126,13 @@ async fn another_mail_account_cannot_read_the_mailbox() -> TestResult {
     let (_directory, databases) = seeded().await?;
     let other: EmailAddress = "other@example.test".parse()?;
     databases
-        .create_mail_account(instance(1), &other, "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &other,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let owner = databases
         .mail_account_credential(instance(1), &address())

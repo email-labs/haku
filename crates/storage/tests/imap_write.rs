@@ -61,7 +61,13 @@ async fn setup()
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(1), &address(), "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance(1), &address())
@@ -601,7 +607,14 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
     )
     .await?;
     let other: EmailAddress = "other@example.test".parse()?;
-    db.create_mail_account(instance(1), &other, "hash").await?;
+    db.provision_mail_account(
+        instance(1),
+        None,
+        &other,
+        "hash",
+        haku_storage::ExistingPassword::Keep,
+    )
+    .await?;
     let intruder = db
         .mail_account_credential(instance(1), &other)
         .await?

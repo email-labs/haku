@@ -118,7 +118,13 @@ mod tests {
         for id in [instance, other] {
             compute
                 .databases
-                .create_mail_account(id, &address, "hash")
+                .provision_mail_account(
+                    id,
+                    None,
+                    &address,
+                    "hash",
+                    haku_storage::ExistingPassword::Keep,
+                )
                 .await?;
             compute.message_storage.put(id, b"message").await?;
             compute.test_message_storage.put(id, b"test send").await?;

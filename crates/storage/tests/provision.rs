@@ -15,16 +15,35 @@ async fn concurrent_first_writes_migrate_once_and_keep_the_first_credential()
     let address = "mail@example.test".parse()?;
 
     let (first, second) = tokio::join!(
-        databases.create_mail_account(instance, &address, "first"),
-        databases.create_mail_account(instance, &address, "second"),
+        databases.provision_mail_account(
+            instance,
+            None,
+            &address,
+            "first",
+            haku_storage::ExistingPassword::Keep
+        ),
+        databases.provision_mail_account(
+            instance,
+            None,
+            &address,
+            "second",
+            haku_storage::ExistingPassword::Keep
+        ),
     );
 
-    let first = first?;
-    assert_ne!(first, second?);
+    let first = first?.created;
+    assert_ne!(first, second?.created);
     assert!(
         !databases
-            .create_mail_account(instance, &address, "retry")
+            .provision_mail_account(
+                instance,
+                None,
+                &address,
+                "retry",
+                haku_storage::ExistingPassword::Keep
+            )
             .await?
+            .created
     );
 
     let file = directory.path().join(format!("{instance}.sqlite3"));
@@ -37,8 +56,15 @@ async fn concurrent_first_writes_migrate_once_and_keep_the_first_credential()
     let other_instance = InstanceId::from_u128(2);
     assert!(
         databases
-            .create_mail_account(other_instance, &address, "other")
+            .provision_mail_account(
+                other_instance,
+                None,
+                &address,
+                "other",
+                haku_storage::ExistingPassword::Keep
+            )
             .await?
+            .created
     );
     Ok(())
 }
@@ -53,7 +79,13 @@ async fn provision_uses_supplied_id_and_replaces_password_only_when_requested()
     let assigned = MailAccountId::generate();
 
     let first = databases
-        .provision_mail_account(instance, Some(assigned), &address, "hash-1", false)
+        .provision_mail_account(
+            instance,
+            Some(assigned),
+            &address,
+            "hash-1",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     assert!(first.created);
     assert_eq!(first.id, assigned);
@@ -64,7 +96,7 @@ async fn provision_uses_supplied_id_and_replaces_password_only_when_requested()
             Some(MailAccountId::generate()),
             &address,
             "hash-2",
-            false,
+            haku_storage::ExistingPassword::Keep,
         )
         .await?;
     assert!(!retry.created);
@@ -83,7 +115,7 @@ async fn provision_uses_supplied_id_and_replaces_password_only_when_requested()
             Some(MailAccountId::generate()),
             &address,
             "hash-3",
-            true,
+            haku_storage::ExistingPassword::Replace,
         )
         .await?;
     assert!(!replaced.created);
@@ -103,11 +135,23 @@ async fn a_repeated_removal_keeps_a_new_mail_account_at_the_same_address()
     let instance = InstanceId::from_u128(12);
     let address = "alice@example.test".parse()?;
     let old = databases
-        .provision_mail_account(instance, None, &address, "hash-1", false)
+        .provision_mail_account(
+            instance,
+            None,
+            &address,
+            "hash-1",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     assert!(databases.remove_mail_account(instance, old.id).await?);
     let new = databases
-        .provision_mail_account(instance, None, &address, "hash-2", false)
+        .provision_mail_account(
+            instance,
+            None,
+            &address,
+            "hash-2",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     assert_ne!(new.id, old.id);
 
@@ -133,9 +177,23 @@ async fn batch_storage_usage_reads_existing_mail_accounts_in_one_call()
             .is_empty()
     );
     databases
-        .create_mail_account(instance, &alice, "h1")
+        .provision_mail_account(
+            instance,
+            None,
+            &alice,
+            "h1",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
-    databases.create_mail_account(instance, &bob, "h2").await?;
+    databases
+        .provision_mail_account(
+            instance,
+            None,
+            &bob,
+            "h2",
+            haku_storage::ExistingPassword::Keep,
+        )
+        .await?;
 
     let file = directory.path().join(format!("{instance}.sqlite3"));
     let database = SqlitePool::connect(&format!("sqlite://{}", file.display())).await?;
@@ -165,11 +223,23 @@ async fn reset_mail_account_password_updates_only_password_hash()
     let instance = InstanceId::from_u128(12);
     let address = "alice@example.test".parse()?;
     let removed = databases
-        .provision_mail_account(instance, None, &address, "hash-0", false)
+        .provision_mail_account(
+            instance,
+            None,
+            &address,
+            "hash-0",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     assert!(databases.remove_mail_account(instance, removed.id).await?);
     let created = databases
-        .provision_mail_account(instance, None, &address, "hash-1", false)
+        .provision_mail_account(
+            instance,
+            None,
+            &address,
+            "hash-1",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     assert!(created.created);
 

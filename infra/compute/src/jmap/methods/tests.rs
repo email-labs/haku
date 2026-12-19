@@ -39,7 +39,13 @@ impl Fixture {
         tokio::fs::create_dir_all(directory.path().join("instances")).await?;
         let message_storage = MessageStorage::new(directory.path().join("messages"));
         databases
-            .create_mail_account(instance(), &address()?, "hash")
+            .provision_mail_account(
+                instance(),
+                None,
+                &address()?,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let mail_account_id = databases
             .mail_account_credential(instance(), &address()?)

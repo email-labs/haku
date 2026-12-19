@@ -153,7 +153,14 @@ async fn assert_write(
     let db = InstanceDatabases::new(dir.path().to_owned());
     let instance = InstanceId::from_u128(1);
     let address = "mail@example.test".parse()?;
-    db.create_mail_account(instance, &address, "hash").await?;
+    db.provision_mail_account(
+        instance,
+        None,
+        &address,
+        "hash",
+        haku_storage::ExistingPassword::Keep,
+    )
+    .await?;
     let account = db
         .mail_account_credential(instance, &address)
         .await?
@@ -393,7 +400,14 @@ async fn import_charges_shared_objects_once_and_each_message_in_full()
         let db = InstanceDatabases::new(dir.path().to_owned());
         let instance = InstanceId::from_u128(1);
         let address = "mail@example.test".parse()?;
-        db.create_mail_account(instance, &address, "hash").await?;
+        db.provision_mail_account(
+            instance,
+            None,
+            &address,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
+        .await?;
         let account = db
             .mail_account_credential(instance, &address)
             .await?
@@ -444,7 +458,14 @@ async fn assert_submission(
     let db = InstanceDatabases::new(dir.path().to_owned());
     let instance = InstanceId::from_u128(1);
     let address: EmailAddress = "mail@example.test".parse()?;
-    db.create_mail_account(instance, &address, "hash").await?;
+    db.provision_mail_account(
+        instance,
+        None,
+        &address,
+        "hash",
+        haku_storage::ExistingPassword::Keep,
+    )
+    .await?;
     let account = db
         .mail_account_credential(instance, &address)
         .await?
@@ -547,7 +568,14 @@ async fn submission_preflight_counts_only_admitted_additions()
     let db = InstanceDatabases::new(dir.path().to_owned());
     let instance = InstanceId::from_u128(1);
     let address = "mail@example.test".parse()?;
-    db.create_mail_account(instance, &address, "hash").await?;
+    db.provision_mail_account(
+        instance,
+        None,
+        &address,
+        "hash",
+        haku_storage::ExistingPassword::Keep,
+    )
+    .await?;
     let account = db
         .mail_account_credential(instance, &address)
         .await?

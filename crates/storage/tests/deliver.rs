@@ -48,7 +48,13 @@ async fn seeded() -> Result<(tempfile::TempDir, InstanceDatabases), Box<dyn std:
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(INSTANCE), &address(), "hash")
+        .provision_mail_account(
+            instance(INSTANCE),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     Ok((directory, databases))
 }
@@ -273,7 +279,13 @@ async fn retried_delivery_stores_one_copy_per_recipient() -> TestResult {
             .is_none()
     );
     databases
-        .create_mail_account(instance(INSTANCE), &other, "hash")
+        .provision_mail_account(
+            instance(INSTANCE),
+            None,
+            &other,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let retry = attempt(2, 1_700_000_600);
     let again = databases
@@ -352,7 +364,13 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
     let removed = address();
     let remaining: EmailAddress = "remaining@example.test".parse()?;
     databases
-        .create_mail_account(instance_id, &remaining, "other hash")
+        .provision_mail_account(
+            instance_id,
+            None,
+            &remaining,
+            "other hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let storage = MessageStorage::new(directory.path().join("messages"));
     let bytes = b"Subject: Shared message\r\n\r\nShared body\r\n";
@@ -447,7 +465,13 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
     let first = address();
     let second = "other@example.test".parse()?;
     databases
-        .create_mail_account(instance, &second, "hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &second,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let message = message(1, "a", "<1@x>", &[]);
     databases
@@ -588,7 +612,13 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
     let alice = address();
     let bob = "bob@example.test".parse()?;
     databases
-        .create_mail_account(instance, &bob, "hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &bob,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let first = message(1, "first", "<1@x>", &[]);
     let second = {

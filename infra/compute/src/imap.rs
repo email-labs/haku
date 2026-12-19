@@ -524,7 +524,13 @@ mod tests {
         let instance_id = InstanceId::from_u128(42);
         let address: EmailAddress = ADDRESS.parse()?;
         databases
-            .create_mail_account(instance_id, &address, "hash")
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let mail_account_id = databases
             .mail_account_credential(instance_id, &address)

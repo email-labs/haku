@@ -635,7 +635,13 @@ mod tests {
     ) -> anyhow::Result<SignedIn> {
         let address: EmailAddress = raw_address.parse()?;
         databases
-            .create_mail_account(instance_id, &address, "hash")
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let credential = databases
             .mail_account_credential(instance_id, &address)

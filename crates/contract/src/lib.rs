@@ -126,6 +126,14 @@ impl std::fmt::Debug for PrepareTestSendRequest {
     }
 }
 
+/// Names the Test Send that a [`PrepareTestSendRequest`] queued or, with a conflict, the unfinished
+/// one that its Domain already has.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PrepareTestSendResponse {
+    /// The Test Send.
+    pub test_id: TestSendId,
+}
+
 /// Names the Test Send whose Message Object Compute releases, without granting access to its
 /// message contents.
 #[derive(Debug, Deserialize, Serialize)]

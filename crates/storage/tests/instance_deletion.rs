@@ -13,7 +13,15 @@ async fn a_deleted_instance_database_is_not_created_again() -> TestResult {
     let other = InstanceId::from_u128(2);
     let address = "mail@example.test".parse()?;
     for id in [instance, other] {
-        databases.create_mail_account(id, &address, "hash").await?;
+        databases
+            .provision_mail_account(
+                id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
+            .await?;
     }
     let account = databases
         .mail_account_credential(instance, &address)
@@ -36,7 +44,13 @@ async fn a_deleted_instance_database_is_not_created_again() -> TestResult {
     );
     assert!(
         databases
-            .create_mail_account(instance, &address, "hash")
+            .provision_mail_account(
+                instance,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep
+            )
             .await
             .is_err()
     );
