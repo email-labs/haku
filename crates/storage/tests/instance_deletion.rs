@@ -15,6 +15,11 @@ async fn a_deleted_instance_database_is_not_created_again() -> TestResult {
     for id in [instance, other] {
         databases.create_mail_account(id, &address, "hash").await?;
     }
+    let account = databases
+        .mail_account_credential(instance, &address)
+        .await?
+        .ok_or("mail account exists")?
+        .id;
     let journal = directory.path().join(format!("{instance}.sqlite3-journal"));
     std::fs::write(&journal, "left by a crash")?;
 
@@ -35,6 +40,8 @@ async fn a_deleted_instance_database_is_not_created_again() -> TestResult {
             .await
             .is_err()
     );
+    // Its mail account is gone too, so removing that succeeds without creating the database.
+    assert!(!databases.remove_mail_account(instance, account).await?);
     assert_eq!(databases.instance_ids().await?, [other]);
     assert!(databases.mail_account_exists(other, &address).await?);
     Ok(())
