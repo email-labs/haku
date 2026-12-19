@@ -73,7 +73,7 @@ async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()>
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000'), ($2, 'org_00000000000000000000000000')",
+        "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000'), ($2, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
     )
         .bind(Text(first))
         .bind(Text(second))
@@ -395,7 +395,7 @@ impl Fixture {
             worker: WorkerId::generate(),
         };
         sqlx::query(
-            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+            "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
         )
             .bind(Text(fixture.instance))
             .execute(&fixture.registry)

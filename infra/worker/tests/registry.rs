@@ -26,7 +26,7 @@ async fn queues_one_test_send_per_domain_before_worker_sets_the_fingerprint() ->
     .execute(&mut *transaction)
     .await?;
     sqlx::query(
-        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
     )
     .bind(Text(instance))
     .execute(&mut *transaction)
@@ -77,7 +77,7 @@ async fn refuses_an_instance_id_that_is_not_an_instance_typeid() -> Result<()> {
         "ddd38c02-be36-4a2e-a537-b104ddebeea0".to_owned(),
     ] {
         let Err(error) = sqlx::query(
-            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+            "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
         )
             .bind(&refused)
             .execute(&registry)

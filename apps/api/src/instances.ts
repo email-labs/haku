@@ -172,6 +172,7 @@ export const createInstance = Effect.fn("createInstance")(function* (
       yield* transaction.insert(instances).values({
         id: instanceId,
         organizationId,
+        primaryDomainId: domainId,
         storageLimitBytes: defaults.instanceLimitBytes,
         mailAccountStorageDefaultBytes: defaults.mailAccountDefaultBytes,
       });
@@ -181,10 +182,6 @@ export const createInstance = Effect.fn("createInstance")(function* (
         instanceId,
         token,
       });
-      yield* transaction
-        .update(instances)
-        .set({ primaryDomainId: domainId })
-        .where(eq(instances.id, instanceId));
       yield* transaction.insert(recordChecks).values(
         records.map((record) => ({
           domain,

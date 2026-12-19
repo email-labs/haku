@@ -624,6 +624,17 @@ test("PATCH /v1/instances/{id} makes another of its Domains primary and refuses 
     await expectProblem(refused, 404, "not-found");
   }
 
+  // The registry refuses it too, whatever code writes the row.
+  const written = await api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry
+        .update(instances)
+        .set({ primaryDomainId: sibling.primaryDomain.id })
+        .where(eq(instances.id, inst.id)),
+    ).pipe(Effect.flip),
+  );
+  expect(Bun.inspect(written)).toContain("instances_primary_domain");
+
   // Primary Domain remained `second` after the refused updates.
   const stillSecond = await api.request({ path: `/v1/instances/${inst.id}` }, owner.session);
   expect(decodeInstanceDetails(await stillSecond.json()).primaryDomain.id).toBe(second.id);

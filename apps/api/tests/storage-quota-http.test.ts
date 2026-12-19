@@ -5,7 +5,7 @@ import { InstanceId, MailAccountId, RequestId } from "@haku/id";
 import { Option, Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
-import { instances, mailAccounts } from "../src/schema";
+import { mailAccounts } from "../src/schema";
 import { accessTests } from "./access";
 import {
   deploymentSecret,
@@ -13,6 +13,7 @@ import {
   startManagementApi,
   type TestUser,
 } from "./management";
+import { insertInstance } from "./fixtures";
 
 const address = "box+test@example.test";
 const busyAddress = "busy@example.test";
@@ -62,13 +63,11 @@ async function createInstance(
   const organizationId = await api.createOrganization(owner);
   const instanceId = InstanceId.make();
   await api.runtime.runPromise(
-    Registry.use((db) =>
-      db.insert(instances).values({
-        id: instanceId,
-        organizationId,
-        storageLimitBillingManaged: billingManaged,
-      }),
-    ),
+    insertInstance({
+      id: instanceId,
+      organizationId,
+      storageLimitBillingManaged: billingManaged,
+    }),
   );
   return instanceId;
 }

@@ -1,0 +1,144 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c8961ff6-d024-4082-a91f-c37e09ec3c4b",
+  "prevIds": [
+    "c53b19b7-ebd1-484a-b57c-f9a9d732e538"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "instances"
+      ],
+      "writes": [
+        "s|fk|public.instances.instances_primary_domain_id_domain_claims_id_fkey",
+        "n|fk|public.instances.instances_primary_domain_id_domain_claims_id_fkey",
+        "e|fk|public.instances.instances_primary_domain_id_domain_claims_id_fkey",
+        "n|con|public.instances.instances_primary_domain_id_domain_claims_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "e|col|public.instances.primary_domain_id"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "instances",
+        "primary_domain_id"
+      ],
+      "writes": [
+        "s|colprop|public.instances.primary_domain_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.instances.primary_domain_id"
+      ],
+      "sqlHash": "925a7c26b652667c"
+    },
+    {
+      "statementType": "add_unique",
+      "statementTarget": [
+        "table",
+        "public",
+        "domain_claims"
+      ],
+      "writes": [
+        "s|uq|public.domain_claims.domain_claims_instance_domain",
+        "n|uq|public.domain_claims.domain_claims_instance_domain",
+        "e|uq|public.domain_claims.domain_claims_instance_domain",
+        "n|con|public.domain_claims.domain_claims_instance_domain",
+        "n|rel|public.domain_claims_instance_domain"
+      ],
+      "reads": [
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|col|public.domain_claims.instance_id",
+        "n|col|public.domain_claims.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "instances"
+      ],
+      "writes": [
+        "s|fk|public.instances.instances_primary_domain",
+        "n|fk|public.instances.instances_primary_domain",
+        "e|fk|public.instances.instances_primary_domain",
+        "n|con|public.instances.instances_primary_domain"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|col|public.instances.id",
+        "n|col|public.instances.primary_domain_id",
+        "n|col|public.domain_claims.instance_id",
+        "n|col|public.domain_claims.id",
+        "e|uniqueness|public.domain_claims.id.instance_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instances",
+        "name": "instances_primary_domain",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "primary_domain_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "domain_claims",
+        "columnsTo": [
+          "instance_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "domain_claims",
+        "name": "domain_claims_instance_domain",
+        "nameExplicit": true,
+        "columns": [
+          "instance_id",
+          "id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"instances\",\"instances_primary_domain_id_domain_claims_id_fkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"instances\",\"primary_domain_id\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}

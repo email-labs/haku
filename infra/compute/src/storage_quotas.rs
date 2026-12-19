@@ -213,8 +213,9 @@ mod tests {
         let zero_id = MailAccountId::from_u128(1);
         let large_id = MailAccountId::from_u128(2);
         sqlx::query(
-            "INSERT INTO instances (id, organization_id, storage_limit, mail_account_storage_default_bytes)
-             VALUES ($1, 'org_00000000000000000000000000', 9000, 500)",
+            "INSERT INTO instances (id, organization_id, primary_domain_id, storage_limit,
+                                    mail_account_storage_default_bytes)
+             VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000', 9000, 500)",
         )
         .bind(Text(instance_id))
         .execute(&registry)
@@ -322,7 +323,10 @@ mod tests {
         )
         .await
         .map_err(|status| anyhow::anyhow!("reading failed: {status}"))?;
-        assert_eq!(listed.usage_bytes.get(address.as_str()), Some(&read.usage_bytes));
+        assert_eq!(
+            listed.usage_bytes.get(address.as_str()),
+            Some(&read.usage_bytes)
+        );
         Ok(())
     }
 }

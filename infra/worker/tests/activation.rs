@@ -69,9 +69,12 @@ async fn insert_activation(registry: &PgPool, domain: &str, instance: InstanceId
     .execute(registry)
     .await?;
     sqlx::query(
-        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        "WITH claim AS (INSERT INTO domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
+         INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', $2)",
     )
     .bind(Text(instance))
+    .bind(Text(haku_id::DomainId::generate()))
+    .bind(domain)
     .execute(registry)
     .await?;
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
