@@ -411,7 +411,7 @@ impl Fixture {
 
     async fn insert_job(&self) -> Result<()> {
         sqlx::query(
-            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000'), ($2, 'org_00000000000000000000000000')",
+            "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000'), ($2, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
         )
             .bind(Text(self.instance))
             .bind(Text(self.other_instance))

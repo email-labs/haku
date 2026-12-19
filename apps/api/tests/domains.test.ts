@@ -18,6 +18,7 @@ import {
   organizations,
   recordChecks,
 } from "../src/schema";
+import { insertInstance } from "./fixtures";
 
 const registry = registryLayer(await Effect.runPromise(registryUrl));
 const organization = OrganizationId.make();
@@ -161,12 +162,9 @@ beforeAll(async () => {
   await query((db) =>
     db.insert(organizations).values({ id: organization, name: "Domains Test", slug: organization }),
   );
-  await query((db) =>
-    db.insert(instances).values([
-      { id: instance, organizationId: organization },
-      { id: otherInstance, organizationId: organization },
-    ]),
-  );
+  for (const id of [instance, otherInstance]) {
+    await runtime.runPromise(insertInstance({ id, organizationId: organization }));
+  }
 });
 
 afterAll(async () => {

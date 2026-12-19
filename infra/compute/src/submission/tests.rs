@@ -1284,7 +1284,7 @@ impl Fixture {
             .execute(&scoped)
             .await?;
         sqlx::query(
-            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+            "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
         )
             .bind(Text(instance))
             .execute(&scoped)

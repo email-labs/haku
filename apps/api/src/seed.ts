@@ -1,7 +1,7 @@
 /** Provisions a local instance, its route, its Storage Quota limits and a mail account. */
 
 import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
@@ -60,15 +60,18 @@ const registerDomain = Effect.fn("registerDomain")(function* (
     .transaction((transaction) =>
       Effect.gen(function* () {
         const [existing] = yield* transaction
-          .select({ id: instances.id, primaryDomainId: instances.primaryDomainId })
+          .select({ id: instances.id })
           .from(instances)
           .where(eq(instances.id, instanceId));
+        const domainId = yield* Effect.sync(DomainId.make);
         if (existing === undefined) {
           const organizationId = yield* Effect.sync(OrganizationId.make);
           yield* transaction
             .insert(organizations)
             .values({ id: organizationId, name: "Seed", slug: organizationId });
-          yield* transaction.insert(instances).values({ id: instanceId, organizationId });
+          yield* transaction
+            .insert(instances)
+            .values({ id: instanceId, organizationId, primaryDomainId: domainId });
         }
         if (Object.keys(storage).length > 0) {
           yield* transaction
@@ -83,23 +86,10 @@ const registerDomain = Effect.fn("registerDomain")(function* (
             })
             .where(eq(instances.id, instanceId));
         }
-        const domainId = yield* Effect.sync(DomainId.make);
         yield* transaction
           .insert(domainClaims)
           .values({ id: domainId, domain, instanceId, token: crypto.randomUUID() })
           .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] });
-        if (existing?.primaryDomainId == null) {
-          const [claim] = yield* transaction
-            .select({ id: domainClaims.id })
-            .from(domainClaims)
-            .where(and(eq(domainClaims.domain, domain), eq(domainClaims.instanceId, instanceId)));
-          if (claim !== undefined) {
-            yield* transaction
-              .update(instances)
-              .set({ primaryDomainId: claim.id })
-              .where(eq(instances.id, instanceId));
-          }
-        }
         yield* transaction
           .insert(domains)
           .values({ name: domain, instanceId })

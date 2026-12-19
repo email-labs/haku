@@ -15,6 +15,7 @@ import {
   organizations,
   recordChecks,
 } from "../src/schema";
+import { insertInstance } from "./fixtures";
 
 const database = ManagedRuntime.make(registryLayer(await Effect.runPromise(registryUrl)));
 const query = <A, E>(
@@ -161,12 +162,9 @@ beforeAll(async () => {
       .insert(organizations)
       .values({ id: organization, name: "Domain Test", slug: organization }),
   );
-  await query((registry) =>
-    registry.insert(instances).values([
-      { id: instance, organizationId: organization },
-      { id: otherInstance, organizationId: organization },
-    ]),
-  );
+  for (const id of [instance, otherInstance]) {
+    await database.runPromise(insertInstance({ id, organizationId: organization }));
+  }
 });
 
 afterAll(async () => {

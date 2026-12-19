@@ -20,7 +20,6 @@ import {
 } from "@haku/id";
 import { type AnyColumn, sql } from "drizzle-orm";
 import {
-  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -35,7 +34,9 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -245,9 +246,8 @@ export const instances = pgTable(
       .$type<OrganizationId>()
       .notNull()
       .references(() => organizations.id),
-    primaryDomainId: text("primary_domain_id")
-      .$type<DomainId>()
-      .references((): AnyPgColumn => domainClaims.id, { onDelete: "set null" }),
+    /** One of the Instance's own Domains, through a constraint that waits for the commit. */
+    primaryDomainId: text("primary_domain_id").$type<DomainId>().notNull(),
     storageLimitBytes: bigint("storage_limit", { mode: "bigint" }),
     mailAccountStorageDefaultBytes: bigint("mail_account_storage_default_bytes", {
       mode: "bigint",
@@ -256,6 +256,13 @@ export const instances = pgTable(
   },
   (table) => [
     check("instances_id_type", isId(table.id, InstanceId)),
+    // The migration adds `DEFERRABLE INITIALLY DEFERRED`, which Drizzle cannot declare: an Instance
+    // and its first Domain refer to each other, so one exists before the other until the commit.
+    foreignKey({
+      name: "instances_primary_domain",
+      columns: [table.id, table.primaryDomainId],
+      foreignColumns: [domainClaims.instanceId, domainClaims.id],
+    }),
     index("instances_organization").on(table.organizationId),
     check("instance_storage_limit_nonnegative", sql`${table.storageLimitBytes} >= 0`),
     check(
@@ -329,12 +336,13 @@ export const domainClaims = pgTable(
     instanceId: text("instance_id")
       .$type<InstanceId>()
       .notNull()
-      .references(() => instances.id, { onDelete: "cascade" }),
+      .references((): AnyPgColumn => instances.id, { onDelete: "cascade" }),
     token: text("token").notNull().unique(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     primaryKey({ columns: [table.domain, table.instanceId] }),
+    unique("domain_claims_instance_domain").on(table.instanceId, table.id),
     check("domain_claims_id_type", isId(table.id, DomainId)),
   ],
 );

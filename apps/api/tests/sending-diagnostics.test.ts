@@ -1,4 +1,12 @@
-import { InstanceId, JobId, MailAccountId, OrganizationId, SubmissionId, WorkerId } from "@haku/id";
+import {
+  DomainId,
+  InstanceId,
+  JobId,
+  MailAccountId,
+  OrganizationId,
+  SubmissionId,
+  WorkerId,
+} from "@haku/id";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 // Run against a migrated, disposable Platform Registry using HAKU_REGISTRY_URL.
@@ -6,6 +14,7 @@ const url = process.env.HAKU_REGISTRY_URL;
 if (!url) throw new Error("HAKU_REGISTRY_URL is required");
 const organization = OrganizationId.make();
 const instance = InstanceId.make();
+const domain = DomainId.make();
 const stalled = JobId.make();
 const failed = JobId.make();
 const deferred = JobId.make();
@@ -37,7 +46,8 @@ const records = (output: string) =>
     .map((line) => JSON.parse(line));
 beforeAll(() => {
   sql(`INSERT INTO organizations(id, name, slug) VALUES ('${organization}', 'Sending Diagnostics', '${organization}');
-    INSERT INTO instances(id, organization_id) VALUES ('${instance}', '${organization}');
+    WITH claim AS (INSERT INTO domain_claims(id, domain, instance_id, token) VALUES ('${domain}', 'diagnostics.example.test', '${instance}', '${domain}'))
+    INSERT INTO instances(id, organization_id, primary_domain_id) VALUES ('${instance}', '${organization}', '${domain}');
     INSERT INTO instance_outbox_flags(instance_id, flagged_at) VALUES ('${instance}', now() - interval '1 minute');
     INSERT INTO jobs(job_id, instance_id, domain, mail_account_id, submission_id, message_object, message_size, envelope_sender, recipients, expires_at, created_at, due_at, claimed_by, claim_expires_at, claim_generation, pending_compute_updates)
     VALUES ('${stalled}', '${instance}', 'sender.test', '${account}', '${submission}', 'object', 1, 'sender@sender.test', '${recipients}', now() + interval '1 day', now() - interval '1 hour', now() - interval '1 minute', '${WorkerId.make()}', now() - interval '1 second', 3, '[{"retry_at":1}]');

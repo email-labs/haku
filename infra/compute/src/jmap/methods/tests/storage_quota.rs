@@ -115,7 +115,7 @@ async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> R
         .execute(&registry)
         .await?;
     sqlx::query(
-        "INSERT INTO instances (id, organization_id, mail_account_storage_default_bytes) VALUES ($1, 'org_00000000000000000000000000', 500)",
+        "INSERT INTO instances (id, organization_id, primary_domain_id, mail_account_storage_default_bytes) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000', 500)",
     )
         .bind(Text(instance()))
         .execute(&registry)
