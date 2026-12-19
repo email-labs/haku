@@ -2,16 +2,15 @@
 
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
-import { Conflict, NotFound, Unavailable } from "@haku/contract/problems";
+import { Conflict, NotFound } from "@haku/contract/problems";
 import { DomainId, InstanceId, type OrganizationId } from "@haku/id";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
 import { ownedByCaller } from "./caller";
-import type { controlPlaneConfig } from "./config";
+import { callCompute, type ComputeConfig, computeErrors } from "./compute";
 import { Registry } from "./database";
 import { normalizeDomain, requestComputeRecordChecks } from "./domains";
 import { operationFailed } from "./failures";
@@ -29,8 +28,6 @@ import {
   testSendResults,
 } from "./schema";
 import { readStorageUsage } from "./storage-quotas";
-
-type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 const defaultsMissing = () =>
   new Conflict({
@@ -310,38 +307,6 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
   );
 });
 
-const deleteInstanceData = Effect.fn("deleteInstanceData")(function* (
-  config: ComputeConfig,
-  id: InstanceId,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/instances/delete", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({ instance_id: id }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 412) {
-    return yield* admittedDuringDeletion();
-  }
-  if (response.status !== 204) {
-    yield* Effect.logWarning("Compute did not delete the Instance's data").pipe(
-      Effect.annotateLogs({
-        event: "instance_data_deletion_unavailable",
-        instance_id: id,
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-});
-
 /** Deletes the Instance and every row that refers to it, or nothing. */
 const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
   const registry = yield* Registry;
@@ -381,15 +346,16 @@ export const deleteInstance = Effect.fn("deleteInstance")(function* (
     return yield* wrongConfirmation();
   }
   yield* registry.delete(domains).where(eq(domains.instanceId, id));
-  yield* deleteInstanceData(config, id);
+  yield* callCompute(config, {
+    path: "/internal/instances/delete",
+    body: { instance_id: id },
+  }).pipe(
+    Effect.catchTag("ComputeRefused", (refusal) =>
+      Effect.fail(refusal.status === 412 ? admittedDuringDeletion() : refusal),
+    ),
+  );
   yield* forgetInstance(id);
 });
-
-const computeUnavailable = (failure: { readonly _tag: string }) =>
-  Effect.logWarning("Compute was unavailable during Instance operation").pipe(
-    Effect.annotateLogs({ event: "instance_compute_unavailable", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new Unavailable())),
-  );
 
 /** Implements the Instances endpoints. */
 export function instanceHandlers(config: ComputeConfig) {
@@ -404,9 +370,8 @@ export function instanceHandlers(config: ComputeConfig) {
         createInstance(config, params.organizationId, payload.domain).pipe(
           Effect.catchTags({
             InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
-            ComputeUnavailable: computeUnavailable,
-            InvalidComputeResponse: operationFailed,
-            DomainOperationFailed: operationFailed,
+            ComputeUnavailable: computeErrors.ComputeUnavailable,
+            InvalidComputeResponse: computeErrors.InvalidComputeResponse,
             EffectDrizzleQueryError: operationFailed,
             SqlError: operationFailed,
           }),
@@ -414,13 +379,7 @@ export function instanceHandlers(config: ComputeConfig) {
       )
       .handle("read", ({ params }) =>
         readInstance(config, params.instanceId).pipe(
-          Effect.catchTags({
-            EffectDrizzleQueryError: operationFailed,
-            HttpClientError: computeUnavailable,
-            HttpBodyError: operationFailed,
-            SchemaError: operationFailed,
-            TimeoutError: computeUnavailable,
-          }),
+          Effect.catchTags({ ...computeErrors, EffectDrizzleQueryError: operationFailed }),
         ),
       )
       .handle("update", ({ params, payload }) =>
@@ -434,11 +393,10 @@ export function instanceHandlers(config: ComputeConfig) {
       .handle("delete", ({ params, query }) =>
         deleteInstance(config, params.instanceId, query.confirm).pipe(
           Effect.catchTags({
+            ComputeUnavailable: computeErrors.ComputeUnavailable,
+            ComputeRefused: computeErrors.ComputeRefused,
             EffectDrizzleQueryError: operationFailed,
-            HttpClientError: computeUnavailable,
-            HttpBodyError: operationFailed,
             SqlError: operationFailed,
-            TimeoutError: computeUnavailable,
           }),
         ),
       ),

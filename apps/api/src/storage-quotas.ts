@@ -1,6 +1,6 @@
 /** Manages registry Storage Quota settings and reports usage from Compute. */
 
-import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
+import { NotFound } from "@haku/contract/problems";
 import { managementApi } from "@haku/contract/management-api";
 import {
   BillingManaged,
@@ -11,14 +11,13 @@ import type { InstanceId, MailAccountId } from "@haku/id";
 import { and, eq, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { ownedByCaller } from "./caller";
-import { controlPlaneConfig, emailAddress } from "./config";
+import { askCompute, type ComputeConfig, computeErrors, missingOnCompute } from "./compute";
+import { emailAddress } from "./config";
 import { Registry } from "./database";
+import { operationFailed } from "./failures";
 import { instances, mailAccounts, mailAccountStorageLimits } from "./schema";
-
-type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
 /** A refusal in the form the `ProblemDetails` middleware gives a request that fails decoding. */
 const invalidRequest = (path: readonly string[], message: string) =>
@@ -28,41 +27,15 @@ const invalidRequest = (path: readonly string[], message: string) =>
   });
 
 /** Reads current storage usage in bytes from Compute for an Instance or one Mail Account. */
-export const readStorageUsage = Effect.fn("readStorageUsage")(function* (
-  config: ComputeConfig,
-  instanceId: InstanceId,
-  address?: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/storage-usage", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({ instance_id: instanceId, address }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 404) {
-    return yield* new NotFound();
-  }
-  if (response.status !== 200) {
-    yield* Effect.logWarning("Compute refused to report Storage Quota usage").pipe(
-      Effect.annotateLogs({
-        event: "storage_usage_unavailable",
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-  const usage = yield* HttpClientResponse.schemaBodyJson(
+export const readStorageUsage = (config: ComputeConfig, instanceId: InstanceId, address?: string) =>
+  askCompute(
+    config,
+    { path: "/internal/storage-usage", body: { instance_id: instanceId, address } },
     Schema.Struct({ usage_bytes: storageBytes }),
-  )(response);
-  return usage.usage_bytes;
-});
+  ).pipe(
+    Effect.catchTag("ComputeRefused", missingOnCompute),
+    Effect.map(({ usage_bytes: usage }) => usage),
+  );
 
 const readSettings = Effect.fn("readStorageQuotaSettings")(function* (
   instanceId: InstanceId,
@@ -225,13 +198,7 @@ const updateMailAccount = Effect.fn("updateMailAccountStorageQuota")(function* (
   return mailAccountQuota(usageBytes, settings.defaultBytes, limitBytes);
 });
 
-const managementErrors = {
-  EffectDrizzleQueryError: storageQuotaOperationFailed,
-  HttpClientError: computeUnavailable,
-  HttpBodyError: storageQuotaOperationFailed,
-  SchemaError: storageQuotaOperationFailed,
-  TimeoutError: computeUnavailable,
-};
+const managementErrors = { ...computeErrors, EffectDrizzleQueryError: operationFailed };
 
 /** Reads and updates Storage Quota settings using the Registry and Compute. */
 export function storageQuotas(config: ComputeConfig) {
@@ -292,24 +259,5 @@ export function storageQuotaHandlers(config: ComputeConfig) {
           ),
         ),
       ),
-  );
-}
-
-/**
- * Logs and reports an unexpected Storage Quota failure without exposing its cause.
- * Only the failure's tag is logged: drizzle's messages carry query text and parameters.
- */
-export function storageQuotaOperationFailed(failure: { readonly _tag: string }) {
-  return Effect.logError("Storage Quota operation failed").pipe(
-    Effect.annotateLogs({ event: "storage_quota_operation_failed", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new ServerError())),
-  );
-}
-
-/** Logs that Compute could not report usage in time, and reports the API as unavailable. */
-function computeUnavailable(failure: { readonly _tag: string }) {
-  return Effect.logWarning("Compute did not report Storage Quota usage").pipe(
-    Effect.annotateLogs({ event: "storage_usage_unavailable", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new Unavailable())),
   );
 }

@@ -4,9 +4,10 @@ import { DomainId, InstanceId, MailAccountId, MembershipId, OrganizationId } fro
 import { eq } from "drizzle-orm";
 import { Data, Effect, Layer, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { FetchHttpClient } from "effect/http";
 
 import { runCommand } from "./command";
+import { askCompute } from "./compute";
 import { registryUrl, seedConfig, seedStorageSettings } from "./config";
 import { Registry, registryLayer } from "./database";
 import {
@@ -31,11 +32,6 @@ class DomainOwnedByAnotherInstance extends Data.TaggedError("DomainOwnedByAnothe
 }> {}
 
 class RegistryWriteFailed extends Data.TaggedError("RegistryWriteFailed")<{
-  message: string;
-  cause?: unknown;
-}> {}
-
-class ComputeRequestFailed extends Data.TaggedError("ComputeRequestFailed")<{
   message: string;
   cause?: unknown;
 }> {}
@@ -183,47 +179,6 @@ const saveDefaultStorageQuotas = Effect.fn("saveDefaultStorageQuotas")(function*
   }
 });
 
-const createMailAccount = Effect.fn("createMailAccount")(function* (
-  instanceId: InstanceId,
-  configuration: Effect.Success<typeof seedConfig>,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/mail-accounts", configuration.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(configuration.secret),
-    HttpClientRequest.bodyJson({
-      instance_id: instanceId,
-      address: configuration.address,
-      password: Redacted.value(configuration.password),
-    }),
-    Effect.mapError(
-      (cause) =>
-        new ComputeRequestFailed({ message: "Could not encode the Compute request", cause }),
-    ),
-  );
-  const response = yield* client.execute(request).pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.timeout("30 seconds"),
-    Effect.mapError(
-      (cause) => new ComputeRequestFailed({ message: "Could not reach the Compute API", cause }),
-    ),
-  );
-
-  if (response.status !== 200 && response.status !== 201) {
-    return yield* new ComputeRequestFailed({
-      message: `Compute rejected mail account creation (HTTP ${response.status})`,
-    });
-  }
-  return yield* HttpClientResponse.schemaBodyJson(
-    Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
-  )(response).pipe(
-    Effect.mapError(
-      (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
-    ),
-  );
-});
-
 await runCommand(
   Effect.gen(function* () {
     const configuration = yield* seedConfig;
@@ -257,7 +212,18 @@ await runCommand(
       );
     }).pipe(Effect.provide(registryLayer(url)));
 
-    const result = yield* createMailAccount(instanceId, configuration);
+    const result = yield* askCompute(
+      configuration,
+      {
+        path: "/internal/mail-accounts",
+        body: {
+          instance_id: instanceId,
+          address: configuration.address,
+          password: Redacted.value(configuration.password),
+        },
+      },
+      Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
+    );
     const canonicalAddress = `${configuration.address.slice(0, separator)}@${domain}`;
     yield* Registry.use((registry) =>
       registry
