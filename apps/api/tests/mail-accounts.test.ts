@@ -9,13 +9,18 @@ import {
   mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
 import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
-import { sql } from "drizzle-orm";
 import { Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings } from "../src/schema";
 import { accessTests } from "./access";
-import { deploymentSecret, expectProblem, startManagementApi, type TestUser } from "./management";
+import {
+  deploymentSecret,
+  expectProblem,
+  registryLockWaits,
+  startManagementApi,
+  type TestUser,
+} from "./management";
 
 const CheckRequest = Schema.Struct({
   instance_id: Schema.String,
@@ -474,19 +479,6 @@ async function expectOneWorkingCreate(instanceId: InstanceId, responses: readonl
   expect(stored).toMatchObject({ id: created.id, password: created.password });
 }
 
-/** Resolves once a registry connection waits for another one's transaction. */
-async function registryLockWait() {
-  for (;;) {
-    const { rows } = await api.runtime.runPromise(
-      Registry.use((registry) =>
-        registry.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted LIMIT 1`),
-      ),
-    );
-    if (rows.length > 0) return;
-    await Bun.sleep(10);
-  }
-}
-
 test("a create that overlaps one Compute already stored leaves the winner's password working", async () => {
   const owner = await api.createUser();
   const organizationId = await api.createOrganization(owner);
@@ -509,7 +501,7 @@ test("a create that overlaps one Compute already stored leaves the winner's pass
   const first = requestMailAccount(owner, instance.id, racing);
   await stored.promise;
   const second = requestMailAccount(owner, instance.id, racing);
-  await Promise.race([first, replaced.promise.then(registryLockWait)]);
+  await Promise.race([first, replaced.promise.then(() => registryLockWaits(api, 1))]);
   finish.resolve();
   await expectOneWorkingCreate(instance.id, await Promise.all([first, second]));
 

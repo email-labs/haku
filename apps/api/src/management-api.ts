@@ -141,7 +141,7 @@ export function managementApi<E, AuthE>({
         Layer.mergeAll(
           organizationHandlers,
           instanceHandlers(compute),
-          domainHandlers(compute),
+          domainHandlers,
           mailAccountHandlers(compute),
           storageQuotaHandlers(compute),
         ),

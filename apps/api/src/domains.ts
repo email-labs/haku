@@ -1,4 +1,4 @@
-/** Claims Domains for Instances, runs Required Record checks through Compute and admits verified Domains. */
+/** Adds Domains to Instances, runs Required Record checks through Compute and admits verified Domains. */
 
 import {
   DomainHasMailAccounts,
@@ -33,7 +33,7 @@ import {
 
 type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
 
-/** Identifies the Instance and Domain for a claim or Record Check. */
+/** Identifies a Domain, pending or admitted, of an Instance. */
 export interface DomainTarget {
   readonly instanceId: InstanceId;
   readonly domain: string;
@@ -52,6 +52,7 @@ export interface RecordCheck {
 
 /** The saved Record Checks and current admission state of a Domain for an Instance. */
 export interface DomainCheckOutcome {
+  readonly id: DomainId;
   readonly instanceId: InstanceId;
   readonly domain: string;
   readonly admitted: boolean;
@@ -64,15 +65,15 @@ export class DomainAlreadyOwned extends Data.TaggedError("DomainAlreadyOwned")<{
   readonly message: string;
 }> {}
 
-/** No claim exists yet for the given Domain and Instance. */
-export class DomainClaimNotFound extends Data.TaggedError("DomainClaimNotFound")<{
+/** The Instance does not have this Domain, pending or admitted. */
+export class DomainNotFound extends Data.TaggedError("DomainNotFound")<{
   readonly instanceId: InstanceId;
   readonly domain: string;
   readonly message: string;
 }> {}
 
-/** A concurrent claim replaced the ownership token while Compute was checking records. */
-export class DomainClaimChanged extends Data.TaggedError("DomainClaimChanged")<{
+/** A concurrent request saved another ownership token while Compute was checking records. */
+export class DomainTokenChanged extends Data.TaggedError("DomainTokenChanged")<{
   readonly instanceId: InstanceId;
   readonly domain: string;
   readonly message: string;
@@ -103,33 +104,47 @@ export class DomainOperationFailed extends Data.TaggedError("DomainOperationFail
   readonly cause?: unknown;
 }> {}
 
-/** Typed failures returned when claiming a Domain. */
-export type DomainClaimError =
+/** The Instance already has the Domain, pending or admitted. */
+export class DomainAlreadyAdded extends Data.TaggedError("DomainAlreadyAdded")<{
+  readonly id: DomainId;
+  readonly domain: string;
+  readonly message: string;
+}> {}
+
+/** Typed failures returned when adding a Domain. */
+export type DomainAddError =
   | DomainAlreadyOwned
-  | DomainClaimChanged
+  | DomainTokenChanged
   | InvalidDomainName
   | ComputeUnavailable
   | InvalidComputeResponse
   | DomainOperationFailed;
 
-/** Typed failures returned when running Record Checks for a claimed Domain. */
-export type DomainCheckError = DomainClaimError | DomainClaimNotFound;
+/** Typed failures returned when running Record Checks for a Domain the Instance has. */
+export type DomainCheckError = DomainAddError | DomainNotFound;
 
-/** Shared control-plane operations for claiming Domains and checking their Required Records. */
+/** Shared control-plane operations for adding Domains and checking their Required Records. */
 export interface DomainsService {
   /**
-   * Claims a Domain for an Instance, runs its Required Record checks through Compute
-   * and saves the claim and Record Checks without admitting the Domain.
+   * Adds a Pending Domain to an Instance with its first Required Record checks,
+   * or fails with `DomainAlreadyAdded`.
    */
-  readonly claim: (target: DomainTarget) => Effect.Effect<DomainCheckOutcome, DomainClaimError>;
+  readonly add: (
+    target: DomainTarget,
+  ) => Effect.Effect<DomainCheckOutcome, DomainAddError | DomainAlreadyAdded>;
   /**
-   * Runs Required Record checks for an existing claim, saves the results
+   * Adds a Domain like `add`, or runs and saves the Required Record checks of one the Instance
+   * already has. Never admits the Domain.
+   */
+  readonly claim: (target: DomainTarget) => Effect.Effect<DomainCheckOutcome, DomainCheckError>;
+  /**
+   * Runs Required Record checks for a Domain the Instance has, saves the results
    * and admits the Domain to routing when the ownership TXT record passes.
    */
   readonly check: (target: DomainTarget) => Effect.Effect<DomainCheckOutcome, DomainCheckError>;
 }
 
-/** Effect service for claiming Domains and running their Required Record checks. */
+/** Effect service for adding Domains and running their Required Record checks. */
 export class Domains extends Context.Service<Domains, DomainsService>()("haku/Domains") {}
 
 const ComputeRecordChecks = Schema.Array(
@@ -215,7 +230,7 @@ export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks"
     extraMx !== undefined
   ) {
     return yield* new InvalidComputeResponse({
-      message: "Invalid Compute API response for this Domain claim",
+      message: "Invalid Compute API response for this Domain",
     });
   }
   return { records, ownership };
@@ -253,18 +268,17 @@ const makeDomains = (config: ComputeConfig) =>
     const http = yield* HttpClient.HttpClient;
     const random = yield* SecureRandom.SecureRandom;
 
-    const readClaimToken = Effect.fn("readDomainClaimToken")(function* (target: DomainTarget) {
+    const readClaim = Effect.fn("readDomainClaim")(function* (target: DomainTarget) {
       const [saved] = yield* registry
-        .select({ token: domainClaims.token })
+        .select({ id: domainClaims.id, token: domainClaims.token })
         .from(domainClaims)
         .where(claimFilter(target))
         .pipe(
           Effect.mapError(
-            (cause) =>
-              new DomainOperationFailed({ message: "Could not read the Domain claim", cause }),
+            (cause) => new DomainOperationFailed({ message: "Could not read the Domain", cause }),
           ),
         );
-      return saved?.token;
+      return saved;
     });
 
     const requestComputeChecks = (target: DomainTarget, token: string) =>
@@ -296,15 +310,15 @@ const makeDomains = (config: ComputeConfig) =>
             }
             // Lock the claim to serialize replacements, even when it has no saved checks.
             const [current] = yield* transaction
-              .select({ token: domainClaims.token })
+              .select({ id: domainClaims.id, token: domainClaims.token })
               .from(domainClaims)
               .where(claimFilter(target))
               .for("update");
             if (current?.token !== token) {
-              return yield* new DomainClaimChanged({
+              return yield* new DomainTokenChanged({
                 instanceId: target.instanceId,
                 domain: target.domain,
-                message: "The Domain claim changed during the check",
+                message: "The Domain's ownership token changed during the check",
               });
             }
             yield* transaction
@@ -344,6 +358,7 @@ const makeDomains = (config: ComputeConfig) =>
             }
             const admitted = yield* readAdmission(transaction, target);
             return {
+              id: current.id,
               instanceId: target.instanceId,
               domain: target.domain,
               admitted,
@@ -362,7 +377,7 @@ const makeDomains = (config: ComputeConfig) =>
         .pipe(
           Effect.mapError((cause) =>
             cause instanceof DomainAlreadyOwned ||
-            cause instanceof DomainClaimChanged ||
+            cause instanceof DomainTokenChanged ||
             cause instanceof DomainOperationFailed
               ? cause
               : new DomainOperationFailed({ message: "Could not save the Record Checks", cause }),
@@ -370,46 +385,56 @@ const makeDomains = (config: ComputeConfig) =>
         );
     });
 
-    const claimOnce = Effect.fn("claimDomain")(function* (rawTarget: DomainTarget) {
-      const target = normalizeTarget(rawTarget);
+    const addOnce = Effect.fn("addDomainOnce")(function* (target: DomainTarget) {
+      const saved = yield* readClaim(target);
+      if (saved !== undefined) {
+        return yield* new DomainAlreadyAdded({
+          id: saved.id,
+          domain: target.domain,
+          message: "The Instance already has this Domain",
+        });
+      }
       yield* readAdmission(registry, target);
-      const savedToken = yield* readClaimToken(target);
-      const token = savedToken ?? (yield* random.uuidV4());
+      const token = yield* random.uuidV4();
       const { records } = yield* requestComputeChecks(target, token);
-      return yield* saveRecordChecks(target, token, records, savedToken === undefined, false);
+      return yield* saveRecordChecks(target, token, records, true, false);
     });
 
-    const checkOnce = Effect.fn("checkDomain")(function* (rawTarget: DomainTarget) {
-      const target = normalizeTarget(rawTarget);
+    const recheck = Effect.fn("recheckDomain")(function* (
+      target: DomainTarget,
+      admitIfOwned: boolean,
+    ) {
       yield* readAdmission(registry, target);
-      const savedToken = yield* readClaimToken(target);
-      if (savedToken === undefined) {
-        return yield* new DomainClaimNotFound({
+      const saved = yield* readClaim(target);
+      if (saved === undefined) {
+        return yield* new DomainNotFound({
           instanceId: target.instanceId,
           domain: target.domain,
           message: "No claim for this Domain and Instance",
         });
       }
-      const { records, ownership } = yield* requestComputeChecks(target, savedToken);
-      return yield* saveRecordChecks(
-        target,
-        savedToken,
-        records,
-        false,
-        ownership.result === "passes",
-      );
+      const { records, ownership } = yield* requestComputeChecks(target, saved.token);
+      const admit = admitIfOwned && ownership.result === "passes";
+      return yield* saveRecordChecks(target, saved.token, records, false, admit);
     });
 
+    /** Starts again once when a concurrent request saved its token while Compute was checking. */
+    const retryTokenChange = <A, E extends { readonly _tag: string }, R>(
+      operation: Effect.Effect<A, E, R>,
+    ) =>
+      operation.pipe(
+        Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainTokenChanged" }),
+      );
+
     return {
-      claim: (target) =>
-        claimOnce(target).pipe(
-          // A concurrent first claim may have saved its token while Compute was checking ours.
-          Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainClaimChanged" }),
-        ),
-      check: (target) =>
-        checkOnce(target).pipe(
-          Effect.retry({ times: 1, while: (failure) => failure._tag === "DomainClaimChanged" }),
-        ),
+      add: (target) => retryTokenChange(addOnce(normalizeTarget(target))),
+      claim: (rawTarget) => {
+        const target = normalizeTarget(rawTarget);
+        return retryTokenChange(
+          addOnce(target).pipe(Effect.catchTag("DomainAlreadyAdded", () => recheck(target, false))),
+        );
+      },
+      check: (target) => retryTokenChange(recheck(normalizeTarget(target), true)),
     } satisfies DomainsService;
   });
 
@@ -475,27 +500,6 @@ const readOwnedInstance = Effect.fn("readOwnedInstance")(function* (instanceId: 
     .from(instances)
     .where(and(eq(instances.id, instanceId), yield* ownedByCaller(instances.organizationId)));
   return found ?? (yield* new NotFound());
-});
-
-const ensureNotOnInstanceOrAdmitted = Effect.fn("ensureNotOnInstanceOrAdmitted")(function* (
-  registry: Pick<Effect.Success<typeof Registry>, "select">,
-  instanceId: InstanceId,
-  domain: string,
-) {
-  const [existing] = yield* registry
-    .select({ id: domainClaims.id })
-    .from(domainClaims)
-    .where(and(eq(domainClaims.instanceId, instanceId), eq(domainClaims.domain, domain)));
-  if (existing !== undefined) {
-    return yield* domainAlreadyOnInstance(existing.id);
-  }
-  const [admitted] = yield* registry
-    .select({ name: domains.name })
-    .from(domains)
-    .where(eq(domains.name, domain));
-  if (admitted !== undefined) {
-    return yield* domainAlreadyAdmitted();
-  }
 });
 
 /** Lists an Instance's Domains, oldest first, optionally filtered by exact Domain name. */
@@ -584,47 +588,11 @@ export const listDomains = Effect.fn("listDomains")(function* (
 });
 
 /** Adds a pending Domain to an Instance, runs its initial Required Record checks and returns it. */
-export const addDomain = Effect.fn("addDomain")(function* (
-  config: ComputeConfig,
-  instanceId: InstanceId,
-  rawName: string,
-) {
-  const registry = yield* Registry;
-  const random = yield* SecureRandom.SecureRandom;
+export const addDomain = Effect.fn("addDomain")(function* (instanceId: InstanceId, name: string) {
+  const service = yield* Domains;
   yield* readOwnedInstance(instanceId);
-
-  const domain = normalizeDomain(rawName);
-  yield* ensureNotOnInstanceOrAdmitted(registry, instanceId, domain);
-
-  const domainId = yield* Effect.sync(DomainId.make);
-  const token = yield* random.uuidV4();
-  const { records } = yield* requestComputeRecordChecks(config, { instanceId, domain }, token);
-
-  yield* registry.transaction((transaction) =>
-    Effect.gen(function* () {
-      yield* ensureNotOnInstanceOrAdmitted(transaction, instanceId, domain);
-      yield* transaction.insert(domainClaims).values({
-        id: domainId,
-        domain,
-        instanceId,
-        token,
-      });
-      yield* transaction.insert(recordChecks).values(
-        records.map((record) => ({
-          domain,
-          instanceId,
-          purpose: record.purpose,
-          recordType: record.type,
-          recordName: record.name,
-          expectedValue: record.expected_value,
-          foundValue: record.found_value,
-          result: record.result,
-        })),
-      );
-    }),
-  );
-
-  return yield* readDomain(domainId);
+  const { id } = yield* service.add({ instanceId, domain: name });
+  return yield* readDomain(id);
 });
 
 /** Reads a Domain and its Required Records with their latest Record Checks, or fails with `NotFound`. */
@@ -755,60 +723,60 @@ export const deleteDomain = Effect.fn("deleteDomain")(function* (id: DomainId) {
 });
 
 /** Implements the Domains endpoints. */
-export function domainHandlers(config: ComputeConfig) {
-  return HttpApiBuilder.group(managementApi, "domains", (handlers) =>
-    handlers
-      .handle("list", ({ params, query }) =>
-        listDomains(params.instanceId, query).pipe(
-          Effect.catchTags({
-            EffectDrizzleQueryError: operationFailed,
-            SchemaError: operationFailed,
-          }),
-        ),
-      )
-      .handle("create", ({ params, payload }) =>
-        addDomain(config, params.instanceId, payload.name).pipe(
-          Effect.catchTags({
-            InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
-            ComputeUnavailable: computeUnavailable,
-            InvalidComputeResponse: operationFailed,
-            DomainOperationFailed: operationFailed,
-            EffectDrizzleQueryError: operationFailed,
-            SqlError: operationFailed,
-            SchemaError: operationFailed,
-          }),
-        ),
-      )
-      .handle("read", ({ params }) =>
-        readDomain(params.domainId).pipe(
-          Effect.catchTags({
-            EffectDrizzleQueryError: operationFailed,
-            SchemaError: operationFailed,
-          }),
-        ),
-      )
-      .handle("checkRecords", ({ params }) =>
-        checkDomainRecords(params.domainId).pipe(
-          Effect.catchTags({
-            DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
-            DomainClaimNotFound: () => Effect.fail(new NotFound()),
-            DomainClaimChanged: operationFailed,
-            InvalidDomainName: operationFailed,
-            ComputeUnavailable: computeUnavailable,
-            InvalidComputeResponse: operationFailed,
-            DomainOperationFailed: operationFailed,
-            EffectDrizzleQueryError: operationFailed,
-            SchemaError: operationFailed,
-          }),
-        ),
-      )
-      .handle("delete", ({ params }) =>
-        deleteDomain(params.domainId).pipe(
-          Effect.catchTags({
-            EffectDrizzleQueryError: operationFailed,
-            SqlError: operationFailed,
-          }),
-        ),
+export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (handlers) =>
+  handlers
+    .handle("list", ({ params, query }) =>
+      listDomains(params.instanceId, query).pipe(
+        Effect.catchTags({
+          EffectDrizzleQueryError: operationFailed,
+          SchemaError: operationFailed,
+        }),
       ),
-  );
-}
+    )
+    .handle("create", ({ params, payload }) =>
+      addDomain(params.instanceId, payload.name).pipe(
+        Effect.catchTags({
+          DomainAlreadyAdded: ({ id }) => Effect.fail(domainAlreadyOnInstance(id)),
+          DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
+          DomainTokenChanged: operationFailed,
+          InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
+          ComputeUnavailable: computeUnavailable,
+          InvalidComputeResponse: operationFailed,
+          DomainOperationFailed: operationFailed,
+          EffectDrizzleQueryError: operationFailed,
+          SchemaError: operationFailed,
+        }),
+      ),
+    )
+    .handle("read", ({ params }) =>
+      readDomain(params.domainId).pipe(
+        Effect.catchTags({
+          EffectDrizzleQueryError: operationFailed,
+          SchemaError: operationFailed,
+        }),
+      ),
+    )
+    .handle("checkRecords", ({ params }) =>
+      checkDomainRecords(params.domainId).pipe(
+        Effect.catchTags({
+          DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
+          DomainNotFound: () => Effect.fail(new NotFound()),
+          DomainTokenChanged: operationFailed,
+          InvalidDomainName: operationFailed,
+          ComputeUnavailable: computeUnavailable,
+          InvalidComputeResponse: operationFailed,
+          DomainOperationFailed: operationFailed,
+          EffectDrizzleQueryError: operationFailed,
+          SchemaError: operationFailed,
+        }),
+      ),
+    )
+    .handle("delete", ({ params }) =>
+      deleteDomain(params.domainId).pipe(
+        Effect.catchTags({
+          EffectDrizzleQueryError: operationFailed,
+          SqlError: operationFailed,
+        }),
+      ),
+    ),
+);

@@ -4,13 +4,19 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
 import { instance as instanceSchema } from "@haku/contract/instances";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import { eq } from "drizzle-orm";
-import { Redacted, Schema } from "effect";
+import { eq, sql } from "drizzle-orm";
+import { Effect, Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings, domainRoutes } from "../src/schema";
 import { accessTests } from "./access";
-import { deploymentSecret, expectProblem, startManagementApi, type TestUser } from "./management";
+import {
+  deploymentSecret,
+  expectProblem,
+  registryLockWaits,
+  startManagementApi,
+  type TestUser,
+} from "./management";
 
 const CheckRequest = Schema.Struct({
   instance_id: Schema.String,
@@ -287,6 +293,39 @@ test("adding a Domain the Instance already has answers Conflict with existingId"
     type: "https://haku.example/problems/conflict",
     existingId: inst.primaryDomain.id,
   });
+});
+
+test("of two overlapping adds of one Domain, one succeeds and the other gets Conflict with its ID", async () => {
+  const owner = await api.createUser();
+  const inst = await createInstanceFor(owner, await api.createOrganization(owner));
+  const name = newDomain();
+  const add = () =>
+    api.request({ path: `/v1/instances/${inst.id}/domains`, payload: { name } }, owner.session);
+
+  // Neither add can insert the Domain until both have found it missing.
+  const { both } = await api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry.transaction((transaction) =>
+        Effect.gen(function* () {
+          yield* transaction.execute(sql`LOCK TABLE domain_claims IN SHARE MODE`);
+          const both = Promise.all([add(), add()]);
+          yield* Effect.promise(() => registryLockWaits(api, 2));
+          return { both };
+        }),
+      ),
+    ),
+  );
+
+  const responses = await both;
+  const added = responses.find(({ status }) => status === 201);
+  const refused = responses.find(({ status }) => status !== 201);
+  const domain = decodeDomain(await added?.json());
+  expect(refused?.status).toBe(409);
+  expect(await refused?.json()).toMatchObject({
+    type: "https://haku.example/problems/conflict",
+    existingId: domain.id,
+  });
+  expect((await listDomains(owner, inst.id, `?name=${name}`)).data).toEqual([domain]);
 });
 
 test("POST /v1/domains/{id}/record-checks admits on passing ownership TXT with same ID even when MX fails", async () => {

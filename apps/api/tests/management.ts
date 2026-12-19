@@ -3,7 +3,7 @@
 import { RequestId, UserId } from "@haku/id";
 import { expect } from "bun:test";
 import { makeSignature } from "better-auth/crypto";
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
 
 import { authLayer, callAuth } from "../src/auth";
@@ -184,4 +184,17 @@ export async function expectProblem(response: Response, status: number, name: st
     type: `https://haku.example/problems/${name}`,
   });
   expect(response.status).toBe(status);
+}
+
+/** Resolves once `count` registry connections wait for a lock another one holds. */
+export async function registryLockWaits(api: TestManagementApi, count: number) {
+  for (;;) {
+    const { rows } = await api.runtime.runPromise(
+      Registry.use((registry) =>
+        registry.execute(sql`SELECT pid FROM pg_locks WHERE NOT granted LIMIT ${count}`),
+      ),
+    );
+    if (rows.length === count) return;
+    await Bun.sleep(10);
+  }
 }

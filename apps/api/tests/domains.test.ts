@@ -144,10 +144,10 @@ const statusFor = (error: DomainCheckError): number => {
   switch (error._tag) {
     case "InvalidDomainName":
       return 400;
-    case "DomainClaimNotFound":
+    case "DomainNotFound":
       return 404;
     case "DomainAlreadyOwned":
-    case "DomainClaimChanged":
+    case "DomainTokenChanged":
       return 409;
     case "ComputeUnavailable":
       return 503;
@@ -192,6 +192,7 @@ test("claim normalizes ASCII domain case, saves checks without admitting and reu
     service.claim({ instanceId: instance, domain: domain.toUpperCase() }),
   );
   expect(first).toEqual({
+    id: expect.any(String),
     instanceId: instance,
     domain,
     admitted: false,
@@ -296,14 +297,14 @@ test("competing admissions award the Domain to one Instance and fail the loser w
   expect(await savedChecks(domain, loser)).toEqual(loser === instance ? firstChecks : otherChecks);
 });
 
-test("check fails with DomainClaimNotFound when no claim exists without calling Compute", async () => {
+test("check fails with DomainNotFound when no claim exists without calling Compute", async () => {
   const domain = newDomain();
   const sent = requests.length;
 
   const error = await failDomains((service) => service.check({ instanceId: instance, domain }));
-  expect(error._tag).toBe("DomainClaimNotFound");
+  expect(error._tag).toBe("DomainNotFound");
   expect(statusFor(error)).toBe(404);
-  if (error._tag === "DomainClaimNotFound") {
+  if (error._tag === "DomainNotFound") {
     expect(error.domain).toBe(domain);
     expect(error.instanceId).toBe(instance);
   }
@@ -413,7 +414,7 @@ test("overlapping first claims retry once and report checks for the same saved t
   expect(await savedClaims(domain)).toHaveLength(1);
 });
 
-test("claim fails with DomainClaimChanged when the saved token changes across both attempts", async () => {
+test("claim fails with DomainTokenChanged when the saved token changes across both attempts", async () => {
   const domain = newDomain();
   let calls = 0;
   beforeReply.set(domain, async () => {
@@ -432,7 +433,7 @@ test("claim fails with DomainClaimChanged when the saved token changes across bo
   const error = await failDomains((service) => service.claim({ instanceId: instance, domain }));
   beforeReply.delete(domain);
   expect(calls).toBe(2);
-  expect(error._tag).toBe("DomainClaimChanged");
+  expect(error._tag).toBe("DomainTokenChanged");
   expect(statusFor(error)).toBe(409);
 });
 
