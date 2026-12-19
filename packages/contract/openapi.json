@@ -3006,7 +3006,7 @@
             }
           }
         },
-        "description": "Deletes a Mail Account with its mail and its storage limit, so its address stops receiving. Repeat a request that failed to finish the deletion."
+        "description": "Deletes a Mail Account with its mail and its storage limit, so its address stops receiving. No Mail Account can read the mail any more, but stored message files that no other Mail Account uses stay on disk until the Instance is deleted (https://github.com/email-labs/haku/issues/118). Repeat a request that failed to finish the deletion."
       }
     },
     "/v1/mail-accounts/{mailAccountId}/password-reset": {
