@@ -1,4 +1,4 @@
-/** Lists, creates and reads Instances for a caller. */
+/** Lists, creates, reads, updates and deletes Instances for a caller. */
 
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
@@ -7,6 +7,7 @@ import { DomainId, InstanceId, type OrganizationId } from "@haku/id";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
 import { ownedByCaller } from "./caller";
@@ -16,7 +17,17 @@ import { normalizeDomain, requestComputeRecordChecks } from "./domains";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { readOrganization } from "./organizations";
-import { deploymentSettings, domainClaims, domains, instances, recordChecks } from "./schema";
+import {
+  completedJobs,
+  deploymentSettings,
+  domainClaims,
+  domains,
+  instanceOutboxFlags,
+  instances,
+  jobs,
+  recordChecks,
+  testSendResults,
+} from "./schema";
 import { readStorageUsage } from "./storage-quotas";
 
 type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
@@ -35,6 +46,17 @@ const invalidDomain = (message: string) =>
   new HttpApiError.BadRequestProblem({
     detail: "Request validation failed",
     errors: [{ path: ["payload", "domain"], message }],
+  });
+
+const wrongConfirmation = () =>
+  new HttpApiError.BadRequestProblem({
+    detail: "Request validation failed",
+    errors: [{ path: ["query", "confirm"], message: "Expected the Instance's Primary Domain" }],
+  });
+
+const admittedDuringDeletion = () =>
+  new Conflict({
+    detail: "A Domain was admitted to this Instance during its deletion. Repeat the deletion",
   });
 
 const readDefaultStorageQuotas = Effect.fn("readDefaultStorageQuotas")(function* (
@@ -291,6 +313,81 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
   );
 });
 
+const deleteInstanceData = Effect.fn("deleteInstanceData")(function* (
+  config: ComputeConfig,
+  id: InstanceId,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const request = yield* HttpClientRequest.post(
+    new URL("/internal/instances/delete", config.computeUrl),
+  ).pipe(
+    HttpClientRequest.bearerToken(config.secret),
+    HttpClientRequest.bodyJson({ instance_id: id }),
+  );
+  const response = yield* client
+    .execute(request)
+    .pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout("30 seconds"),
+    );
+  if (response.status === 412) {
+    return yield* admittedDuringDeletion();
+  }
+  if (response.status !== 204) {
+    yield* Effect.logWarning("Compute did not delete the Instance's data").pipe(
+      Effect.annotateLogs({
+        event: "instance_data_deletion_unavailable",
+        instance_id: id,
+        status: response.status,
+      }),
+    );
+    return yield* new Unavailable();
+  }
+});
+
+/** Deletes the Instance and every row that refers to it, or nothing. */
+const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
+  const registry = yield* Registry;
+  yield* registry.transaction((transaction) =>
+    Effect.gen(function* () {
+      // Jobs refer to Test Sends, and a Worker finishing a Job adds its completed Job, so Jobs
+      // go before both. Mail Accounts, their limits and Domain claims go with the Instance.
+      for (const table of [jobs, completedJobs, testSendResults, instanceOutboxFlags, domains]) {
+        yield* transaction.delete(table).where(eq(table.instanceId, id));
+      }
+      yield* transaction.delete(instances).where(eq(instances.id, id));
+    }),
+  );
+});
+
+/**
+ * Deletes an Instance with its Domains, Mail Accounts and mail, if `confirm` names its Primary
+ * Domain. Routing stops first, so no mail arrives or leaves while Compute deletes the data. The
+ * Instance and its Domain claims stay until Compute is done: a deletion that failed can then be
+ * found, confirmed and repeated, and every step can run again.
+ */
+export const deleteInstance = Effect.fn("deleteInstance")(function* (
+  config: ComputeConfig,
+  id: InstanceId,
+  confirm: string,
+) {
+  const registry = yield* Registry;
+  const [found] = yield* registry
+    .select({ primaryDomain: domainClaims.domain })
+    .from(instances)
+    .innerJoin(domainClaims, eq(instances.primaryDomainId, domainClaims.id))
+    .where(and(eq(instances.id, id), yield* ownedByCaller(instances.organizationId)));
+  if (found === undefined) {
+    return yield* new NotFound();
+  }
+  if (normalizeDomain(confirm) !== found.primaryDomain) {
+    return yield* wrongConfirmation();
+  }
+  yield* registry.delete(domains).where(eq(domains.instanceId, id));
+  yield* deleteInstanceData(config, id);
+  yield* forgetInstance(id);
+});
+
 const computeUnavailable = (failure: { readonly _tag: string }) =>
   Effect.logWarning("Compute was unavailable during Instance operation").pipe(
     Effect.annotateLogs({ event: "instance_compute_unavailable", failure: failure._tag }),
@@ -334,6 +431,17 @@ export function instanceHandlers(config: ComputeConfig) {
           Effect.catchTags({
             EffectDrizzleQueryError: operationFailed,
             SqlError: operationFailed,
+          }),
+        ),
+      )
+      .handle("delete", ({ params, query }) =>
+        deleteInstance(config, params.instanceId, query.confirm).pipe(
+          Effect.catchTags({
+            EffectDrizzleQueryError: operationFailed,
+            HttpClientError: computeUnavailable,
+            HttpBodyError: operationFailed,
+            SqlError: operationFailed,
+            TimeoutError: computeUnavailable,
           }),
         ),
       ),

@@ -3,12 +3,33 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
 import { instance as instanceSchema, instanceDetails } from "@haku/contract/instances";
-import { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import { eq } from "drizzle-orm";
-import { Redacted, Schema } from "effect";
+import {
+  DomainId,
+  InstanceId,
+  JobId,
+  MailAccountId,
+  OrganizationId,
+  SubmissionId,
+  TestSendId,
+} from "@haku/id";
+import { eq, sql } from "drizzle-orm";
+import { Effect, Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
-import { deploymentSettings, domainClaims, domainRoutes, domains, instances } from "../src/schema";
+import {
+  completedJobs,
+  deploymentSettings,
+  domainClaims,
+  domainRoutes,
+  domains,
+  instanceOutboxFlags,
+  instances,
+  jobs,
+  mailAccounts,
+  mailAccountStorageLimits,
+  sendingActivations,
+  testSendResults,
+} from "../src/schema";
 import { accessTests } from "./access";
 import { deploymentSecret, expectProblem, startManagementApi, type TestUser } from "./management";
 
@@ -27,6 +48,14 @@ const invalidDomainNames = new Set<string>();
 const unavailableCheckDomains = new Set<string>();
 const usageByInstance = new Map<string, string>();
 const unavailableUsageInstances = new Set<string>();
+const DeleteRequest = Schema.Struct({ instance_id: InstanceId.schema });
+
+/** Statuses the next deletions of an Instance's data answer with, before they succeed again. */
+const failingDeletions = new Map<InstanceId, number[]>();
+/** What happens, once, after routing stopped and before Compute looks at the routes. */
+const beforeDeletion = new Map<InstanceId, () => Promise<void>>();
+/** Instances whose data Compute deleted, which it answers for only once nothing routes to them. */
+const deletedData: InstanceId[] = [];
 const beforeCheckReply = new Map<string, () => Promise<void>>();
 const edgeHostname = "mx.example.test";
 
@@ -62,6 +91,19 @@ const compute = Bun.serve({
         },
       ]);
     }
+    if (request.method === "POST" && pathname === "/internal/instances/delete") {
+      const { instance_id: instanceId } = Schema.decodeUnknownSync(DeleteRequest)(
+        await request.json(),
+      );
+      await beforeDeletion.get(instanceId)?.();
+      beforeDeletion.delete(instanceId);
+      const routed = await routesOf(instanceId);
+      if (routed.length > 0) return new Response(null, { status: 412 });
+      const failure = failingDeletions.get(instanceId)?.shift();
+      if (failure !== undefined) return new Response(null, { status: failure });
+      deletedData.push(instanceId);
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "POST" && pathname === "/internal/storage-usage") {
       const body = Schema.decodeUnknownSync(UsageRequest)(await request.json());
       if (unavailableUsageInstances.has(body.instance_id)) {
@@ -76,6 +118,16 @@ const compute = Bun.serve({
 const api = await startManagementApi({ computeUrl: compute.url });
 
 const newDomain = () => `${crypto.randomUUID()}.example.test`;
+
+const routesOf = (instanceId: InstanceId) =>
+  api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry
+        .select({ domain: domainRoutes.domain })
+        .from(domainRoutes)
+        .where(eq(domainRoutes.instanceId, instanceId)),
+    ),
+  );
 
 const setDefaultStorageQuotas = (instanceLimit: bigint | null, mailAccountDefault: bigint | null) =>
   api.runtime.runPromise(
@@ -194,6 +246,15 @@ accessTests(api, "PATCH /v1/instances/{id}", async (owner) => {
     path: `/v1/instances/${created.id}`,
     method: "PATCH",
     payload: { primaryDomainId: created.primaryDomain.id },
+  };
+});
+
+accessTests(api, "DELETE /v1/instances/{id}", async (owner) => {
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  return {
+    path: `/v1/instances/${created.id}?confirm=${created.primaryDomain.name}`,
+    method: "DELETE",
   };
 });
 
@@ -617,4 +678,193 @@ test("invalid payloads, queries and IDs are bad requests that name the field", a
     404,
     "not-found",
   );
+});
+
+const deleteInstance = (
+  owner: TestUser,
+  { id, primaryDomain }: typeof instanceSchema.Type,
+  query = `?confirm=${primaryDomain.name}`,
+) => api.request({ path: `/v1/instances/${id}${query}`, method: "DELETE" }, owner.session);
+
+/**
+ * Admits the Instance's Primary Domain and fills every registry table that refers to an Instance,
+ * with one queued Submission, one finished one and one Test Send.
+ */
+const fillInstance = ({ id: instanceId, primaryDomain }: typeof instanceSchema.Type) =>
+  api.runtime.runPromise(
+    Registry.use((registry) =>
+      Effect.gen(function* () {
+        const domain = primaryDomain.name;
+        const address = `mail@${domain}`;
+        const mailAccountId = MailAccountId.make();
+        const testId = TestSendId.make();
+        const expiresAt = new Date(Date.now() + 3_600_000);
+        const queued = {
+          instanceId,
+          domain,
+          mailAccountId,
+          messageObject: "object",
+          messageSize: 1n,
+          envelopeSender: address,
+          recipients: { addresses: ["someone@outside.example"] },
+          expiresAt,
+        };
+        const connection = {
+          connectionName: "provider",
+          connectionKind: "external_smtp" as const,
+          connectionSettings: {},
+          credentialFingerprint: "fingerprint",
+          credentialSalt: "salt",
+        };
+        yield* registry.insert(domains).values({ name: domain, instanceId });
+        yield* registry
+          .insert(mailAccounts)
+          .values({ id: mailAccountId, instanceId, address, domain });
+        yield* registry.insert(mailAccountStorageLimits).values({ mailAccountId, bytes: 1n });
+        yield* registry
+          .insert(sendingActivations)
+          .values({ domain, instanceId, ...connection, activationGeneration: 1n });
+        yield* registry
+          .insert(testSendResults)
+          .values({ testId, domain, instanceId, ...connection });
+        yield* registry.insert(instanceOutboxFlags).values({ instanceId });
+        const finished = JobId.make();
+        yield* registry.insert(jobs).values([
+          { ...queued, jobId: JobId.make(), submissionId: SubmissionId.make() },
+          { ...queued, jobId: JobId.make(), testId },
+          {
+            ...queued,
+            jobId: finished,
+            submissionId: SubmissionId.make(),
+            completedAt: new Date(),
+          },
+        ]);
+        yield* registry
+          .insert(completedJobs)
+          .values({ jobId: finished, instanceId, outboxVersion: 1n });
+      }),
+    ),
+  );
+
+const queuedJobs = (instanceId: InstanceId) =>
+  api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry.select({ id: jobs.jobId }).from(jobs).where(eq(jobs.instanceId, instanceId)),
+    ),
+  );
+
+test("deleting an Instance is refused unless confirm is its Primary Domain", async () => {
+  const owner = await api.createUser();
+  const created = await createInstanceFor(owner, await api.createOrganization(owner));
+  const other = await createInstanceFor(owner, created.organizationId);
+  await fillInstance(created);
+
+  for (const query of ["", "?confirm=", `?confirm=${other.primaryDomain.name}`]) {
+    const response = await deleteInstance(owner, created, query);
+    expect(response.status).toBe(400);
+    const { errors } = Schema.decodeUnknownSync(
+      Schema.Struct({ errors: Schema.Array(Schema.Struct({ path: Schema.Array(Schema.String) })) }),
+    )(await response.json());
+    expect(errors.map(({ path }) => path.join("."))).toEqual(["query.confirm"]);
+  }
+  expect(deletedData).not.toContain(created.id);
+  expect(await routesOf(created.id)).toHaveLength(1);
+
+  const { name } = created.primaryDomain;
+  expect((await deleteInstance(owner, created, `?confirm=${name.toUpperCase()}`)).status).toBe(204);
+});
+
+test("deleting an Instance deletes everything in it, drops its queued mail and leaves others alone", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  const other = await createInstanceFor(owner, organizationId);
+  await fillInstance(created);
+  await fillInstance(other);
+
+  const response = await deleteInstance(owner, created);
+  expect(response.status).toBe(204);
+  expect(await response.text()).toBe("");
+
+  expect(deletedData).toContain(created.id);
+  expect(await queuedJobs(created.id)).toEqual([]);
+  for (const path of [
+    `/v1/instances/${created.id}`,
+    `/v1/instances/${created.id}/domains`,
+    `/v1/domains/${created.primaryDomain.id}`,
+  ]) {
+    await expectProblem(await api.request({ path }, owner.session), 404, "not-found");
+  }
+  await expectProblem(await deleteInstance(owner, created), 404, "not-found");
+
+  expect((await listInstances(owner, organizationId)).data).toEqual([
+    { ...other, primaryDomain: { ...other.primaryDomain, status: "admitted" } },
+  ]);
+  expect(deletedData).not.toContain(other.id);
+  expect(await routesOf(other.id)).toEqual([{ domain: other.primaryDomain.name }]);
+  expect(await queuedJobs(other.id)).toHaveLength(3);
+
+  // Its Domain is free for another Instance, which could not add it while it was admitted.
+  const added = await api.request(
+    { path: `/v1/instances/${other.id}/domains`, payload: { name: created.primaryDomain.name } },
+    owner.session,
+  );
+  expect(added.status).toBe(201);
+  expect((await deleteInstance(owner, other)).status).toBe(204);
+});
+
+test("a deletion Compute did not finish fails with routing stopped, and repeating it finishes", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  await fillInstance(created);
+  failingDeletions.set(created.id, [500, 503]);
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await expectProblem(await deleteInstance(owner, created), 503, "unavailable");
+    expect(await routesOf(created.id)).toEqual([]);
+    // Still listed with its Primary Domain, which the next attempt has to name.
+    const [listed] = (await listInstances(owner, organizationId)).data;
+    expect(listed).toEqual(created);
+  }
+  expect((await deleteInstance(owner, created, "?confirm=wrong.example")).status).toBe(400);
+  expect((await deleteInstance(owner, created)).status).toBe(204);
+  expect((await listInstances(owner, organizationId)).data).toEqual([]);
+});
+
+test("a Domain admitted during a deletion refuses it, and repeating it finishes", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  beforeDeletion.set(created.id, () => fillInstance(created));
+
+  await expectProblem(await deleteInstance(owner, created), 409, "conflict");
+  expect(deletedData).not.toContain(created.id);
+
+  expect((await deleteInstance(owner, created)).status).toBe(204);
+  expect((await listInstances(owner, organizationId)).data).toEqual([]);
+});
+
+test("a deletion the registry did not finish can be repeated after Compute deleted the data", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  await fillInstance(created);
+  const trigger = `refuse_${created.id}`;
+  const execute = (statement: string) =>
+    api.runtime.runPromise(Registry.use((registry) => registry.execute(sql.raw(statement))));
+
+  await execute(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+  await execute(`CREATE TRIGGER ${trigger} BEFORE DELETE ON instances FOR EACH ROW
+    WHEN (OLD.id = '${created.id}') EXECUTE FUNCTION ${trigger}()`);
+  try {
+    await expectProblem(await deleteInstance(owner, created), 500, "server-error");
+  } finally {
+    await execute(`DROP FUNCTION ${trigger}() CASCADE`);
+  }
+  expect((await listInstances(owner, organizationId)).data).toEqual([created]);
+
+  expect((await deleteInstance(owner, created)).status).toBe(204);
+  expect((await listInstances(owner, organizationId)).data).toEqual([]);
 });

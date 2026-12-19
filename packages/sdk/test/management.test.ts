@@ -53,6 +53,7 @@ export type MainExportIsPlain = [
   Assert<Equal<ReturnType<InstancesClient["create"]>, Promise<Instance>>>,
   Assert<Equal<ReturnType<InstancesClient["read"]>, Promise<InstanceDetails>>>,
   Assert<Equal<ReturnType<InstancesClient["update"]>, Promise<Instance>>>,
+  Assert<Equal<ReturnType<InstancesClient["delete"]>, Promise<void>>>,
   Assert<Equal<ReturnType<DomainsClient["create"]>, Promise<Domain>>>,
   Assert<Equal<ReturnType<DomainsClient["read"]>, Promise<Domain>>>,
   Assert<Equal<ReturnType<DomainsClient["checkRecords"]>, Promise<Domain>>>,
