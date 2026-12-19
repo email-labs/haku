@@ -199,6 +199,30 @@ impl InstanceDatabases {
         })
     }
 
+    /// Replaces the password hash of an existing mail account without changing its mail or settings.
+    ///
+    /// Returns `true` if the mail account existed and was updated, or `false` if it was absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or written.
+    pub async fn reset_mail_account_password(
+        &self,
+        instance_id: InstanceId,
+        address: &EmailAddress,
+        password_hash: &str,
+    ) -> Result<bool, CreateMailAccountError> {
+        let mut connection = self.open(instance_id).await?;
+        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let result = sqlx::query("UPDATE mail_accounts SET password_hash = ? WHERE address = ?")
+            .bind(password_hash)
+            .bind(address.as_str())
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Removes the mail account and its database records in one transaction.
     ///
     /// Shared message objects remain available to other mail accounts.

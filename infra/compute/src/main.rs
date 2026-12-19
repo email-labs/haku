@@ -35,7 +35,8 @@ use haku_contract::{
     CreateMailAccountRequest, CreateMailAccountResponse, DELIVER_MESSAGE_PATH, DKIM_PATH,
     JMAP_API_PATH, JMAP_DOWNLOAD_PATH, JMAP_EVENT_SOURCE_PATH, JMAP_SESSION_PATH, JMAP_UPLOAD_PATH,
     LIST_MAILBOXES_PATH, READ_MAILBOX_PATH, READ_MESSAGE_PATH, REMOVE_MAIL_ACCOUNT_PATH,
-    REQUEST_ID_HEADER, ROUTING_CHANGES_PATH, RemoveMailAccountRequest,
+    REQUEST_ID_HEADER, RESET_MAIL_ACCOUNT_PASSWORD_PATH, ROUTING_CHANGES_PATH,
+    RemoveMailAccountRequest, ResetMailAccountPasswordRequest,
 };
 use haku_id::{InstanceId, RequestId};
 use haku_storage::{InstanceDatabases, MessageStorage};
@@ -164,6 +165,11 @@ fn control_plane_routes(
             REMOVE_MAIL_ACCOUNT_PATH,
             post(remove_mail_account)
                 .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
+        )
+        .route(
+            RESET_MAIL_ACCOUNT_PASSWORD_PATH,
+            post(reset_mail_account_password)
+                .layer(DefaultBodyLimit::max(CREATE_MAIL_ACCOUNT_BODY_LIMIT)),
         )
         .route(
             DKIM_PATH,
@@ -387,6 +393,44 @@ async fn remove_mail_account(
     if removed {
         routing::account_changed(&compute).await;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_mail_account_password(
+    State(compute): State<Arc<Compute>>,
+    request: Result<Json<ResetMailAccountPasswordRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, StatusCode> {
+    // JSON rejection details can contain rejected input, including a credential.
+    let Json(request) = request.map_err(|rejection| rejection.status())?;
+    let password_length = request.password.expose_secret().len();
+    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password_length) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let instance_id = compute
+        .authorized_route(request.address.domain(), request.instance_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
+    getrandom::fill(&mut salt).map_err(|cause| {
+        internal_error_caused_by("cannot generate a mail credential salt", cause)
+    })?;
+    let password_hash =
+        tokio::task::spawn_blocking(move || hash_password(&request.password, &salt))
+            .await
+            .map_err(|cause| {
+                internal_error_caused_by("mail credential hashing task failed", cause)
+            })?
+            .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
+    let updated = compute
+        .databases
+        .reset_mail_account_password(instance_id, &request.address, &password_hash)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot update mail account password", cause))?;
+    if !updated {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    routing::account_changed(&compute).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

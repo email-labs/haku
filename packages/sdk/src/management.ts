@@ -2,7 +2,11 @@
 
 import type { domain, primaryDomain, requiredRecord } from "@haku/contract/domains";
 import type { instance, instanceDetails } from "@haku/contract/instances";
-import type { mailAccount, mailAccountCreated } from "@haku/contract/mail-accounts";
+import type {
+  mailAccount,
+  mailAccountCreated,
+  mailAccountPasswordReset,
+} from "@haku/contract/mail-accounts";
 import type { organization } from "@haku/contract/organizations";
 import type {
   instanceStorageQuota,
@@ -37,6 +41,9 @@ export type MailAccount = typeof mailAccount.Type;
 
 /** A newly created Mail Account with its generated initial password, returned once. */
 export type MailAccountCreated = typeof mailAccountCreated.Type;
+
+/** A newly generated Mail Account password, returned once after a reset. */
+export type MailAccountPasswordReset = typeof mailAccountPasswordReset.Type;
 
 /** Settings of an Instance, each a byte count as a decimal string, or null for unlimited. */
 export type InstanceStorageQuotaSettings = typeof instanceStorageQuotaUpdate.Type;

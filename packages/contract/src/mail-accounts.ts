@@ -50,6 +50,11 @@ export const mailAccountCreated = Schema.Struct({
   password: Schema.String,
 });
 
+/** A newly generated Mail Account password, returned once after a reset. */
+export const mailAccountPasswordReset = Schema.Struct({
+  password: Schema.String,
+});
+
 /** Input to create a Mail Account on an admitted Domain of the Instance. */
 export const mailAccountCreate = Schema.Struct({
   address: mailAccountAddress,
@@ -87,6 +92,14 @@ export const mailAccountsGroup = HttpApiGroup.make("mailAccounts")
     }).annotate(
       OpenApi.Description,
       "Reads a Mail Account, its status and its Storage Quota usage and limits.",
+    ),
+    HttpApiEndpoint.post("resetPassword", "/v1/mail-accounts/:mailAccountId/password-reset", {
+      params: { mailAccountId: MailAccountId.schema },
+      success: mailAccountPasswordReset,
+      error: [HttpApiError.BadRequestProblem, NotFound, Unavailable, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Generates a new password for a Mail Account and returns it once.",
     ),
   )
   .middleware(Authorization);

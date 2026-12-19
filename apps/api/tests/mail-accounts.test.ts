@@ -6,6 +6,7 @@ import { instance as instanceSchema } from "@haku/contract/instances";
 import {
   mailAccount as mailAccountSchema,
   mailAccountCreated as mailAccountCreatedSchema,
+  mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
 import { InstanceId, MailAccountId, OrganizationId } from "@haku/id";
 import { Redacted, Schema } from "effect";
@@ -29,6 +30,12 @@ const CreateComputeRequest = Schema.Struct({
   replace_password: Schema.optionalKey(Schema.Boolean),
 });
 
+const ResetPasswordComputeRequest = Schema.Struct({
+  instance_id: Schema.String,
+  address: Schema.String,
+  password: Schema.String,
+});
+
 const UsageRequest = Schema.Struct({
   instance_id: Schema.String,
   address: Schema.optionalKey(Schema.String),
@@ -49,6 +56,7 @@ const computeAccounts = new Map<string, StoredComputeAccount>();
 const computeAccountKey = (instanceId: string, address: string) => `${instanceId}:${address}`;
 
 let failNextCreate = false;
+let failNextPasswordReset = false;
 let failNextUsage = false;
 let batchUsageCalls = 0;
 
@@ -98,6 +106,19 @@ const compute = Bun.serve({
       const id = body.id ?? MailAccountId.make();
       computeAccounts.set(key, { id, password: body.password, usageBytes: "0" });
       return Response.json({ created: true, id }, { status: 201 });
+    }
+    if (request.method === "POST" && pathname === "/internal/mail-accounts/password-reset") {
+      if (failNextPasswordReset) {
+        failNextPasswordReset = false;
+        return new Response(null, { status: 503 });
+      }
+      const body = Schema.decodeUnknownSync(ResetPasswordComputeRequest)(await request.json());
+      const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
+      if (stored === undefined) {
+        return new Response(null, { status: 404 });
+      }
+      stored.password = body.password;
+      return new Response(null, { status: 204 });
     }
     if (request.method === "POST" && pathname === "/internal/storage-usage") {
       if (failNextUsage) {
@@ -507,6 +528,76 @@ test("malformed addresses and unknown Mail Account IDs are refused", async () =>
     owner.session,
   );
   await expectProblem(missing, 404, "not-found");
+
+  const missingReset = await api.request(
+    { path: `/v1/mail-accounts/${MailAccountId.make()}/password-reset`, method: "POST" },
+    owner.session,
+  );
+  await expectProblem(missingReset, 404, "not-found");
+});
+
+test("resetting a Mail Account password returns a new password once and leaves settings unchanged", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+
+  const created = await createMailAccountFor(owner, instance.id, {
+    address: `reset@${domain.name}`,
+    storageLimitBytes: "524288000",
+  });
+  const stored = computeAccounts.get(computeAccountKey(instance.id, created.address));
+  expect(stored?.password).toBe(created.password);
+  if (stored !== undefined) {
+    stored.usageBytes = "4096";
+  }
+
+  const resetResponse = await api.request(
+    { path: `/v1/mail-accounts/${created.id}/password-reset`, method: "POST" },
+    owner.session,
+  );
+  expect(resetResponse.status).toBe(200);
+  const reset = Schema.decodeUnknownSync(mailAccountPasswordResetSchema)(
+    await resetResponse.json(),
+  );
+  expect(reset.password).toMatch(/^[A-Za-z0-9_-]{32}$/);
+  expect(reset.password).not.toBe(created.password);
+  expect(stored?.password).toBe(reset.password);
+
+  // Reading the Mail Account afterwards never returns a password and preserves its quota/usage.
+  const readResponse = await api.request(
+    { path: `/v1/mail-accounts/${created.id}` },
+    owner.session,
+  );
+  expect(readResponse.status).toBe(200);
+  const readBody: unknown = await readResponse.json();
+  expect(readBody).not.toHaveProperty("password");
+  const read = Schema.decodeUnknownSync(mailAccountSchema)(readBody);
+  expect(read.storageQuota).toEqual({
+    limitBytes: "524288000",
+    effectiveLimitBytes: "524288000",
+    usageBytes: "4096",
+  });
+
+  // A second reset produces another distinct password.
+  const secondResponse = await api.request(
+    { path: `/v1/mail-accounts/${created.id}/password-reset`, method: "POST" },
+    owner.session,
+  );
+  expect(secondResponse.status).toBe(200);
+  const second = Schema.decodeUnknownSync(mailAccountPasswordResetSchema)(
+    await secondResponse.json(),
+  );
+  expect(second.password).not.toBe(reset.password);
+  expect(stored?.password).toBe(second.password);
+
+  // Compute outage returns 503 and leaves the stored password untouched.
+  failNextPasswordReset = true;
+  const unavailable = await api.request(
+    { path: `/v1/mail-accounts/${created.id}/password-reset`, method: "POST" },
+    owner.session,
+  );
+  await expectProblem(unavailable, 503, "unavailable");
+  expect(stored?.password).toBe(second.password);
 });
 
 accessTests(api, "GET /v1/instances/{id}/mail-accounts", async (owner) => {
@@ -531,4 +622,13 @@ accessTests(api, "GET /v1/mail-accounts/{id}", async (owner) => {
     address: `read@${domain.name}`,
   });
   return { path: `/v1/mail-accounts/${created.id}` };
+});
+
+accessTests(api, "POST /v1/mail-accounts/{id}/password-reset", async (owner) => {
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const created = await createMailAccountFor(owner, instance.id, {
+    address: `reset-access@${domain.name}`,
+  });
+  return { path: `/v1/mail-accounts/${created.id}/password-reset`, method: "POST" };
 });
