@@ -1,0 +1,289 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "158d7f27-ed00-41dd-8353-d4f8d1ed4898",
+  "prevIds": [
+    "21803f99-b197-4804-9a0b-3941d8d894f0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_accounts"
+      ],
+      "writes": [
+        "s|tbl|public.mail_accounts",
+        "n|tbl|public.mail_accounts",
+        "e|tbl|public.mail_accounts",
+        "n|rel|public.mail_accounts",
+        "n|type|public.mail_accounts",
+        "n|rel|public.mail_accounts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mail_accounts",
+        "mail_accounts_instance_address"
+      ],
+      "writes": [
+        "s|idx|public.mail_accounts_instance_address",
+        "n|idx|public.mail_accounts_instance_address",
+        "e|idx|public.mail_accounts_instance_address",
+        "n|rel|public.mail_accounts_instance_address"
+      ],
+      "reads": [
+        "n|tbl|public.mail_accounts",
+        "n|sch|public",
+        "n|col|public.mail_accounts.instance_id",
+        "n|col|public.mail_accounts.address"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mail_accounts",
+        "mail_accounts_instance_domain"
+      ],
+      "writes": [
+        "s|idx|public.mail_accounts_instance_domain",
+        "n|idx|public.mail_accounts_instance_domain",
+        "e|idx|public.mail_accounts_instance_domain",
+        "n|rel|public.mail_accounts_instance_domain"
+      ],
+      "reads": [
+        "n|tbl|public.mail_accounts",
+        "n|sch|public",
+        "n|col|public.mail_accounts.instance_id",
+        "n|col|public.mail_accounts.domain"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_accounts"
+      ],
+      "writes": [
+        "s|fk|public.mail_accounts.mail_accounts_instance_id_instances_id_fkey",
+        "n|fk|public.mail_accounts.mail_accounts_instance_id_instances_id_fkey",
+        "e|fk|public.mail_accounts.mail_accounts_instance_id_instances_id_fkey",
+        "n|con|public.mail_accounts.mail_accounts_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mail_accounts",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.mail_accounts.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "mail_accounts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "instance_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "address",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "domain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "mail_accounts_instance_address",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "instance_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "address",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "mail_accounts_instance_domain",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "instance_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "domain",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "mail_accounts_instance_id_instances_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "instance_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "instances",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "mail_accounts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mail_accounts",
+        "name": "mail_accounts_id_type",
+        "value": "\"id\" ~ '^acct_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

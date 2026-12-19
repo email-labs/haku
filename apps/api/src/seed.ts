@@ -1,6 +1,6 @@
 /** Provisions a local instance, its route, its Storage Quota limits and a mail account. */
 
-import { DomainId, InstanceId, OrganizationId } from "@haku/id";
+import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
 import { and, eq } from "drizzle-orm";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -8,7 +8,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 import { runCommand } from "./command";
 import { registryUrl, seedConfig, seedStorageSettings } from "./config";
 import { Registry, registryLayer } from "./database";
-import { domainClaims, domains, instances, organizations } from "./schema";
+import { domainClaims, domains, instances, mailAccounts, organizations } from "./schema";
 import {
   parseStorageFlags,
   processTerminal,
@@ -162,9 +162,9 @@ const createMailAccount = Effect.fn("createMailAccount")(function* (
       message: `Compute rejected mail account creation (HTTP ${response.status})`,
     });
   }
-  return yield* HttpClientResponse.schemaBodyJson(Schema.Struct({ created: Schema.Boolean }))(
-    response,
-  ).pipe(
+  return yield* HttpClientResponse.schemaBodyJson(
+    Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
+  )(response).pipe(
     Effect.mapError(
       (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
     ),
@@ -196,6 +196,19 @@ await runCommand(
     }).pipe(Effect.provide(registryLayer(url)));
 
     const result = yield* createMailAccount(instanceId, configuration);
+    const canonicalAddress = `${configuration.address.slice(0, separator)}@${domain}`;
+    yield* Registry.use((registry) =>
+      registry
+        .insert(mailAccounts)
+        .values({ id: result.id, instanceId, address: canonicalAddress, domain })
+        .onConflictDoNothing({ target: [mailAccounts.instanceId, mailAccounts.address] }),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new RegistryWriteFailed({ message: "Could not index the seed mail account", cause }),
+      ),
+      Effect.provide(registryLayer(url)),
+    );
     yield* Effect.logInfo(
       result.created ? "Created the seed mail account" : "Seed mail account already exists",
     );

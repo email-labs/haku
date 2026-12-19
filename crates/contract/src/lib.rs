@@ -1,5 +1,7 @@
 //! Internal Compute API contract.
 
+use std::collections::BTreeMap;
+
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::imap::{
@@ -142,10 +144,17 @@ pub const CREATE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts";
 pub struct CreateMailAccountRequest {
     /// The Instance the control plane authorized. Compute refuses an address routed to another.
     pub instance_id: InstanceId,
+    /// Optional Mail Account ID assigned by the control plane. Generated when omitted.
+    #[serde(default)]
+    pub id: Option<MailAccountId>,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
     /// The initial mail credential.
     pub password: SecretString,
+    /// When true, replaces the password hash if the address already exists so a retried create
+    /// that failed after Compute wrote the account ends with a password the caller has seen.
+    #[serde(default)]
+    pub replace_password: bool,
 }
 
 /// The outcome of an idempotent mail account creation.
@@ -153,6 +162,8 @@ pub struct CreateMailAccountRequest {
 pub struct CreateMailAccountResponse {
     /// Whether this call inserted the mail account.
     pub created: bool,
+    /// The Mail Account's ID in the Instance Database.
+    pub id: MailAccountId,
 }
 
 /// The control-plane operation for removing a mail account.
@@ -371,6 +382,29 @@ pub struct StorageUsageRequest {
 pub struct StorageUsageResponse {
     /// The usage in bytes as a decimal string to preserve precision in JavaScript.
     pub usage_bytes: String,
+}
+
+/// The control-plane operation for reading Storage Quota usage for a page of Mail Accounts.
+pub const MAIL_ACCOUNTS_STORAGE_USAGE_PATH: &str = "/internal/storage-usage/mail-accounts";
+
+/// Maximum number of Mail Account addresses accepted in one batch usage lookup.
+pub const MAX_STORAGE_USAGE_BATCH: usize = 100;
+
+/// Mail Accounts in one Instance whose Storage Quota usage the Control Plane requests.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccountsStorageUsageRequest {
+    /// The Instance that owns the Mail Accounts.
+    pub instance_id: InstanceId,
+    /// Canonical addresses to look up, at most `MAX_STORAGE_USAGE_BATCH`.
+    pub addresses: Vec<EmailAddress>,
+}
+
+/// Current Storage Quota usage for each requested Mail Account present in the Instance.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MailAccountsStorageUsageResponse {
+    /// Usage in bytes as decimal strings, keyed by canonical address.
+    pub usage_bytes: BTreeMap<String, String>,
 }
 
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.

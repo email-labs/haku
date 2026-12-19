@@ -1,9 +1,12 @@
 //! Registry Storage Quota limits and private usage reporting.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{Json, extract::State, http::StatusCode};
-use haku_contract::{StorageUsageRequest, StorageUsageResponse};
+use haku_contract::{
+    MAX_STORAGE_USAGE_BATCH, MailAccountsStorageUsageRequest, MailAccountsStorageUsageResponse,
+    StorageUsageRequest, StorageUsageResponse,
+};
 use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
 use haku_id::{InstanceId, MailAccountId};
 use haku_storage::InstanceDatabases;
@@ -155,6 +158,40 @@ pub(crate) async fn usage(
     Ok(Json(StorageUsageResponse {
         usage_bytes: bytes.to_string(),
     }))
+}
+
+/// Maximum JSON body size for a batch Mail Account usage request (100 addresses).
+pub(crate) const MAIL_ACCOUNTS_STORAGE_USAGE_BODY_LIMIT: usize = 64 * 1024;
+
+pub(crate) async fn mail_accounts_usage(
+    State(compute): State<Arc<Compute>>,
+    Json(request): Json<MailAccountsStorageUsageRequest>,
+) -> Result<Json<MailAccountsStorageUsageResponse>, StatusCode> {
+    if request.addresses.len() > MAX_STORAGE_USAGE_BATCH {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let instance_id = request.instance_id;
+    let exists =
+        sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
+            .bind(Text(instance_id))
+            .fetch_optional(&compute.registry)
+            .await
+            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
+    if exists.is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let usage = compute
+        .databases
+        .mail_accounts_storage_usage(instance_id, &request.addresses)
+        .await
+        .map_err(|cause| {
+            internal_error_caused_by("cannot read mail account storage usage", cause)
+        })?;
+    let usage_bytes = usage
+        .into_iter()
+        .map(|(address, bytes)| (address, bytes.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    Ok(Json(MailAccountsStorageUsageResponse { usage_bytes }))
 }
 
 #[cfg(test)]

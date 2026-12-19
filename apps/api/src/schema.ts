@@ -265,6 +265,26 @@ export const instances = pgTable(
   ],
 );
 
+/** Index mapping each Mail Account's ID to its Instance and canonical address. */
+export const mailAccounts = pgTable(
+  "mail_accounts",
+  {
+    id: text("id").$type<MailAccountId>().primaryKey(),
+    instanceId: text("instance_id")
+      .$type<InstanceId>()
+      .notNull()
+      .references(() => instances.id, { onDelete: "cascade" }),
+    address: text("address").notNull(),
+    domain: text("domain").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check("mail_accounts_id_type", isId(table.id, MailAccountId)),
+    uniqueIndex("mail_accounts_instance_address").on(table.instanceId, table.address),
+    index("mail_accounts_instance_domain").on(table.instanceId, table.domain),
+  ],
+);
+
 /** Storage overrides for individual Mail Accounts. A missing row inherits the Instance default. */
 export const mailAccountStorageLimits = pgTable(
   "mail_account_storage_limits",

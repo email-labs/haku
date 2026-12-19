@@ -56,7 +56,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts
+          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
@@ -400,6 +400,130 @@ jobs:
           wait_for(b"5.1.1")
           sql(f"DELETE FROM domains WHERE name = '{domain}'")
           wait_for(b"5.7.1")
+          PYTHON
+
+          # Create an Organization, Instance and Mail Account through the Management API
+          # and sign in over IMAP with the generated password returned once.
+          bun - <<'BUN' > "$RUNNER_TEMP/api-key"
+          import { Effect, Layer, Option } from "effect";
+          import { authLayer, callAuth } from "./apps/api/src/auth";
+          import { authSecretSetting, registryUrl } from "./apps/api/src/config";
+          import { Registry, registryLayer } from "./apps/api/src/database";
+          import { deploymentSettings } from "./apps/api/src/schema";
+
+          const token = await Effect.runPromise(
+            Effect.gen(function* () {
+              const url = yield* registryUrl;
+              const secret = yield* authSecretSetting;
+              const layer = Layer.merge(
+                registryLayer(url),
+                authLayer({ registryUrl: url, secret, publicUrl: Option.none() }),
+              );
+              return yield* Effect.gen(function* () {
+                const registry = yield* Registry;
+                yield* registry
+                  .insert(deploymentSettings)
+                  .values({
+                    singleton: true,
+                    defaultStorageQuotasConfigured: true,
+                    defaultInstanceStorageLimitBytes: 10_737_418_240n,
+                    defaultMailAccountStorageDefaultBytes: 1_073_741_824n,
+                  })
+                  .onConflictDoUpdate({
+                    target: deploymentSettings.singleton,
+                    set: {
+                      defaultStorageQuotasConfigured: true,
+                      defaultInstanceStorageLimitBytes: 10_737_418_240n,
+                      defaultMailAccountStorageDefaultBytes: 1_073_741_824n,
+                    },
+                  });
+                const userId = yield* callAuth(async ({ $context }) => {
+                  const { internalAdapter } = await $context;
+                  const user = await internalAdapter.createUser(
+                    {
+                      name: "CI Admin",
+                      email: "ci-admin@example.test",
+                      emailVerified: true,
+                      isAdministrator: true,
+                    },
+                    { method: "ci" },
+                  );
+                  return user.id;
+                });
+                const createdKey = yield* callAuth((auth) =>
+                  auth.api.createApiKey({ body: { userId, configId: "user-full" } }),
+                );
+                return createdKey.key;
+              }).pipe(Effect.provide(layer));
+            }),
+          );
+          process.stdout.write(token);
+          BUN
+          python3 - <<'PYTHON'
+          import imaplib
+          import json
+          import os
+          import ssl
+          import subprocess
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          api_url = os.environ["HAKU_STORAGE_API_URL"]
+          api_key = (Path(os.environ["RUNNER_TEMP"]) / "api-key").read_text().strip()
+          tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
+
+          def api(method, path, payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              headers = {"Authorization": "Bearer " + api_key}
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              request = urllib.request.Request(api_url + path, data=data, method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return response.status, json.loads(response.read())
+              except urllib.error.HTTPError as error:
+                  return error.code, json.loads(error.read())
+
+          status, org = api("POST", "/v1/organizations", {"name": "CI Org"})
+          assert status == 201, (status, org)
+
+          domain = "api-flow.example.test"
+          status, instance = api("POST", f"/v1/organizations/{org['id']}/instances", {"domain": domain})
+          assert status == 201, (status, instance)
+          instance_id = instance["id"]
+
+          address = f"inbox@{domain}"
+          status, pending_refusal = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          assert status == 409, (status, pending_refusal)
+
+          subprocess.run(
+              ["psql", os.environ["HAKU_REGISTRY_URL"], "-v", "ON_ERROR_STOP=1",
+               "-c", f"INSERT INTO domains (name, instance_id) VALUES ('{domain}', '{instance_id}')"],
+              check=True, stdout=subprocess.DEVNULL,
+          )
+
+          status, created = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          assert status == 201, (status, created)
+          password = created["password"]
+          assert len(password) >= 32
+
+          status, listed = api("GET", f"/v1/instances/{instance_id}/mail-accounts?prefix=inb")
+          assert status == 200, (status, listed)
+          assert len(listed["data"]) == 1
+          assert listed["data"][0]["id"] == created["id"]
+          assert listed["data"][0]["status"] == "active"
+          assert listed["data"][0]["storageQuota"]["usageBytes"] == "0"
+          assert "password" not in listed["data"][0]
+
+          status, read = api("GET", f"/v1/mail-accounts/{created['id']}")
+          assert status == 200, (status, read)
+          assert read["id"] == created["id"]
+          assert "password" not in read
+
+          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+              imap.login(address, password)
+              assert imap.select("INBOX") == ("OK", [b"0"])
           PYTHON
 
           # Edge keeps delivering to a cached address while PostgreSQL is down,

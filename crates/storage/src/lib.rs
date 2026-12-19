@@ -78,6 +78,15 @@ pub struct RemoveMailAccountError(#[from] sqlx::Error);
 #[error("could not read the mail account")]
 pub struct ReadMailAccountError(#[from] sqlx::Error);
 
+/// Outcome of provisioning a Mail Account in an Instance Database.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct CreatedMailAccount {
+    /// Whether this call inserted a new Mail Account row.
+    pub created: bool,
+    /// The Mail Account's ID in the Instance Database.
+    pub id: MailAccountId,
+}
+
 /// Migrations in schema-version order, starting at version one.
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_instance_database.sql")];
 
@@ -104,26 +113,47 @@ impl InstanceDatabases {
         address: &EmailAddress,
         password_hash: &str,
     ) -> Result<bool, CreateMailAccountError> {
+        self.provision_mail_account(instance_id, None, address, password_hash, false)
+            .await
+            .map(|outcome| outcome.created)
+    }
+
+    /// Migrates the instance database and inserts a mail account with its INBOX if it is absent.
+    ///
+    /// When `id` is provided, a newly inserted row uses that ID. When the address already exists,
+    /// its ID is returned and its password hash is updated only when `replace_password` is true.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or written.
+    pub async fn provision_mail_account(
+        &self,
+        instance_id: InstanceId,
+        id: Option<MailAccountId>,
+        address: &EmailAddress,
+        password_hash: &str,
+        replace_password: bool,
+    ) -> Result<CreatedMailAccount, CreateMailAccountError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let id = MailAccountId::generate();
+        let candidate_id = id.unwrap_or_else(MailAccountId::generate);
         let result = sqlx::query(
             "INSERT INTO mail_accounts (id, address, password_hash) VALUES (?, ?, ?)
              ON CONFLICT (address) DO NOTHING",
         )
-        .bind(Text(id))
+        .bind(Text(candidate_id))
         .bind(address.as_str())
         .bind(password_hash)
         .execute(&mut *transaction)
         .await?;
         let created = result.rows_affected() == 1;
-        if created {
+        let account_id = if created {
             sqlx::query(
                 "INSERT INTO mailboxes (id, mail_account_id, name, role)
                  VALUES (?, ?, 'INBOX', 'inbox')",
             )
             .bind(Text(MailboxId::generate()))
-            .bind(Text(id))
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
@@ -134,18 +164,39 @@ impl InstanceDatabases {
                  )
                  WHERE id = ?",
             )
-            .bind(Text(id))
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
                 "INSERT OR IGNORE INTO subscriptions (mail_account_id, name) VALUES (?, 'INBOX')",
             )
-            .bind(Text(id))
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
-        }
+            candidate_id
+        } else if replace_password {
+            sqlx::query_scalar::<_, Text<MailAccountId>>(
+                "UPDATE mail_accounts SET password_hash = ? WHERE address = ? RETURNING id",
+            )
+            .bind(password_hash)
+            .bind(address.as_str())
+            .fetch_one(&mut *transaction)
+            .await?
+            .0
+        } else {
+            sqlx::query_scalar::<_, Text<MailAccountId>>(
+                "SELECT id FROM mail_accounts WHERE address = ?",
+            )
+            .bind(address.as_str())
+            .fetch_one(&mut *transaction)
+            .await?
+            .0
+        };
         transaction.commit().await?;
-        Ok(created)
+        Ok(CreatedMailAccount {
+            created,
+            id: account_id,
+        })
     }
 
     /// Removes the mail account and its database records in one transaction.

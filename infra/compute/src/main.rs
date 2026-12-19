@@ -151,16 +151,11 @@ async fn main() -> Result<()> {
 }
 
 /// Builds the HTTP routes: the control plane's, behind its secret, and Edge's, behind Edge's secret.
-fn router(
-    compute: Arc<Compute>,
-    dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
-    edge_hostname: String,
+fn control_plane_routes(
+    record_checks: Router<Arc<Compute>>,
     control_plane_secret: SecretString,
-    edge_secret: SecretString,
-    worker_secret: SecretString,
-) -> Router {
-    let record_checks = required_records::routes(Arc::clone(&compute), dns_resolver, edge_hostname);
-    let control_plane = Router::new()
+) -> Router<Arc<Compute>> {
+    Router::new()
         .route(
             CREATE_MAIL_ACCOUNT_PATH,
             post(create_mail_account).layer(DefaultBodyLimit::max(CREATE_MAIL_ACCOUNT_BODY_LIMIT)),
@@ -184,10 +179,28 @@ fn router(
             post(storage_quotas::usage)
                 .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
         )
+        .route(
+            haku_contract::MAIL_ACCOUNTS_STORAGE_USAGE_PATH,
+            post(storage_quotas::mail_accounts_usage).layer(DefaultBodyLimit::max(
+                storage_quotas::MAIL_ACCOUNTS_STORAGE_USAGE_BODY_LIMIT,
+            )),
+        )
         .route_layer(middleware::from_fn_with_state(
             control_plane_secret,
             authenticate_service,
-        ));
+        ))
+}
+
+fn router(
+    compute: Arc<Compute>,
+    dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
+    edge_hostname: String,
+    control_plane_secret: SecretString,
+    edge_secret: SecretString,
+    worker_secret: SecretString,
+) -> Router {
+    let record_checks = required_records::routes(Arc::clone(&compute), dns_resolver, edge_hostname);
+    let control_plane = control_plane_routes(record_checks, control_plane_secret);
     let edge = Router::new()
         .route(ROUTING_CHANGES_PATH, get(routing::changes))
         .route(
@@ -328,18 +341,32 @@ async fn create_mail_account(
                 internal_error_caused_by("mail credential hashing task failed", cause)
             })?
             .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
-    let created = compute
+    let outcome = compute
         .databases
-        .create_mail_account(instance_id, &request.address, &password_hash)
+        .provision_mail_account(
+            instance_id,
+            request.id,
+            &request.address,
+            &password_hash,
+            request.replace_password,
+        )
         .await
         .map_err(|cause| internal_error_caused_by("cannot store mail account", cause))?;
-    let status = if created {
+    if outcome.created || request.replace_password {
         routing::account_changed(&compute).await;
+    }
+    let status = if outcome.created {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(CreateMailAccountResponse { created })))
+    Ok((
+        status,
+        Json(CreateMailAccountResponse {
+            created: outcome.created,
+            id: outcome.id,
+        }),
+    ))
 }
 
 async fn remove_mail_account(
