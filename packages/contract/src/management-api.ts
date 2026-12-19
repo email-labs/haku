@@ -2,11 +2,13 @@
 
 import { HttpApi, HttpApiMiddleware } from "effect/http-api";
 
+import { domainsGroup } from "./domains";
+import { instancesGroup } from "./instances";
 import { organizationsGroup } from "./organizations";
 import { storageQuotasGroup } from "./storage-quotas";
 
 /** Every management API operation. */
 export const managementApi = HttpApi.make("hakuManagement")
-  .add(organizationsGroup, storageQuotasGroup)
+  .add(organizationsGroup, instancesGroup, domainsGroup, storageQuotasGroup)
   .middleware(HttpApiMiddleware.ProblemDetails)
   .annotate(HttpApi.ParseOptions, { errors: "all" });

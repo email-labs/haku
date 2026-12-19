@@ -26,7 +26,8 @@ const invalidRequest = (path: readonly string[], message: string) =>
     errors: [{ path, message }],
   });
 
-const readUsage = Effect.fn("readStorageUsage")(function* (
+/** Reads current storage usage in bytes from Compute for an Instance or one Mail Account. */
+export const readStorageUsage = Effect.fn("readStorageUsage")(function* (
   config: ComputeConfig,
   instanceId: InstanceId,
   address?: string,
@@ -83,7 +84,7 @@ const readInstance = Effect.fn("readInstanceStorageQuota")(function* (
   instanceId: InstanceId,
 ) {
   const settings = yield* readSettings(instanceId);
-  const usageBytes = yield* readUsage(config, instanceId);
+  const usageBytes = yield* readStorageUsage(config, instanceId);
   return instanceQuota(settings, usageBytes);
 });
 
@@ -101,7 +102,7 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
   if (limitBytes !== undefined && current.storageLimitBillingManaged) {
     return yield* new BillingManaged();
   }
-  const usageBytes = yield* readUsage(config, instanceId);
+  const usageBytes = yield* readStorageUsage(config, instanceId);
   const owner = eq(instances.id, instanceId);
   const writable =
     limitBytes === undefined ? owner : and(owner, eq(instances.storageLimitBillingManaged, false));
@@ -138,7 +139,7 @@ const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
   );
   const separator = validated.lastIndexOf("@") + 1;
   const address = validated.slice(0, separator) + validated.slice(separator).toLowerCase();
-  const usageBytes = yield* readUsage(config, instanceId, address);
+  const usageBytes = yield* readStorageUsage(config, instanceId, address);
 
   const [settings] = yield* registry
     .select({

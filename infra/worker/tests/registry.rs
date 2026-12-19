@@ -20,10 +20,17 @@ async fn queues_one_test_send_per_domain_before_worker_sets_the_fingerprint() ->
     let registry = PgPool::connect(&registry_url).await?;
     let mut transaction = registry.begin().await?;
     let instance = InstanceId::generate();
-    sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-        .bind(Text(instance))
-        .execute(&mut *transaction)
-        .await?;
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+    )
+    .bind(Text(instance))
+    .execute(&mut *transaction)
+    .await?;
 
     let state: String = sqlx::query_scalar(QUEUE_TEST_SEND)
         .bind(Text(TestSendId::generate()))
@@ -58,13 +65,20 @@ async fn refuses_an_instance_id_that_is_not_an_instance_typeid() -> Result<()> {
     };
     let registry = PgPool::connect(&registry_url).await?;
     let id = InstanceId::generate().to_string();
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+    )
+    .execute(&registry)
+    .await?;
     for refused in [
         TestSendId::generate().to_string(),
         id.to_uppercase(),
         format!("{id}0"),
         "ddd38c02-be36-4a2e-a537-b104ddebeea0".to_owned(),
     ] {
-        let Err(error) = sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+        let Err(error) = sqlx::query(
+            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        )
             .bind(&refused)
             .execute(&registry)
             .await

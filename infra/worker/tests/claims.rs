@@ -206,10 +206,17 @@ async fn insert_activation(
         .hash_password_with_salt(PASSWORD.as_bytes(), salt.as_bytes())
         .map_err(|_hash_error| anyhow::anyhow!("cannot hash the fixture secret"))?
         .to_string();
-    sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-        .bind(Text(instance))
-        .execute(registry)
-        .await?;
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+    )
+    .execute(registry)
+    .await?;
+    sqlx::query(
+        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+    )
+    .bind(Text(instance))
+    .execute(registry)
+    .await?;
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
         .bind(domain)
         .bind(Text(instance))

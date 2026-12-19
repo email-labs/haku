@@ -7,6 +7,7 @@ import { NotFound, ServerError, Unavailable } from "@haku/contract/problems";
 import { StorageQuotaAuthorization } from "@haku/contract/storage-quotas";
 import { RequestId } from "@haku/id";
 import { ByteSize, Cause, Effect, Layer, Option, Redacted } from "effect";
+import { SecureRandom } from "effect/crypto";
 import {
   FetchHttpClient,
   HttpBody,
@@ -28,6 +29,8 @@ import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
 import { authorizeCallers } from "./caller";
 import type { controlPlaneConfig } from "./config";
 import type { Registry } from "./database";
+import { domainHandlers } from "./domains";
+import { instanceHandlers } from "./instances";
 import { organizationHandlers } from "./organizations";
 import { storageQuotaHandlers } from "./storage-quotas";
 
@@ -135,7 +138,14 @@ export function managementApi<E, AuthE>({
 }) {
   const routes = Layer.mergeAll(
     HttpApiBuilder.layer(contract, { openapiPath: "/openapi.json" }).pipe(
-      Layer.provide(Layer.mergeAll(organizationHandlers, storageQuotaHandlers(compute))),
+      Layer.provide(
+        Layer.mergeAll(
+          organizationHandlers,
+          instanceHandlers(compute),
+          domainHandlers,
+          storageQuotaHandlers(compute),
+        ),
+      ),
     ),
     HttpApiBuilder.layer(billingStorageQuotaApi, { openapiPath: "/billing/openapi.json" }).pipe(
       Layer.provide(billingStorageQuotaHandlers),
@@ -149,6 +159,7 @@ export function managementApi<E, AuthE>({
         registry,
         auth,
         FetchHttpClient.layer,
+        SecureRandom.layerWebCrypto,
         HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),
         Layer.succeed(StorageQuotaAuthorization, {
           bearer: bearerCheck(Option.some(compute.secret)),

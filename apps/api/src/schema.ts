@@ -4,6 +4,7 @@ import {
   ApiKeyId,
   AttemptId,
   CredentialId,
+  DomainId,
   InstanceId,
   InvitationId,
   JobId,
@@ -19,6 +20,7 @@ import {
 } from "@haku/id";
 import { type AnyColumn, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -239,6 +241,13 @@ export const instances = pgTable(
   "instances",
   {
     id: text("id").$type<InstanceId>().primaryKey(),
+    organizationId: text("organization_id")
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id),
+    primaryDomainId: text("primary_domain_id")
+      .$type<DomainId>()
+      .references((): AnyPgColumn => domainClaims.id, { onDelete: "set null" }),
     storageLimitBytes: bigint("storage_limit", { mode: "bigint" }),
     mailAccountStorageDefaultBytes: bigint("mail_account_storage_default_bytes", {
       mode: "bigint",
@@ -247,6 +256,7 @@ export const instances = pgTable(
   },
   (table) => [
     check("instances_id_type", isId(table.id, InstanceId)),
+    index("instances_organization").on(table.organizationId),
     check("instance_storage_limit_nonnegative", sql`${table.storageLimitBytes} >= 0`),
     check(
       "mail_account_storage_default_nonnegative",
@@ -292,6 +302,7 @@ export const domainRoutes = pgView("domain_routes").as((query) =>
 export const domainClaims = pgTable(
   "domain_claims",
   {
+    id: text("id").$type<DomainId>().notNull().unique(),
     domain: text("domain").notNull(),
     instanceId: text("instance_id")
       .$type<InstanceId>()
@@ -300,7 +311,10 @@ export const domainClaims = pgTable(
     token: text("token").notNull().unique(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.domain, table.instanceId] })],
+  (table) => [
+    primaryKey({ columns: [table.domain, table.instanceId] }),
+    check("domain_claims_id_type", isId(table.id, DomainId)),
+  ],
 );
 
 /** What a Required Record is for. */
@@ -592,6 +606,29 @@ export const deploymentSettings = pgTable(
   {
     singleton: boolean("singleton").primaryKey().default(true),
     usersCanCreateOrganizations: boolean("users_can_create_organizations").default(true).notNull(),
+    defaultStorageQuotasConfigured: boolean("default_storage_quotas_configured")
+      .default(false)
+      .notNull(),
+    defaultInstanceStorageLimitBytes: bigint("default_instance_storage_limit_bytes", {
+      mode: "bigint",
+    }),
+    defaultMailAccountStorageDefaultBytes: bigint("default_mail_account_storage_default_bytes", {
+      mode: "bigint",
+    }),
   },
-  (table) => [check("deployment_settings_singleton", sql`${table.singleton}`)],
+  (table) => [
+    check("deployment_settings_singleton", sql`${table.singleton}`),
+    check(
+      "deployment_settings_default_instance_storage_nonnegative",
+      sql`${table.defaultInstanceStorageLimitBytes} >= 0`,
+    ),
+    check(
+      "deployment_settings_default_mail_account_storage_nonnegative",
+      sql`${table.defaultMailAccountStorageDefaultBytes} >= 0`,
+    ),
+    check(
+      "deployment_settings_default_storage_quotas_consistent",
+      sql`${table.defaultStorageQuotasConfigured} OR (${table.defaultInstanceStorageLimitBytes} IS NULL AND ${table.defaultMailAccountStorageDefaultBytes} IS NULL)`,
+    ),
+  ],
 );

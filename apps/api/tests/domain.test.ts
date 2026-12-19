@@ -1,18 +1,26 @@
 /** Runs the domain command against a migrated, disposable Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { DomainId, InstanceId } from "@haku/id";
+import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Context, Effect, ManagedRuntime, Schema } from "effect";
 
 import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
-import { domainClaims, domainRoutes, domains, instances, recordChecks } from "../src/schema";
+import {
+  domainClaims,
+  domainRoutes,
+  domains,
+  instances,
+  organizations,
+  recordChecks,
+} from "../src/schema";
 
 const database = ManagedRuntime.make(registryLayer(await Effect.runPromise(registryUrl)));
 const query = <A, E>(
   use: (registry: Context.Service.Shape<typeof Registry>) => Effect.Effect<A, E>,
 ) => database.runPromise(Registry.use(use));
+const organization = OrganizationId.make();
 const instance = InstanceId.make();
 const otherInstance = InstanceId.make();
 const secret = "c".repeat(64);
@@ -149,7 +157,15 @@ const savedChecks = (domain: string, instanceId = instance) =>
 
 beforeAll(async () => {
   await query((registry) =>
-    registry.insert(instances).values([{ id: instance }, { id: otherInstance }]),
+    registry
+      .insert(organizations)
+      .values({ id: organization, name: "Domain Test", slug: organization }),
+  );
+  await query((registry) =>
+    registry.insert(instances).values([
+      { id: instance, organizationId: organization },
+      { id: otherInstance, organizationId: organization },
+    ]),
   );
 });
 
@@ -161,6 +177,9 @@ afterAll(async () => {
     );
     await query((registry) =>
       registry.delete(instances).where(inArray(instances.id, [instance, otherInstance])),
+    );
+    await query((registry) =>
+      registry.delete(organizations).where(eq(organizations.id, organization)),
     );
   } finally {
     await database.dispose();

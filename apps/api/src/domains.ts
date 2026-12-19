@@ -1,16 +1,23 @@
 /** Claims Domains for Instances, runs Required Record checks through Compute and admits verified Domains. */
 
-import { InstanceId } from "@haku/id";
-import { and, eq } from "drizzle-orm";
+import { requiredRecordType } from "@haku/contract/domains";
+import { managementApi } from "@haku/contract/management-api";
+import { NotFound } from "@haku/contract/problems";
+import { DomainId, InstanceId } from "@haku/id";
+import { and, asc, eq } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpApiBuilder } from "effect/http-api";
 
+import { ownedByCaller } from "./caller";
 import type { controlPlaneConfig } from "./config";
 import { Registry } from "./database";
+import { operationFailed } from "./failures";
 import {
   domainClaims,
   domains,
+  instances,
   recordCheckPurpose,
   recordCheckResult,
   recordChecks,
@@ -131,9 +138,79 @@ const ComputeRecordChecks = Schema.Array(
 type ComputeRecordCheck = (typeof ComputeRecordChecks.Type)[number];
 
 /** Lowercases only ASCII letters so non-ASCII labels remain intact for Compute to refuse. */
+export const normalizeDomain = (domain: string) =>
+  domain.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
 const normalizeTarget = ({ instanceId, domain }: DomainTarget): DomainTarget => ({
   instanceId,
-  domain: domain.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+  domain: normalizeDomain(domain),
+});
+
+/** Calls Compute to validate a Domain name and run its Required Record checks. */
+export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks")(function* (
+  config: ComputeConfig,
+  target: DomainTarget,
+  token: string,
+) {
+  const http = yield* HttpClient.HttpClient;
+  const request = yield* HttpClientRequest.post(
+    new URL("/internal/check-records", config.computeUrl),
+  ).pipe(
+    HttpClientRequest.bearerToken(config.secret),
+    HttpClientRequest.bodyJson({
+      instance_id: target.instanceId,
+      domain: target.domain,
+      token,
+    }),
+    Effect.mapError(
+      (cause) =>
+        new DomainOperationFailed({ message: "Could not encode the Compute request", cause }),
+    ),
+  );
+  const response = yield* http.execute(request).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+    Effect.timeout("30 seconds"),
+    Effect.mapError(
+      (cause) => new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
+    ),
+  );
+  if (response.status === 400) {
+    return yield* new InvalidDomainName({
+      domain: target.domain,
+      message:
+        "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
+    });
+  }
+  if (response.status !== 200) {
+    return yield* new ComputeUnavailable({
+      status: response.status,
+      message: `Compute refused the Record Check (HTTP ${response.status})`,
+    });
+  }
+  const records = yield* HttpClientResponse.schemaBodyJson(ComputeRecordChecks)(response).pipe(
+    Effect.timeout("30 seconds"),
+    Effect.catchTags({
+      TimeoutError: (cause) =>
+        Effect.fail(new ComputeUnavailable({ message: "Could not reach the Compute API", cause })),
+      HttpClientError: (cause) =>
+        Effect.fail(new InvalidComputeResponse({ message: "Invalid Compute API response", cause })),
+      SchemaError: (cause) =>
+        Effect.fail(new InvalidComputeResponse({ message: "Invalid Compute API response", cause })),
+    }),
+  );
+  const [ownership, extraOwnership] = records.filter((record) => record.purpose === "ownership");
+  const [mx, extraMx] = records.filter((record) => record.purpose === "mx");
+  if (
+    ownership === undefined ||
+    extraOwnership !== undefined ||
+    mx?.name !== target.domain ||
+    extraMx !== undefined
+  ) {
+    return yield* new InvalidComputeResponse({
+      message: "Invalid Compute API response for this Domain claim",
+    });
+  }
+  return { records, ownership };
 });
 
 const claimFilter = ({ domain, instanceId }: DomainTarget) =>
@@ -182,77 +259,10 @@ const makeDomains = (config: ComputeConfig) =>
       return saved?.token;
     });
 
-    const requestComputeChecks = Effect.fn("requestComputeRecordChecks")(function* (
-      target: DomainTarget,
-      token: string,
-    ) {
-      const request = yield* HttpClientRequest.post(
-        new URL("/internal/check-records", config.computeUrl),
-      ).pipe(
-        HttpClientRequest.bearerToken(config.secret),
-        HttpClientRequest.bodyJson({
-          instance_id: target.instanceId,
-          domain: target.domain,
-          token,
-        }),
-        Effect.mapError(
-          (cause) =>
-            new DomainOperationFailed({ message: "Could not encode the Compute request", cause }),
-        ),
+    const requestComputeChecks = (target: DomainTarget, token: string) =>
+      requestComputeRecordChecks(config, target, token).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
       );
-      const response = yield* http.execute(request).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.timeout("30 seconds"),
-        Effect.mapError(
-          (cause) => new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
-        ),
-      );
-      if (response.status === 400) {
-        return yield* new InvalidDomainName({
-          domain: target.domain,
-          message:
-            "Compute refused the Domain name. Use a valid Domain whose ownership TXT name fits the DNS limit.",
-        });
-      }
-      if (response.status !== 200) {
-        return yield* new ComputeUnavailable({
-          status: response.status,
-          message: `Compute refused the Record Check (HTTP ${response.status})`,
-        });
-      }
-      const records = yield* HttpClientResponse.schemaBodyJson(ComputeRecordChecks)(response).pipe(
-        Effect.timeout("30 seconds"),
-        Effect.catchTags({
-          TimeoutError: (cause) =>
-            Effect.fail(
-              new ComputeUnavailable({ message: "Could not reach the Compute API", cause }),
-            ),
-          HttpClientError: (cause) =>
-            Effect.fail(
-              new InvalidComputeResponse({ message: "Invalid Compute API response", cause }),
-            ),
-          SchemaError: (cause) =>
-            Effect.fail(
-              new InvalidComputeResponse({ message: "Invalid Compute API response", cause }),
-            ),
-        }),
-      );
-      const [ownership, extraOwnership] = records.filter(
-        (record) => record.purpose === "ownership",
-      );
-      const [mx, extraMx] = records.filter((record) => record.purpose === "mx");
-      if (
-        ownership === undefined ||
-        extraOwnership !== undefined ||
-        mx?.name !== target.domain ||
-        extraMx !== undefined
-      ) {
-        return yield* new InvalidComputeResponse({
-          message: "Invalid Compute API response for this Domain claim",
-        });
-      }
-      return { records, ownership };
-    });
 
     const saveRecordChecks = Effect.fn("saveDomainRecordChecks")(function* (
       target: DomainTarget,
@@ -265,9 +275,15 @@ const makeDomains = (config: ComputeConfig) =>
         .transaction((transaction) =>
           Effect.gen(function* () {
             if (newClaim) {
+              const domainId = yield* Effect.sync(DomainId.make);
               yield* transaction
                 .insert(domainClaims)
-                .values({ domain: target.domain, instanceId: target.instanceId, token })
+                .values({
+                  id: domainId,
+                  domain: target.domain,
+                  instanceId: target.instanceId,
+                  token,
+                })
                 .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] });
             }
             // Lock the claim to serialize replacements, even when it has no saved checks.
@@ -391,3 +407,72 @@ const makeDomains = (config: ComputeConfig) =>
 
 /** Builds the Domains service layer from Compute settings and the ambient Registry and HTTP client. */
 export const domainsLayer = (config: ComputeConfig) => Layer.effect(Domains, makeDomains(config));
+
+/** Reads a Domain and its Required Records with their latest Record Checks, or fails with `NotFound`. */
+export const readDomain = Effect.fn("readDomain")(function* (id: DomainId) {
+  const registry = yield* Registry;
+  const [found] = yield* registry
+    .select({
+      id: domainClaims.id,
+      instanceId: domainClaims.instanceId,
+      name: domainClaims.domain,
+      primaryDomainId: instances.primaryDomainId,
+      admittedDomain: domains.name,
+    })
+    .from(domainClaims)
+    .innerJoin(instances, eq(domainClaims.instanceId, instances.id))
+    .leftJoin(
+      domains,
+      and(eq(domains.name, domainClaims.domain), eq(domains.instanceId, domainClaims.instanceId)),
+    )
+    .where(and(eq(domainClaims.id, id), yield* ownedByCaller(instances.organizationId)));
+  if (found === undefined) {
+    return yield* new NotFound();
+  }
+  const savedChecks = yield* registry
+    .select({
+      purpose: recordChecks.purpose,
+      recordType: recordChecks.recordType,
+      recordName: recordChecks.recordName,
+      expectedValue: recordChecks.expectedValue,
+      foundValue: recordChecks.foundValue,
+      result: recordChecks.result,
+      checkedAt: recordChecks.checkedAt,
+    })
+    .from(recordChecks)
+    .where(and(eq(recordChecks.domain, found.name), eq(recordChecks.instanceId, found.instanceId)))
+    .orderBy(asc(recordChecks.purpose), asc(recordChecks.recordName), asc(recordChecks.recordType));
+  const requiredRecords = yield* Effect.forEach(savedChecks, (row) =>
+    Effect.map(Schema.decodeUnknownEffect(requiredRecordType)(row.recordType), (type) => ({
+      purpose: row.purpose,
+      type,
+      name: row.recordName,
+      expectedValue: row.expectedValue,
+      check: {
+        foundValue: row.foundValue,
+        result: row.result,
+        checkedAt: row.checkedAt.toISOString(),
+      },
+    })),
+  );
+  return {
+    id: found.id,
+    instanceId: found.instanceId,
+    name: found.name,
+    status: found.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+    isPrimary: found.primaryDomainId === found.id,
+    requiredRecords,
+  };
+});
+
+/** Implements the Domains endpoints. */
+export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (handlers) =>
+  handlers.handle("read", ({ params }) =>
+    readDomain(params.domainId).pipe(
+      Effect.catchTags({
+        EffectDrizzleQueryError: operationFailed,
+        SchemaError: operationFailed,
+      }),
+    ),
+  ),
+);

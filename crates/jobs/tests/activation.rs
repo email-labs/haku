@@ -67,7 +67,14 @@ async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()>
     let mut tx = registry.begin().await?;
     let (first, second) = (InstanceId::generate(), InstanceId::generate());
     let domain = format!("move-{}.example.test", Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO instances (id) VALUES ($1), ($2)")
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000'), ($2, 'org_00000000000000000000000000')",
+    )
         .bind(Text(first))
         .bind(Text(second))
         .execute(&mut *tx)
@@ -387,7 +394,9 @@ impl Fixture {
             instance: InstanceId::generate(),
             worker: WorkerId::generate(),
         };
-        sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+        sqlx::query(
+            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        )
             .bind(Text(fixture.instance))
             .execute(&fixture.registry)
             .await?;

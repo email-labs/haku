@@ -29,6 +29,18 @@ export class NotFoundError extends Error {
   override readonly name = "NotFoundError";
 }
 
+/** The request conflicts with an existing resource or the current state. */
+export class ConflictError extends Error {
+  override readonly name = "ConflictError";
+  readonly existingId?: string;
+  constructor(message: string, existingId?: string) {
+    super(message);
+    if (existingId !== undefined) {
+      this.existingId = existingId;
+    }
+  }
+}
+
 /** The API could not be reached in time, or could not reach what it depends on. Retry later. */
 export class UnavailableError extends Error {
   override readonly name = "UnavailableError";
@@ -47,12 +59,15 @@ export type ClientFailure = {
     | "Forbidden"
     | "BillingManaged"
     | "NotFound"
+    | "Conflict"
     | "Unavailable"
     | "TimeoutError"
     | "HttpClientError"
     | "ServerError"
     | "InternalServerErrorProblem"
     | "SchemaError";
+  readonly detail?: unknown;
+  readonly existingId?: unknown;
   readonly message?: unknown;
 };
 
@@ -71,6 +86,13 @@ function rejection(failure: ClientFailure): Error {
       );
     case "NotFound":
       return new NotFoundError("The resource was not found");
+    case "Conflict":
+      return new ConflictError(
+        typeof failure.detail === "string"
+          ? failure.detail
+          : "The request conflicts with the current state",
+        typeof failure.existingId === "string" ? failure.existingId : undefined,
+      );
     case "Unavailable":
       return new UnavailableError("The management API is unavailable");
     case "TimeoutError":
