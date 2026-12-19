@@ -1,5 +1,7 @@
 /** Promise client for the management API. Its errors are in `./errors`. */
 
+import type { domain, primaryDomain, requiredRecord } from "@haku/contract/domains";
+import type { instance, instanceDetails } from "@haku/contract/instances";
 import type { organization } from "@haku/contract/organizations";
 import type {
   instanceStorageQuota,
@@ -13,6 +15,21 @@ import { promiseClient } from "./promise-client";
 
 /** An Organization the caller owns. */
 export type Organization = typeof organization.Type;
+
+/** Summary of an Instance's Primary Domain. */
+export type PrimaryDomain = typeof primaryDomain.Type;
+
+/** An Instance listed under its Organization, named by its Primary Domain. */
+export type Instance = typeof instance.Type;
+
+/** An Instance with its Primary Domain and current Storage Quota usage and limits. */
+export type InstanceDetails = typeof instanceDetails.Type;
+
+/** A Required Record of a Domain and its latest Record Check. */
+export type RequiredRecord = typeof requiredRecord.Type;
+
+/** A Domain connected to an Instance, with its Required Records. */
+export type Domain = typeof domain.Type;
 
 /** Settings of an Instance, each a byte count as a decimal string, or null for unlimited. */
 export type InstanceStorageQuotaSettings = typeof instanceStorageQuotaUpdate.Type;

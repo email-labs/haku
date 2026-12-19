@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./authorization": "./src/authorization.ts",
+    "./domains": "./src/domains.ts",
+    "./instances": "./src/instances.ts",
     "./lists": "./src/lists.ts",
     "./management-api": "./src/management-api.ts",
     "./organizations": "./src/organizations.ts",

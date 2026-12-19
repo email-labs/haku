@@ -276,7 +276,14 @@ mod tests {
             .databases
             .dkim_set_mode(instance, &domain, DkimMode::HakuManaged, "kek", 3, 0)
             .await?;
-        sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+        sqlx::query(
+            "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+        )
+        .execute(&compute.registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        )
             .bind(Text(instance))
             .execute(&compute.registry)
             .await?;
@@ -350,7 +357,14 @@ mod tests {
         fixture.mail_account(&sender).await?;
         let registry = &fixture.compute.registry;
         let mut ownership = registry.begin().await?;
-        sqlx::query("INSERT INTO public.instances (id, storage_limit) VALUES ($1, 0)")
+        sqlx::query(
+            "INSERT INTO public.organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+        )
+        .execute(&mut *ownership)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.instances (id, organization_id, storage_limit) VALUES ($1, 'org_00000000000000000000000000', 0)",
+        )
             .bind(Text(instance))
             .execute(&mut *ownership)
             .await?;

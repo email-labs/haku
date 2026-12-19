@@ -1071,7 +1071,9 @@ pub(crate) mod tests {
                 .bind(Text(INSTANCE))
                 .execute(&compute.registry)
                 .await?;
-            sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+            sqlx::query(
+                "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+            )
                 .bind(Text(INSTANCE))
                 .execute(&compute.registry)
                 .await?;

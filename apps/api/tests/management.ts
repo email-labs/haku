@@ -11,7 +11,7 @@ import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { managementApi } from "../src/management-api";
 import { createOrganization } from "../src/organizations";
-import { apiKeys, memberships, organizations, users } from "../src/schema";
+import { apiKeys, domains, instances, memberships, organizations, users } from "../src/schema";
 
 /** The origin requests are sent to, and so the only one a session may make changes from. */
 export const origin = "http://localhost";
@@ -140,12 +140,21 @@ export async function startManagementApi({
             .select({ id: memberships.organizationId })
             .from(memberships)
             .where(inArray(memberships.userId, madeUsers));
-          yield* registry.delete(organizations).where(
-            inArray(
-              organizations.id,
-              owned.map(({ id }) => id),
-            ),
-          );
+          const organizationIds = owned.map(({ id }) => id);
+          if (organizationIds.length > 0) {
+            const ownedInstances = yield* registry
+              .select({ id: instances.id })
+              .from(instances)
+              .where(inArray(instances.organizationId, organizationIds));
+            const instanceIds = ownedInstances.map(({ id }) => id);
+            if (instanceIds.length > 0) {
+              yield* registry.delete(domains).where(inArray(domains.instanceId, instanceIds));
+              yield* registry.delete(instances).where(inArray(instances.id, instanceIds));
+            }
+            yield* registry
+              .delete(organizations)
+              .where(inArray(organizations.id, organizationIds));
+          }
           yield* registry.delete(apiKeys).where(inArray(apiKeys.referenceId, madeUsers));
           yield* registry.delete(users).where(inArray(users.id, madeUsers));
         }),

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { InstanceId } from "@haku/id";
+import { InstanceId, OrganizationId } from "@haku/id";
 import { StorageQuotaAuthorization, storageQuotasGroup } from "@haku/contract/storage-quotas";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -15,6 +15,7 @@ import { managementEffects } from "../src/management-effect";
 import {
   BadRequestError,
   BillingManagedError,
+  ConflictError,
   ForbiddenError,
   NotFoundError,
   ServerError,
@@ -22,6 +23,9 @@ import {
   UnavailableError,
 } from "../src/errors";
 import type {
+  Domain,
+  Instance,
+  InstanceDetails,
   InstanceStorageQuota,
   InstanceStorageQuotaSettings,
   MailAccountStorageQuota,
@@ -35,11 +39,16 @@ type Assert<T extends true> = T;
 
 type Client = ReturnType<typeof managementClient>["storageQuotas"];
 type OrganizationsClient = ReturnType<typeof managementClient>["organizations"];
+type InstancesClient = ReturnType<typeof managementClient>["instances"];
+type DomainsClient = ReturnType<typeof managementClient>["domains"];
 
 /** Every method's type names only plain data and `Promise`, so no Effect type can appear. */
 export type MainExportIsPlain = [
   Assert<Equal<ReturnType<OrganizationsClient["create"]>, Promise<Organization>>>,
   Assert<Equal<ReturnType<OrganizationsClient["update"]>, Promise<Organization>>>,
+  Assert<Equal<ReturnType<InstancesClient["create"]>, Promise<Instance>>>,
+  Assert<Equal<ReturnType<InstancesClient["read"]>, Promise<InstanceDetails>>>,
+  Assert<Equal<ReturnType<DomainsClient["read"]>, Promise<Domain>>>,
   Assert<Equal<ReturnType<Client["readInstance"]>, Promise<InstanceStorageQuota>>>,
   Assert<Equal<Parameters<Client["updateInstance"]>[0]["payload"], InstanceStorageQuotaSettings>>,
   Assert<Equal<ReturnType<Client["updateInstance"]>, Promise<InstanceStorageQuota>>>,
@@ -124,6 +133,28 @@ await test("credentials that do not allow a request reject with ForbiddenError",
       ForbiddenError,
     );
     assert.deepEqual(api.seen, ["Bearer key"]);
+  } finally {
+    await api.close();
+  }
+});
+
+await test("a conflict rejects with ConflictError and preserves existingId when present", async () => {
+  const api = await answering(409, {
+    ...problem("conflict", 409),
+    detail: "This Domain is already admitted to another Instance",
+    existingId: "dom_01hzy0f2m8e9rb6w4t7kq3xv5n",
+  });
+  try {
+    await assert.rejects(
+      managementClient(api.origin, "key").instances.create({
+        params: { organizationId: OrganizationId.make() },
+        payload: { domain: "example.test" },
+      }),
+      (error: unknown) =>
+        error instanceof ConflictError &&
+        error.message === "This Domain is already admitted to another Instance" &&
+        error.existingId === "dom_01hzy0f2m8e9rb6w4t7kq3xv5n",
+    );
   } finally {
     await api.close();
   }

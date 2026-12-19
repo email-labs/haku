@@ -1,7 +1,7 @@
 /** Exercises the shared Domains Effect service against a migrated Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { InstanceId } from "@haku/id";
+import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { and, eq, inArray } from "drizzle-orm";
 import { Context, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
@@ -10,9 +10,17 @@ import { FetchHttpClient } from "effect/http";
 import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { Domains, domainsLayer, type DomainCheckError } from "../src/domains";
-import { domainClaims, domainRoutes, domains, instances, recordChecks } from "../src/schema";
+import {
+  domainClaims,
+  domainRoutes,
+  domains,
+  instances,
+  organizations,
+  recordChecks,
+} from "../src/schema";
 
 const registry = registryLayer(await Effect.runPromise(registryUrl));
+const organization = OrganizationId.make();
 const instance = InstanceId.make();
 const otherInstance = InstanceId.make();
 const secret = Redacted.make("d".repeat(64));
@@ -150,7 +158,15 @@ const statusFor = (error: DomainCheckError): number => {
 };
 
 beforeAll(async () => {
-  await query((db) => db.insert(instances).values([{ id: instance }, { id: otherInstance }]));
+  await query((db) =>
+    db.insert(organizations).values({ id: organization, name: "Domains Test", slug: organization }),
+  );
+  await query((db) =>
+    db.insert(instances).values([
+      { id: instance, organizationId: organization },
+      { id: otherInstance, organizationId: organization },
+    ]),
+  );
 });
 
 afterAll(async () => {
@@ -162,6 +178,7 @@ afterAll(async () => {
     await query((db) =>
       db.delete(instances).where(inArray(instances.id, [instance, otherInstance])),
     );
+    await query((db) => db.delete(organizations).where(eq(organizations.id, organization)));
   } finally {
     await runtime.dispose();
   }
@@ -404,7 +421,7 @@ test("claim fails with DomainClaimChanged when the saved token changes across bo
     await query((db) =>
       db
         .insert(domainClaims)
-        .values({ domain, instanceId: instance, token: crypto.randomUUID() })
+        .values({ id: DomainId.make(), domain, instanceId: instance, token: crypto.randomUUID() })
         .onConflictDoUpdate({
           target: [domainClaims.domain, domainClaims.instanceId],
           set: { token: crypto.randomUUID() },

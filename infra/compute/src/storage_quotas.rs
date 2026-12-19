@@ -187,8 +187,8 @@ mod tests {
         .await?;
         let instance_id = InstanceId::from_u128(7);
         sqlx::query(
-            "INSERT INTO instances (id, storage_limit, mail_account_storage_default_bytes)
-             VALUES ($1, 9000, 500)",
+            "INSERT INTO instances (id, organization_id, storage_limit, mail_account_storage_default_bytes)
+             VALUES ($1, 'org_00000000000000000000000000', 9000, 500)",
         )
         .bind(Text(instance_id))
         .execute(&registry)

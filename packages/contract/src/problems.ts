@@ -1,5 +1,6 @@
 /** RFC 9457 problems shared by every management API resource. */
 
+import { Schema } from "effect";
 import { HttpApiError } from "effect/http-api";
 
 /**
@@ -32,6 +33,22 @@ export class NotFound extends HttpApiError.Problem<NotFound>()("NotFound", {
   status: 404,
   title: "The resource was not found",
 }) {}
+
+/**
+ * The request conflicts with an existing resource or the current state. Carries `existingId` only
+ * when the caller owns the conflicting resource.
+ */
+export class Conflict extends HttpApiError.Problem<Conflict>()(
+  "Conflict",
+  {
+    type: problemType("conflict"),
+    status: 409,
+    title: "The request conflicts with the current state",
+  },
+  {
+    existingId: Schema.optionalKey(Schema.String),
+  },
+) {}
 
 /** An unexpected management API failure. */
 export class ServerError extends HttpApiError.Problem<ServerError>()("ServerError", {

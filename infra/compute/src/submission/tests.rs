@@ -1275,7 +1275,9 @@ impl Fixture {
         sqlx::query("CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains")
             .execute(&scoped)
             .await?;
-        sqlx::query("INSERT INTO instances (id) VALUES ($1)")
+        sqlx::query(
+            "INSERT INTO instances (id, organization_id) VALUES ($1, 'org_00000000000000000000000000')",
+        )
             .bind(Text(instance))
             .execute(&scoped)
             .await?;

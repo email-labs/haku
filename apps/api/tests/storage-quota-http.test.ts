@@ -1,7 +1,7 @@
 /** Exercises the management HttpApi against a disposable migrated Platform Registry. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { InstanceId, MailAccountId, RequestId } from "@haku/id";
+import { InstanceId, MailAccountId, OrganizationId, RequestId } from "@haku/id";
 import { eq, inArray } from "drizzle-orm";
 import { Effect, ManagedRuntime, Option, Redacted, Schema } from "effect";
 
@@ -9,8 +9,9 @@ import { registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { authLayer } from "../src/auth";
 import { managementApi } from "../src/management-api";
-import { instances, mailAccountStorageLimits } from "../src/schema";
+import { instances, mailAccountStorageLimits, organizations } from "../src/schema";
 
+const organization = OrganizationId.make();
 const instance = InstanceId.make();
 const billingInstance = InstanceId.make();
 const secret = Redacted.make("a".repeat(64));
@@ -55,8 +56,16 @@ beforeAll(async () => {
   await database.runPromise(
     Registry.use((db) =>
       db
-        .insert(instances)
-        .values([{ id: instance }, { id: billingInstance, storageLimitBillingManaged: true }]),
+        .insert(organizations)
+        .values({ id: organization, name: "Storage Quota Test", slug: organization }),
+    ),
+  );
+  await database.runPromise(
+    Registry.use((db) =>
+      db.insert(instances).values([
+        { id: instance, organizationId: organization },
+        { id: billingInstance, organizationId: organization, storageLimitBillingManaged: true },
+      ]),
     ),
   );
 });
@@ -74,6 +83,9 @@ afterAll(async () => {
       Registry.use((db) =>
         db.delete(instances).where(inArray(instances.id, [instance, billingInstance])),
       ),
+    );
+    await database.runPromise(
+      Registry.use((db) => db.delete(organizations).where(eq(organizations.id, organization))),
     );
   } finally {
     await app.dispose();
