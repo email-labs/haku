@@ -9,6 +9,7 @@ import {
   mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
 import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
+import { sql } from "drizzle-orm";
 import { Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
@@ -69,6 +70,11 @@ let batchUsageCalls = 0;
 /** How the next removal fails: before Compute removes anything, or with its answer lost after. */
 let failNextRemoval: "before" | "after" | undefined;
 const beforeProvisionReply = new Map<string, () => Promise<void>>();
+/** Delays Compute's answer after it stored or refused the account, to order overlapping creates. */
+const afterProvision = new Map<
+  string,
+  (outcome: { readonly created: boolean; readonly replaced: boolean }) => Promise<void>
+>();
 
 const compute = Bun.serve({
   hostname: "127.0.0.1",
@@ -109,13 +115,16 @@ const compute = Bun.serve({
       const key = computeAccountKey(body.instance_id, body.address);
       const existing = computeAccounts.get(key);
       if (existing !== undefined) {
-        if (body.replace_password === true) {
+        const replaced = body.replace_password === true;
+        if (replaced) {
           existing.password = body.password;
         }
+        await afterProvision.get(body.address)?.({ created: false, replaced });
         return Response.json({ created: false, id: existing.id }, { status: 200 });
       }
       const id = body.id ?? MailAccountId.make();
       computeAccounts.set(key, { id, password: body.password, usageBytes: "0" });
+      await afterProvision.get(body.address)?.({ created: true, replaced: false });
       return Response.json({ created: true, id }, { status: 201 });
     }
     if (request.method === "POST" && pathname === "/internal/mail-accounts/password-reset") {
@@ -446,6 +455,109 @@ test("repeating a create that failed halfway ends with a working password and ne
   const listed = await listMailAccounts(owner, instance.id);
   expect(listed.data.map((item) => item.id)).toEqual([unseenId]);
   expect(listed.data[0]?.storageQuota.limitBytes).toBe("2048");
+});
+
+const requestMailAccount = (owner: TestUser, instanceId: InstanceId, address: string) =>
+  api.request(
+    { path: `/v1/instances/${instanceId}/mail-accounts`, payload: { address } },
+    owner.session,
+  );
+
+/** Asserts that one of two overlapping creates succeeded, with the password Compute accepts. */
+async function expectOneWorkingCreate(instanceId: InstanceId, responses: readonly Response[]) {
+  expect(responses.map(({ status }) => status).toSorted((a, b) => a - b)).toEqual([201, 409]);
+  const [won] = responses.filter(({ status }) => status === 201);
+  const [lost] = responses.filter(({ status }) => status === 409);
+  const created = decodeMailAccountCreated(await won?.json());
+  expect(await lost?.json()).toMatchObject({ existingId: created.id });
+  const stored = computeAccounts.get(computeAccountKey(instanceId, created.address));
+  expect(stored).toMatchObject({ id: created.id, password: created.password });
+}
+
+/** Resolves once a registry connection waits for another one's transaction. */
+async function registryLockWait() {
+  for (;;) {
+    const { rows } = await api.runtime.runPromise(
+      Registry.use((registry) =>
+        registry.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted LIMIT 1`),
+      ),
+    );
+    if (rows.length > 0) return;
+    await Bun.sleep(10);
+  }
+}
+
+test("a create that overlaps one Compute already stored leaves the winner's password working", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+
+  // The second create replaces the password, and the first then tries to commit before it does.
+  const racing = `racing@${domain.name}`;
+  const stored = Promise.withResolvers<void>();
+  const replaced = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  afterProvision.set(racing, async (outcome) => {
+    if (outcome.created) {
+      stored.resolve();
+      await replaced.promise;
+    } else if (outcome.replaced) {
+      replaced.resolve();
+      await finish.promise;
+    }
+  });
+  const first = requestMailAccount(owner, instance.id, racing);
+  await stored.promise;
+  const second = requestMailAccount(owner, instance.id, racing);
+  await Promise.race([first, replaced.promise.then(registryLockWait)]);
+  finish.resolve();
+  await expectOneWorkingCreate(instance.id, await Promise.all([first, second]));
+
+  // The second create learns that Compute has the account, and the first commits before it goes on.
+  const late = `late@${domain.name}`;
+  const lateStored = Promise.withResolvers<void>();
+  const found = Promise.withResolvers<void>();
+  const committed = Promise.withResolvers<void>();
+  afterProvision.set(late, async (outcome) => {
+    if (outcome.created) {
+      lateStored.resolve();
+      await found.promise;
+    } else if (!outcome.replaced) {
+      found.resolve();
+      await committed.promise;
+    }
+  });
+  const lateFirst = requestMailAccount(owner, instance.id, late);
+  await lateStored.promise;
+  const lateSecond = requestMailAccount(owner, instance.id, late);
+  expect((await lateFirst).status).toBe(201);
+  committed.resolve();
+  await expectOneWorkingCreate(instance.id, await Promise.all([lateFirst, lateSecond]));
+  afterProvision.clear();
+});
+
+test("a create whose password replacement failed can be repeated", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const address = `twice@${domain.name}`;
+  computeAccounts.set(computeAccountKey(instance.id, address), {
+    id: MailAccountId.make(),
+    password: "unseen",
+    usageBytes: "0",
+  });
+  afterProvision.set(address, () => {
+    failNextCreate = true;
+    return Promise.resolve();
+  });
+  await expectProblem(await requestMailAccount(owner, instance.id, address), 503, "unavailable");
+  afterProvision.clear();
+  expect((await listMailAccounts(owner, instance.id)).data).toEqual([]);
+
+  const repeated = await createMailAccountFor(owner, instance.id, { address });
+  expect(computeAccounts.get(computeAccountKey(instance.id, address))?.password).toBe(
+    repeated.password,
+  );
 });
 
 test("listing pages by address, filters by prefix and makes one Compute call per page", async () => {
