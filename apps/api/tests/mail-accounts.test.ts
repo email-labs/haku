@@ -32,6 +32,7 @@ const CreateComputeRequest = Schema.Struct({
 
 const ResetPasswordComputeRequest = Schema.Struct({
   instance_id: Schema.String,
+  id: MailAccountId.schema,
   address: Schema.String,
   password: Schema.String,
 });
@@ -124,7 +125,7 @@ const compute = Bun.serve({
       }
       const body = Schema.decodeUnknownSync(ResetPasswordComputeRequest)(await request.json());
       const stored = computeAccounts.get(computeAccountKey(body.instance_id, body.address));
-      if (stored === undefined) {
+      if (stored?.id !== body.id) {
         return new Response(null, { status: 404 });
       }
       stored.password = body.password;
@@ -795,6 +796,25 @@ test("resetting a Mail Account password returns a new password once and leaves s
   );
   await expectProblem(unavailable, 503, "unavailable");
   expect(stored?.password).toBe(second.password);
+});
+
+test("a late password reset does not change a new Mail Account at the same address", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const created = await createMailAccountFor(owner, instance.id, {
+    address: `late-reset@${domain.name}`,
+  });
+  // As if the Mail Account was deleted and created again after the request read the registry.
+  const key = computeAccountKey(instance.id, created.address);
+  computeAccounts.set(key, { id: MailAccountId.make(), password: "newer", usageBytes: "0" });
+
+  const response = await api.request(
+    { path: `/v1/mail-accounts/${created.id}/password-reset`, method: "POST" },
+    owner.session,
+  );
+  await expectProblem(response, 404, "not-found");
+  expect(computeAccounts.get(key)?.password).toBe("newer");
 });
 
 accessTests(api, "GET /v1/instances/{id}/mail-accounts", async (owner) => {

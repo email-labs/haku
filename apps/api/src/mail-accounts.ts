@@ -122,10 +122,12 @@ const resetMailAccountPasswordOnCompute = Effect.fn("resetMailAccountPasswordOnC
   config: ComputeConfig,
   {
     instanceId,
+    id,
     address,
     password,
   }: {
     readonly instanceId: InstanceId;
+    readonly id: MailAccountId;
     readonly address: string;
     readonly password: Redacted.Redacted<string>;
   },
@@ -137,6 +139,7 @@ const resetMailAccountPasswordOnCompute = Effect.fn("resetMailAccountPasswordOnC
     HttpClientRequest.bearerToken(config.secret),
     HttpClientRequest.bodyJson({
       instance_id: instanceId,
+      id,
       address,
       password: Redacted.value(password),
     }),
@@ -548,6 +551,7 @@ export const resetMailAccountPassword = Effect.fn("resetMailAccountPassword")(fu
   );
   yield* resetMailAccountPasswordOnCompute(config, {
     instanceId: found.instanceId,
+    id: mailAccountId,
     address: found.address,
     password,
   });

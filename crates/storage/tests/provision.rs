@@ -164,14 +164,10 @@ async fn reset_mail_account_password_updates_only_password_hash()
     let databases = InstanceDatabases::new(directory.path().to_owned());
     let instance = InstanceId::from_u128(12);
     let address = "alice@example.test".parse()?;
-    let missing = "missing@example.test".parse()?;
-
-    assert!(
-        !databases
-            .reset_mail_account_password(instance, &missing, "hash-missing")
-            .await?
-    );
-
+    let removed = databases
+        .provision_mail_account(instance, None, &address, "hash-0", false)
+        .await?;
+    assert!(databases.remove_mail_account(instance, removed.id).await?);
     let created = databases
         .provision_mail_account(instance, None, &address, "hash-1", false)
         .await?;
@@ -186,7 +182,13 @@ async fn reset_mail_account_password_updates_only_password_hash()
 
     assert!(
         databases
-            .reset_mail_account_password(instance, &address, "hash-2")
+            .reset_mail_account_password(instance, created.id, "hash-2")
+            .await?
+    );
+    // A late reset of the removed mail account leaves the one now at its address alone.
+    assert!(
+        !databases
+            .reset_mail_account_password(instance, removed.id, "hash-late")
             .await?
     );
 
@@ -207,11 +209,9 @@ async fn reset_mail_account_password_updates_only_password_hash()
             .await?;
     assert_eq!(mailbox_count, 1);
 
-    let missing_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mail_accounts WHERE address = ?")
-            .bind("missing@example.test")
-            .fetch_one(&database)
-            .await?;
-    assert_eq!(missing_count, 0);
+    let account_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM mail_accounts")
+        .fetch_one(&database)
+        .await?;
+    assert_eq!(account_count, 1);
     Ok(())
 }
