@@ -1877,6 +1877,111 @@
           }
         },
         "description": "Reads a Domain, its status, whether it is primary, and its Required Records with their latest Record Checks."
+      },
+      "delete": {
+        "tags": [
+          "domains"
+        ],
+        "operationId": "domains.delete",
+        "parameters": [
+          {
+            "name": "domainId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Domain has Mail Accounts. Delete them first | The Domain is its Instance's Primary Domain. Make another Domain primary first | The Domain is its Instance's last. Delete the Instance instead",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DomainHasMailAccountsEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DomainIsPrimaryEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DomainIsLastEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Deletes a pending or admitted Domain, which stops routing. Refused while it has Mail Accounts, while it is primary beside other Domains, and when it is its Instance's last."
       }
     },
     "/v1/domains/{domainId}/record-checks": {
@@ -2691,6 +2796,101 @@
           }
         },
         "description": "Reads a Mail Account, its status and its Storage Quota usage and limits."
+      },
+      "delete": {
+        "tags": [
+          "mailAccounts"
+        ],
+        "operationId": "mailAccounts.delete",
+        "parameters": [
+          {
+            "name": "mailAccountId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^acct_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The credentials are missing or were not accepted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The management API is temporarily unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Deletes a Mail Account with its mail and its storage limit, so its address stops receiving. Repeat a request that failed to finish the deletion."
       }
     },
     "/v1/mail-accounts/{mailAccountId}/password-reset": {
@@ -3748,6 +3948,105 @@
             "type": "string",
             "enum": [
               "The request conflicts with the current state"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "DomainIsLastEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/domain-is-last"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Domain is its Instance's last. Delete the Instance instead"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "DomainIsPrimaryEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/domain-is-primary"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Domain is its Instance's Primary Domain. Make another Domain primary first"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "DomainHasMailAccountsEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/domain-has-mail-accounts"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Domain has Mail Accounts. Delete them first"
             ]
           }
         },

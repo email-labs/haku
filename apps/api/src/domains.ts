@@ -1,11 +1,16 @@
 /** Claims Domains for Instances, runs Required Record checks through Compute and admits verified Domains. */
 
-import { requiredRecordType } from "@haku/contract/domains";
+import {
+  DomainHasMailAccounts,
+  DomainIsLast,
+  DomainIsPrimary,
+  requiredRecordType,
+} from "@haku/contract/domains";
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import { Conflict, NotFound, Unavailable } from "@haku/contract/problems";
 import { DomainId, InstanceId } from "@haku/id";
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -20,6 +25,7 @@ import {
   domainClaims,
   domains,
   instances,
+  mailAccounts,
   recordCheckPurpose,
   recordCheckResult,
   recordChecks,
@@ -686,6 +692,68 @@ export const checkDomainRecords = Effect.fn("checkDomainRecords")(function* (id:
   return yield* readDomain(id);
 });
 
+/**
+ * Deletes a pending or admitted Domain, which stops its routing. Never deletes mail: it is refused
+ * while the Domain has Mail Accounts, while it is primary beside others, and when it is the
+ * Instance's last.
+ */
+export const deleteDomain = Effect.fn("deleteDomain")(function* (id: DomainId) {
+  const registry = yield* Registry;
+  const ownership = yield* ownedByCaller(instances.organizationId);
+  yield* registry.transaction((transaction) =>
+    Effect.gen(function* () {
+      // The locks keep each rule true until the commit: the Instance's against another Primary
+      // Domain or deletion, the claim's against admission, the route's against a new Mail Account.
+      const [found] = yield* transaction
+        .select({
+          instanceId: instances.id,
+          primaryDomainId: instances.primaryDomainId,
+          name: domainClaims.domain,
+        })
+        .from(instances)
+        .innerJoin(domainClaims, eq(domainClaims.instanceId, instances.id))
+        .where(and(eq(domainClaims.id, id), ownership))
+        .for("no key update", { of: instances });
+      if (found === undefined) {
+        return yield* new NotFound();
+      }
+      const [claim] = yield* transaction
+        .select({ id: domainClaims.id })
+        .from(domainClaims)
+        .where(eq(domainClaims.id, id))
+        .for("update");
+      if (claim === undefined) {
+        return yield* new NotFound();
+      }
+      const [other] = yield* transaction
+        .select({ id: domainClaims.id })
+        .from(domainClaims)
+        .where(and(eq(domainClaims.instanceId, found.instanceId), ne(domainClaims.id, id)))
+        .limit(1);
+      if (other === undefined) {
+        return yield* new DomainIsLast();
+      }
+      if (found.primaryDomainId === id) {
+        return yield* new DomainIsPrimary();
+      }
+      const route = and(eq(domains.name, found.name), eq(domains.instanceId, found.instanceId));
+      yield* transaction.select({ name: domains.name }).from(domains).where(route).for("update");
+      const [mailAccount] = yield* transaction
+        .select({ id: mailAccounts.id })
+        .from(mailAccounts)
+        .where(
+          and(eq(mailAccounts.instanceId, found.instanceId), eq(mailAccounts.domain, found.name)),
+        )
+        .limit(1);
+      if (mailAccount !== undefined) {
+        return yield* new DomainHasMailAccounts();
+      }
+      yield* transaction.delete(domains).where(route);
+      yield* transaction.delete(domainClaims).where(eq(domainClaims.id, id));
+    }),
+  );
+});
+
 /** Implements the Domains endpoints. */
 export function domainHandlers(config: ComputeConfig) {
   return HttpApiBuilder.group(managementApi, "domains", (handlers) =>
@@ -731,6 +799,14 @@ export function domainHandlers(config: ComputeConfig) {
             DomainOperationFailed: operationFailed,
             EffectDrizzleQueryError: operationFailed,
             SchemaError: operationFailed,
+          }),
+        ),
+      )
+      .handle("delete", ({ params }) =>
+        deleteDomain(params.domainId).pipe(
+          Effect.catchTags({
+            EffectDrizzleQueryError: operationFailed,
+            SqlError: operationFailed,
           }),
         ),
       ),

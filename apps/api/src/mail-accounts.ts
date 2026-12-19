@@ -1,4 +1,4 @@
-/** Lists, creates and reads Mail Accounts for a caller. */
+/** Lists, creates, reads and deletes Mail Accounts for a caller, and resets their passwords. */
 
 import type { listQuery } from "@haku/contract/lists";
 import { mailAccountAddress, type mailAccountCreate } from "@haku/contract/mail-accounts";
@@ -161,6 +161,39 @@ const resetMailAccountPasswordOnCompute = Effect.fn("resetMailAccountPasswordOnC
   }
 });
 
+const removeMailAccountOnCompute = Effect.fn("removeMailAccountOnCompute")(function* (
+  config: ComputeConfig,
+  {
+    instanceId,
+    id,
+    address,
+  }: { readonly instanceId: InstanceId; readonly id: MailAccountId; readonly address: string },
+) {
+  const client = yield* HttpClient.HttpClient;
+  const request = yield* HttpClientRequest.post(
+    new URL("/internal/mail-accounts/remove", config.computeUrl),
+  ).pipe(
+    HttpClientRequest.bearerToken(config.secret),
+    HttpClientRequest.bodyJson({ instance_id: instanceId, id, address }),
+  );
+  const response = yield* client
+    .execute(request)
+    .pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout("30 seconds"),
+    );
+  if (response.status !== 204) {
+    yield* Effect.logWarning("Compute refused to remove Mail Account").pipe(
+      Effect.annotateLogs({
+        event: "mail_account_removal_unavailable",
+        mail_account_id: id,
+        status: response.status,
+      }),
+    );
+    return yield* new Unavailable();
+  }
+});
+
 const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(function* (
   config: ComputeConfig,
   instanceId: InstanceId,
@@ -258,6 +291,15 @@ const commitMailAccount = Effect.fn("commitMailAccount")(function* ({
   const registry = yield* Registry;
   return yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
+      // Locked against deletion of the Domain, which is refused once this Mail Account exists.
+      const [admitted] = yield* transaction
+        .select({ name: domains.name })
+        .from(domains)
+        .where(and(eq(domains.name, domain), eq(domains.instanceId, instanceId)))
+        .for("share");
+      if (admitted === undefined) {
+        return yield* domainNotAdmitted();
+      }
       const [inserted] = yield* transaction
         .insert(mailAccounts)
         .values({ id, instanceId, address, domain })
@@ -344,29 +386,32 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
     Effect.gen(function* () {
       const usageBytes = usageByAddress[row.address];
       if (usageBytes === undefined) {
-        yield* Effect.logError("Mail Account missing from Compute storage usage response").pipe(
+        // Its deletion is running or failed halfway, so the registry still has it but Compute not.
+        yield* Effect.logWarning("Left out a Mail Account that Compute does not have").pipe(
           Effect.annotateLogs({
             event: "mail_account_missing_usage",
             mail_account_id: row.id,
           }),
         );
-        return yield* new ServerError();
+        return [];
       }
-      return {
-        id: row.id,
-        instanceId: row.instanceId,
-        address: row.address,
-        status: "active" as const,
-        storageQuota: storageQuotaOf(
-          instance.mailAccountStorageDefaultBytes,
-          row.overrideBytes,
-          usageBytes,
-        ),
-      };
+      return [
+        {
+          id: row.id,
+          instanceId: row.instanceId,
+          address: row.address,
+          status: "active" as const,
+          storageQuota: storageQuotaOf(
+            instance.mailAccountStorageDefaultBytes,
+            row.overrideBytes,
+            usageBytes,
+          ),
+        },
+      ];
     }),
   );
 
-  return { data, nextCursor: paged.nextCursor };
+  return { data: data.flat(), nextCursor: paged.nextCursor };
 });
 
 /**
@@ -509,22 +554,43 @@ export const resetMailAccountPassword = Effect.fn("resetMailAccountPassword")(fu
   return { password: Redacted.value(password) };
 });
 
-const mailAccountResetErrors = {
+/**
+ * Deletes a Mail Account, its mail and its storage limit. Compute removes it before the registry
+ * forgets it, so a request that fails halfway can be repeated to finish, and its address stays
+ * taken until then.
+ */
+export const deleteMailAccount = Effect.fn("deleteMailAccount")(function* (
+  config: ComputeConfig,
+  mailAccountId: MailAccountId,
+) {
+  const registry = yield* Registry;
+  const [found] = yield* registry
+    .select({
+      id: mailAccounts.id,
+      instanceId: mailAccounts.instanceId,
+      address: mailAccounts.address,
+    })
+    .from(mailAccounts)
+    .innerJoin(instances, eq(mailAccounts.instanceId, instances.id))
+    .where(and(eq(mailAccounts.id, mailAccountId), yield* ownedByCaller(instances.organizationId)));
+  if (found === undefined) {
+    return yield* new NotFound();
+  }
+  yield* removeMailAccountOnCompute(config, found);
+  // Its storage limit goes with it.
+  yield* registry.delete(mailAccounts).where(eq(mailAccounts.id, found.id));
+});
+
+const mailAccountErrors = {
   EffectDrizzleQueryError: operationFailed,
   HttpClientError: computeUnavailable,
   HttpBodyError: operationFailed,
   TimeoutError: computeUnavailable,
 };
 
-const mailAccountReadErrors = {
-  ...mailAccountResetErrors,
-  SchemaError: operationFailed,
-};
+const mailAccountReadErrors = { ...mailAccountErrors, SchemaError: operationFailed };
 
-const mailAccountCreateErrors = {
-  ...mailAccountReadErrors,
-  SqlError: operationFailed,
-};
+const mailAccountCreateErrors = { ...mailAccountReadErrors, SqlError: operationFailed };
 
 /** Implements the Mail Accounts endpoints. */
 export function mailAccountHandlers(config: ComputeConfig) {
@@ -545,8 +611,11 @@ export function mailAccountHandlers(config: ComputeConfig) {
       )
       .handle("resetPassword", ({ params }) =>
         resetMailAccountPassword(config, params.mailAccountId).pipe(
-          Effect.catchTags(mailAccountResetErrors),
+          Effect.catchTags(mailAccountErrors),
         ),
+      )
+      .handle("delete", ({ params }) =>
+        deleteMailAccount(config, params.mailAccountId).pipe(Effect.catchTags(mailAccountErrors)),
       ),
   );
 }

@@ -1,4 +1,4 @@
-/** Exercises creating, listing and reading Mail Accounts over the management API. */
+/** Exercises creating, listing, reading, resetting and deleting Mail Accounts over the management API. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
@@ -8,7 +8,7 @@ import {
   mailAccountCreated as mailAccountCreatedSchema,
   mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
-import { InstanceId, MailAccountId, OrganizationId } from "@haku/id";
+import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
 import { Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
@@ -36,6 +36,12 @@ const ResetPasswordComputeRequest = Schema.Struct({
   password: Schema.String,
 });
 
+const RemoveComputeRequest = Schema.Struct({
+  instance_id: Schema.String,
+  id: MailAccountId.schema,
+  address: Schema.String,
+});
+
 const UsageRequest = Schema.Struct({
   instance_id: Schema.String,
   address: Schema.optionalKey(Schema.String),
@@ -59,6 +65,9 @@ let failNextCreate = false;
 let failNextPasswordReset = false;
 let failNextUsage = false;
 let batchUsageCalls = 0;
+/** How the next removal fails: before Compute removes anything, or with its answer lost after. */
+let failNextRemoval: "before" | "after" | undefined;
+const beforeProvisionReply = new Map<string, () => Promise<void>>();
 
 const compute = Bun.serve({
   hostname: "127.0.0.1",
@@ -95,6 +104,7 @@ const compute = Bun.serve({
         return new Response(null, { status: 503 });
       }
       const body = Schema.decodeUnknownSync(CreateComputeRequest)(await request.json());
+      await beforeProvisionReply.get(body.address)?.();
       const key = computeAccountKey(body.instance_id, body.address);
       const existing = computeAccounts.get(key);
       if (existing !== undefined) {
@@ -119,6 +129,19 @@ const compute = Bun.serve({
       }
       stored.password = body.password;
       return new Response(null, { status: 204 });
+    }
+    if (request.method === "POST" && pathname === "/internal/mail-accounts/remove") {
+      const failure = failNextRemoval;
+      failNextRemoval = undefined;
+      if (failure === "before") {
+        return new Response(null, { status: 503 });
+      }
+      const body = Schema.decodeUnknownSync(RemoveComputeRequest)(await request.json());
+      const key = computeAccountKey(body.instance_id, body.address);
+      if (computeAccounts.get(key)?.id === body.id) {
+        computeAccounts.delete(key);
+      }
+      return new Response(null, { status: failure === "after" ? 503 : 204 });
     }
     if (request.method === "POST" && pathname === "/internal/storage-usage") {
       if (failNextUsage) {
@@ -507,6 +530,180 @@ test("listing pages by address, filters by prefix and makes one Compute call per
     owner.session,
   );
   await expectProblem(unavailable, 503, "unavailable");
+});
+
+const deleteMailAccount = (owner: TestUser, id: MailAccountId) =>
+  api.request({ path: `/v1/mail-accounts/${id}`, method: "DELETE" }, owner.session);
+
+test("deleting a Mail Account frees its address for a new one with nothing of the old", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const address = `alice@${domain.name}`;
+  const kept = await createMailAccountFor(owner, instance.id, {
+    address: `bob@${domain.name}`,
+    storageLimitBytes: "4096",
+  });
+  const old = await createMailAccountFor(owner, instance.id, {
+    address,
+    storageLimitBytes: "2048",
+  });
+  const stored = computeAccounts.get(computeAccountKey(instance.id, address));
+  if (stored !== undefined) {
+    stored.usageBytes = "1024";
+  }
+
+  const deleted = await deleteMailAccount(owner, old.id);
+  expect(deleted.status).toBe(204);
+  expect(await deleted.text()).toBe("");
+  expect(computeAccounts.has(computeAccountKey(instance.id, address))).toBe(false);
+  await expectProblem(
+    await api.request({ path: `/v1/mail-accounts/${old.id}` }, owner.session),
+    404,
+    "not-found",
+  );
+  await expectProblem(await deleteMailAccount(owner, old.id), 404, "not-found");
+
+  const replacement = await createMailAccountFor(owner, instance.id, { address });
+  expect(replacement.id).not.toBe(old.id);
+  const listed = await listMailAccounts(owner, instance.id);
+  expect(listed.data.map(({ id, storageQuota }) => ({ id, storageQuota }))).toEqual([
+    {
+      id: replacement.id,
+      storageQuota: { limitBytes: null, effectiveLimitBytes: "1073741824", usageBytes: "0" },
+    },
+    {
+      id: kept.id,
+      storageQuota: { limitBytes: "4096", effectiveLimitBytes: "4096", usageBytes: "0" },
+    },
+  ]);
+});
+
+test("a deletion Compute refuses changes nothing", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const created = await createMailAccountFor(owner, instance.id, {
+    address: `alice@${domain.name}`,
+    storageLimitBytes: "2048",
+  });
+
+  failNextRemoval = "before";
+  await expectProblem(await deleteMailAccount(owner, created.id), 503, "unavailable");
+  const [listed] = (await listMailAccounts(owner, instance.id)).data;
+  expect(listed?.id).toBe(created.id);
+  expect(listed?.storageQuota.limitBytes).toBe("2048");
+
+  expect((await deleteMailAccount(owner, created.id)).status).toBe(204);
+});
+
+test("repeating a deletion that failed halfway finishes it", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const address = `alice@${domain.name}`;
+  const created = await createMailAccountFor(owner, instance.id, {
+    address,
+    storageLimitBytes: "2048",
+  });
+  const kept = await createMailAccountFor(owner, instance.id, { address: `bob@${domain.name}` });
+
+  failNextRemoval = "after";
+  await expectProblem(await deleteMailAccount(owner, created.id), 503, "unavailable");
+
+  // The list still works, without the account Compute no longer has.
+  expect((await listMailAccounts(owner, instance.id)).data.map(({ id }) => id)).toEqual([kept.id]);
+  // Its address stays taken until the deletion finishes, and the refusal leads back to it.
+  const early = await api.request(
+    { path: `/v1/instances/${instance.id}/mail-accounts`, payload: { address } },
+    owner.session,
+  );
+  expect(await early.json()).toMatchObject({ status: 409, existingId: created.id });
+
+  expect((await deleteMailAccount(owner, created.id)).status).toBe(204);
+  const replacement = await createMailAccountFor(owner, instance.id, { address });
+  expect(replacement.id).not.toBe(created.id);
+  expect(replacement.storageQuota.limitBytes).toBeNull();
+});
+
+async function addAdmittedDomain(owner: TestUser, instanceId: InstanceId) {
+  const added = await api.request(
+    { path: `/v1/instances/${instanceId}/domains`, payload: { name: newDomain() } },
+    owner.session,
+  );
+  expect(added.status).toBe(201);
+  const { id } = decodeDomain(await added.json());
+  const checked = await api.request(
+    { path: `/v1/domains/${id}/record-checks`, method: "POST" },
+    owner.session,
+  );
+  const domain = decodeDomain(await checked.json());
+  expect(domain.status).toBe("admitted");
+  return domain;
+}
+
+const deleteDomain = (owner: TestUser, id: DomainId) =>
+  api.request({ path: `/v1/domains/${id}`, method: "DELETE" }, owner.session);
+
+test("a Domain is deleted only once it has no Mail Accounts", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain: primary } = await createInstanceWithAdmittedDomain(
+    owner,
+    organizationId,
+  );
+  const second = await addAdmittedDomain(owner, instance.id);
+  const onPrimary = await createMailAccountFor(owner, instance.id, {
+    address: `alice@${primary.name}`,
+  });
+  const onSecond = await createMailAccountFor(owner, instance.id, {
+    address: `alice@${second.name}`,
+  });
+
+  await expectProblem(await deleteDomain(owner, second.id), 409, "domain-has-mail-accounts");
+  expect(
+    (await api.request({ path: `/v1/mail-accounts/${onSecond.id}` }, owner.session)).status,
+  ).toBe(200);
+
+  expect((await deleteMailAccount(owner, onSecond.id)).status).toBe(204);
+  expect((await deleteDomain(owner, second.id)).status).toBe(204);
+  expect((await listMailAccounts(owner, instance.id)).data.map(({ id }) => id)).toEqual([
+    onPrimary.id,
+  ]);
+});
+
+test("a Mail Account is not created on a Domain deleted while Compute provisions it", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const second = await addAdmittedDomain(owner, instance.id);
+  const address = `alice@${second.name}`;
+
+  beforeProvisionReply.set(address, async () => {
+    expect((await deleteDomain(owner, second.id)).status).toBe(204);
+  });
+  try {
+    await expectProblem(
+      await api.request(
+        { path: `/v1/instances/${instance.id}/mail-accounts`, payload: { address } },
+        owner.session,
+      ),
+      409,
+      "conflict",
+    );
+  } finally {
+    beforeProvisionReply.delete(address);
+  }
+  expect((await listMailAccounts(owner, instance.id)).data).toEqual([]);
+});
+
+accessTests(api, "DELETE /v1/mail-accounts/{id}", async (owner) => {
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const created = await createMailAccountFor(owner, instance.id, {
+    address: `delete@${domain.name}`,
+  });
+  return { path: `/v1/mail-accounts/${created.id}`, method: "DELETE" };
 });
 
 test("malformed addresses and unknown Mail Account IDs are refused", async () => {

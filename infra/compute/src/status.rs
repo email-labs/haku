@@ -415,7 +415,7 @@ mod tests {
         fixture
             .compute
             .databases
-            .remove_mail_account(instance(), &ADDRESS.parse()?)
+            .remove_mail_account(instance(), fixture.mail_account)
             .await?;
         assert_eq!(
             fixture.send(1, &[Outcome::ConfirmedFailed]).await,

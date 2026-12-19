@@ -332,6 +332,19 @@ async fn same_message_after_the_retry_window_is_a_new_copy() -> TestResult {
     Ok(())
 }
 
+async fn remove_address(
+    databases: &InstanceDatabases,
+    instance: InstanceId,
+    address: &EmailAddress,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let id = databases
+        .mail_account_credential(instance, address)
+        .await?
+        .ok_or("mail account exists")?
+        .id;
+    Ok(databases.remove_mail_account(instance, id).await?)
+}
+
 #[tokio::test]
 async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() -> TestResult {
     let (directory, databases) = seeded().await?;
@@ -360,8 +373,16 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
         .await?
         .ok_or("removed account exists before deletion")?
         .id;
-    assert!(databases.remove_mail_account(instance_id, &removed).await?);
-    assert!(!databases.remove_mail_account(instance_id, &removed).await?);
+    assert!(
+        databases
+            .remove_mail_account(instance_id, removed_id)
+            .await?
+    );
+    assert!(
+        !databases
+            .remove_mail_account(instance_id, removed_id)
+            .await?
+    );
     assert!(
         databases
             .mail_account_credential(instance_id, &removed)
@@ -493,9 +514,9 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         Some(100)
     );
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 100);
-    assert!(databases.remove_mail_account(instance, &first).await?);
+    assert!(remove_address(&databases, instance, &first).await?);
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 100);
-    assert!(databases.remove_mail_account(instance, &second).await?);
+    assert!(remove_address(&databases, instance, &second).await?);
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 0);
     Ok(())
 }

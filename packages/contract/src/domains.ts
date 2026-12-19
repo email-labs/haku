@@ -12,7 +12,7 @@ import {
 
 import { Authorization } from "./authorization";
 import { listOf, listQuery } from "./lists";
-import { Conflict, NotFound, ServerError, Unavailable } from "./problems";
+import { Conflict, NotFound, problemType, ServerError, Unavailable } from "./problems";
 
 /** Whether a Domain is still pending ownership verification or admitted to mail routing. */
 export const domainStatus = Schema.Literals(["pending", "admitted"]);
@@ -71,7 +71,31 @@ export const domainCreate = Schema.Struct({
   name: domainName,
 });
 
-/** Lists, adds, reads and checks Domains in Organizations the caller owns. */
+/** Refusal to delete a Domain while Mail Accounts have addresses on it. */
+export class DomainHasMailAccounts extends HttpApiError.Problem<DomainHasMailAccounts>()(
+  "DomainHasMailAccounts",
+  {
+    type: problemType("domain-has-mail-accounts"),
+    status: 409,
+    title: "The Domain has Mail Accounts. Delete them first",
+  },
+) {}
+
+/** Refusal to delete the Primary Domain while its Instance has other Domains. */
+export class DomainIsPrimary extends HttpApiError.Problem<DomainIsPrimary>()("DomainIsPrimary", {
+  type: problemType("domain-is-primary"),
+  status: 409,
+  title: "The Domain is its Instance's Primary Domain. Make another Domain primary first",
+}) {}
+
+/** Refusal to delete the only Domain of an Instance. */
+export class DomainIsLast extends HttpApiError.Problem<DomainIsLast>()("DomainIsLast", {
+  type: problemType("domain-is-last"),
+  status: 409,
+  title: "The Domain is its Instance's last. Delete the Instance instead",
+}) {}
+
+/** Lists, adds, reads, checks and deletes Domains in Organizations the caller owns. */
 export const domainsGroup = HttpApiGroup.make("domains")
   .add(
     HttpApiEndpoint.get("list", "/v1/instances/:instanceId/domains", {
@@ -110,6 +134,21 @@ export const domainsGroup = HttpApiGroup.make("domains")
     }).annotate(
       OpenApi.Description,
       "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain.",
+    ),
+    HttpApiEndpoint.delete("delete", "/v1/domains/:domainId", {
+      params: { domainId: DomainId.schema },
+      success: HttpApiSchema.NoContent,
+      error: [
+        HttpApiError.BadRequestProblem,
+        NotFound,
+        DomainHasMailAccounts,
+        DomainIsPrimary,
+        DomainIsLast,
+        ServerError,
+      ],
+    }).annotate(
+      OpenApi.Description,
+      "Deletes a pending or admitted Domain, which stops routing. Refused while it has Mail Accounts, while it is primary beside other Domains, and when it is its Instance's last.",
     ),
   )
   .middleware(Authorization);

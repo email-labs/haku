@@ -61,7 +61,7 @@ export const mailAccountCreate = Schema.Struct({
   storageLimitBytes: Schema.optionalKey(limitBytes),
 });
 
-/** Lists, creates and reads Mail Accounts in Organizations the caller owns. */
+/** Manages Mail Accounts and resets their passwords in Organizations the caller owns. */
 export const mailAccountsGroup = HttpApiGroup.make("mailAccounts")
   .add(
     HttpApiEndpoint.get("list", "/v1/instances/:instanceId/mail-accounts", {
@@ -100,6 +100,14 @@ export const mailAccountsGroup = HttpApiGroup.make("mailAccounts")
     }).annotate(
       OpenApi.Description,
       "Generates a new password for a Mail Account and returns it once.",
+    ),
+    HttpApiEndpoint.delete("delete", "/v1/mail-accounts/:mailAccountId", {
+      params: { mailAccountId: MailAccountId.schema },
+      success: HttpApiSchema.NoContent,
+      error: [HttpApiError.BadRequestProblem, NotFound, Unavailable, ServerError],
+    }).annotate(
+      OpenApi.Description,
+      "Deletes a Mail Account with its mail and its storage limit, so its address stops receiving. Repeat a request that failed to finish the deletion.",
     ),
   )
   .middleware(Authorization);

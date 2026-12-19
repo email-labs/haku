@@ -243,13 +243,15 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
   const ownership = yield* ownedByCaller(instances.organizationId);
   return yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
+      // Deleting a Domain takes this lock too, so the new Primary Domain cannot vanish meanwhile.
       const [found] = yield* transaction
         .select({
           id: instances.id,
           organizationId: instances.organizationId,
         })
         .from(instances)
-        .where(and(eq(instances.id, id), ownership));
+        .where(and(eq(instances.id, id), ownership))
+        .for("no key update");
       if (found === undefined) {
         return yield* new NotFound();
       }

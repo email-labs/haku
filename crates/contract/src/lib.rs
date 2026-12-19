@@ -169,12 +169,17 @@ pub struct CreateMailAccountResponse {
 /// The control-plane operation for removing a mail account.
 pub const REMOVE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts/remove";
 
-/// Removes a mail account using the platform registry's route for its address.
+/// Removes a mail account and its mail using the platform registry's route for its address.
+///
+/// Compute answers `204 No Content` once the Instance has no mail account with this ID, including
+/// when an earlier request removed it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveMailAccountRequest {
     /// The Instance the control plane authorized. Compute refuses an address routed to another.
     pub instance_id: InstanceId,
+    /// The mail account to remove, so a late repeat never removes a new one at the same address.
+    pub id: MailAccountId,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
 }
