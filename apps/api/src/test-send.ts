@@ -1,11 +1,12 @@
 /** Queues a Test Send through Compute and waits for its durable registry result. */
 
+import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import { InstanceId, TestSendId } from "@haku/id";
 import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { type controlPlaneConfig, domainName, emailAddress, type testSendConfig } from "./config";
+import { type controlPlaneConfig, domainName, type testSendConfig } from "./config";
 import { Registry } from "./database";
 import { domains, sendingCatalog, testSendResults } from "./schema";
 
@@ -18,8 +19,8 @@ const usage = "Usage: sending test --domain DOMAIN --from ADDRESS --to ADDRESS [
 const connectionName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+(?![\s\S])/));
 const testArguments = Schema.Struct({
   "--domain": domainName,
-  "--from": emailAddress,
-  "--to": emailAddress,
+  "--from": mailAccountAddress,
+  "--to": mailAccountAddress,
   "--connection": Schema.optionalKey(connectionName),
 });
 

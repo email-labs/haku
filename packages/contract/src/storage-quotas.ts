@@ -15,8 +15,6 @@ export const storageBytes = Schema.String.check(
 
 /** A Storage Quota limit in bytes, where null means unlimited. */
 export const limitBytes = Schema.NullOr(storageBytes);
-/** The identifier of an Instance in the Platform Registry. */
-export const instanceId = InstanceId.schema;
 
 /** Instance settings an administrator can update independently. */
 export const instanceStorageQuotaUpdate = Schema.Struct({
@@ -48,7 +46,7 @@ export class BillingManaged extends HttpApiError.Problem<BillingManaged>()("Bill
 
 const instancePath = "/v1/instances/:instanceId/storage-quota";
 const mailAccountPath = "/v1/mail-accounts/:mailAccountId/storage-quota";
-const instanceParams = { instanceId };
+const instanceParams = { instanceId: InstanceId.schema };
 const mailAccountParams = { mailAccountId: MailAccountId.schema };
 const errors = [HttpApiError.BadRequestProblem, NotFound, Unavailable, ServerError];
 

@@ -15,14 +15,19 @@ import { listOf, listQuery } from "./lists";
 import { Conflict, NotFound, ServerError, Unavailable } from "./problems";
 import { limitBytes, mailAccountStorageQuota } from "./storage-quotas";
 
-const atom = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
 const label = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
-const domainPattern = `${label}(?:\\.${label})*`;
+
+/** Regular expression source for a Domain name in its ASCII form, to embed in larger patterns. */
+export const domainNamePattern = `${label}(?:\\.${label})*`;
+
+const atom = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
 
 /** Supported ASCII Mail Account address syntax. */
 export const mailAccountAddress = Schema.String.check(
   Schema.isMaxLength(254),
-  Schema.isPattern(new RegExp(`^(?=.{1,64}@)${atom}(?:\\.${atom})*@${domainPattern}(?![\\s\\S])`)),
+  Schema.isPattern(
+    new RegExp(`^(?=.{1,64}@)${atom}(?:\\.${atom})*@${domainNamePattern}(?![\\s\\S])`),
+  ),
 );
 
 /** A trimmed, non-empty address prefix for filtering Mail Accounts. */

@@ -1,10 +1,12 @@
 /** Reads and updates Storage Quota settings using the Registry and Compute. */
 
 import { parseArgs } from "node:util";
-import { instanceId, storageBytes } from "@haku/contract/storage-quotas";
+import { storageBytes } from "@haku/contract/storage-quotas";
+import { InstanceId } from "@haku/id";
 import { Data, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
+import { everyOrganization } from "./caller";
 import { runCommand } from "./command";
 import { controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
@@ -47,7 +49,7 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
   ) {
     return yield* new InvalidArguments({ message: "Use read or set with --instance <id>" });
   }
-  const id = yield* Schema.decodeUnknownEffect(instanceId)(instance).pipe(
+  const id = yield* Schema.decodeUnknownEffect(InstanceId.schema)(instance).pipe(
     Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
   );
   const limitBytes = yield* limit(values.limit);
@@ -74,19 +76,28 @@ await runCommand(
     const operation = Effect.gen(function* () {
       if (action === "read") {
         return yield* address === undefined
-          ? quotas.readInstance(instance)
-          : quotas.readMailAccountByAddress(instance, address);
+          ? quotas.readInstance(instance, everyOrganization)
+          : quotas.readMailAccountByAddress(instance, address, everyOrganization);
       }
       if (address === undefined) {
-        return yield* quotas.updateInstance(instance, {
-          ...(limitBytes === undefined ? {} : { limitBytes }),
-          ...(mailAccountDefaultBytes === undefined ? {} : { mailAccountDefaultBytes }),
-        });
+        return yield* quotas.updateInstance(
+          instance,
+          {
+            ...(limitBytes === undefined ? {} : { limitBytes }),
+            ...(mailAccountDefaultBytes === undefined ? {} : { mailAccountDefaultBytes }),
+          },
+          everyOrganization,
+        );
       }
       if (limitBytes === undefined) {
         return yield* new InvalidArguments({ message: "Mail Account updates require --limit" });
       }
-      return yield* quotas.updateMailAccountByAddress(instance, address, limitBytes);
+      return yield* quotas.updateMailAccountByAddress(
+        instance,
+        address,
+        limitBytes,
+        everyOrganization,
+      );
     });
     const result = yield* operation.pipe(Effect.provide(registryLayer(url)));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

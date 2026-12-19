@@ -12,7 +12,13 @@ import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 import { ownedByCaller } from "./caller";
 import { callCompute, type ComputeConfig, computeErrors } from "./compute";
 import { Registry } from "./database";
-import { normalizeDomain, requestComputeRecordChecks } from "./domains";
+import {
+  domainAlreadyAdmitted,
+  domainStatusOf,
+  insertRecordChecks,
+  normalizeDomain,
+  requestComputeRecordChecks,
+} from "./domains";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { readOrganization } from "./organizations";
@@ -24,19 +30,13 @@ import {
   instanceOutboxFlags,
   instances,
   jobs,
-  recordChecks,
   testSendResults,
 } from "./schema";
-import { readStorageUsage } from "./storage-quotas";
+import { instanceQuota, readStorageUsage } from "./storage-quotas";
 
 const defaultsMissing = () =>
   new Conflict({
     detail: "Default Storage Quotas must be configured before creating an Instance",
-  });
-
-const domainAlreadyAdmitted = () =>
-  new Conflict({
-    detail: "This Domain is already admitted to another Instance",
   });
 
 const invalidDomain = (message: string) =>
@@ -131,7 +131,7 @@ export const listInstances = Effect.fn("listInstances")(function* (
               primaryDomain: {
                 id: row.primaryDomainId,
                 name: row.primaryDomainName,
-                status: row.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+                status: domainStatusOf(row.admittedDomain),
               },
             })),
           ),
@@ -179,18 +179,7 @@ export const createInstance = Effect.fn("createInstance")(function* (
         instanceId,
         token,
       });
-      yield* transaction.insert(recordChecks).values(
-        records.map((record) => ({
-          domain,
-          instanceId,
-          purpose: record.purpose,
-          recordType: record.type,
-          recordName: record.name,
-          expectedValue: record.expected_value,
-          foundValue: record.found_value,
-          result: record.result,
-        })),
-      );
+      yield* insertRecordChecks(transaction, { instanceId, domain }, records);
     }),
   );
 
@@ -239,14 +228,9 @@ export const readInstance = Effect.fn("readInstance")(function* (
     primaryDomain: {
       id: found.primaryDomainId,
       name: found.primaryDomainName,
-      status: found.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+      status: domainStatusOf(found.admittedDomain),
     },
-    storageQuota: {
-      limitBytes: found.storageLimitBytes?.toString() ?? null,
-      mailAccountDefaultBytes: found.mailAccountStorageDefaultBytes?.toString() ?? null,
-      usageBytes,
-      billingManaged: found.storageLimitBillingManaged,
-    },
+    storageQuota: instanceQuota(found, usageBytes),
   };
 });
 
@@ -299,8 +283,7 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
         primaryDomain: {
           id: targetDomain.id,
           name: targetDomain.name,
-          status:
-            targetDomain.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+          status: domainStatusOf(targetDomain.admittedDomain),
         },
       };
     }),

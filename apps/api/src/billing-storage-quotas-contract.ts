@@ -11,7 +11,8 @@ import {
 } from "effect/http-api";
 
 import { NotFound, ServerError, Unauthorized, Unavailable } from "@haku/contract/problems";
-import { instanceId, limitBytes } from "@haku/contract/storage-quotas";
+import { limitBytes } from "@haku/contract/storage-quotas";
+import { InstanceId } from "@haku/id";
 
 /** Billing endpoint shared by the client and server. */
 export const billingStorageQuotasPath = "/v1/billing/storage-quotas";
@@ -21,9 +22,13 @@ const storageQuotaUpdated = Schema.Struct({ updated: Schema.Literal(true) });
 /** Operations the billing integration can perform on an Instance. */
 export const billingStorageQuotaRequest = Schema.Union([
   /** Sets the plan's Instance limit, where null is unlimited, and marks it billing-managed. */
-  Schema.Struct({ action: Schema.Literal("setPlanLimit"), instanceId, limitBytes }),
+  Schema.Struct({
+    action: Schema.Literal("setPlanLimit"),
+    instanceId: InstanceId.schema,
+    limitBytes,
+  }),
   /** Marks the Instance limit as no longer billing-managed and keeps its value. */
-  Schema.Struct({ action: Schema.Literal("releasePlanLimit"), instanceId }),
+  Schema.Struct({ action: Schema.Literal("releasePlanLimit"), instanceId: InstanceId.schema }),
 ]);
 
 /** Bearer authorization for the billing integration, separate from deployment administrators. */
