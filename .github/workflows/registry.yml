@@ -59,7 +59,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts
+          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
@@ -114,6 +114,42 @@ jobs:
           fi
           test "$(psql "$HAKU_REGISTRY_URL" -At -c 'SELECT count(*) FROM instances')" = 0
           bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
+          # The first seed ran before the Administrator existed, so the rerun makes them an owner.
+          bun - <<'BUN' > "$RUNNER_TEMP/api-key"
+          import { Effect, Option } from "effect";
+          import { authLayer, callAuth } from "./apps/api/src/auth";
+          import { authSecretSetting, registryUrl } from "./apps/api/src/config";
+
+          const token = await Effect.runPromise(
+            Effect.gen(function* () {
+              const url = yield* registryUrl;
+              const secret = yield* authSecretSetting;
+              const layer = authLayer({ registryUrl: url, secret, publicUrl: Option.none() });
+              return yield* Effect.gen(function* () {
+                const userId = yield* callAuth(async ({ $context }) => {
+                  const { internalAdapter } = await $context;
+                  const user = await internalAdapter.createUser(
+                    {
+                      name: "CI Admin",
+                      email: "ci-admin@example.test",
+                      emailVerified: true,
+                      isAdministrator: true,
+                    },
+                    { method: "ci" },
+                  );
+                  return user.id;
+                });
+                const createdKey = yield* callAuth((auth) =>
+                  auth.api.createApiKey({ body: { userId, configId: "user-full" } }),
+                );
+                return createdKey.key;
+              }).pipe(Effect.provide(layer));
+            }),
+          );
+          process.stdout.write(token);
+          BUN
+          export HAKU_MANAGEMENT_API_KEY
+          HAKU_MANAGEMENT_API_KEY=$(cat "$RUNNER_TEMP/api-key")
           # A rerun without flags is unattended, so it leaves the limits alone.
           bun run --filter @haku/api seed
           test "$(psql "$HAKU_REGISTRY_URL" -At -c \
@@ -188,22 +224,6 @@ jobs:
             "SELECT id FROM mail_accounts WHERE instance_id = '$HAKU_SEED_INSTANCE_ID' AND address = lower('$HAKU_SEED_MAIL_ADDRESS')")
           # Without it, the Storage Quota tests would skip.
           test -n "$HAKU_SEED_MAIL_ACCOUNT_ID"
-          export HAKU_MANAGEMENT_API_KEY
-          HAKU_MANAGEMENT_API_KEY=$(bun -e '
-            import { defaultKeyHasher } from "@better-auth/api-key";
-            import { ApiKeyId, MembershipId, UserId } from "@haku/id";
-            import { SQL } from "bun";
-            const db = new SQL(process.env.HAKU_REGISTRY_URL!);
-            const userId = UserId.make();
-            const key = "haku_ci_" + crypto.randomUUID().replaceAll("-", "");
-            const hashed = await defaultKeyHasher(key);
-            const [inst] = await db`SELECT organization_id FROM instances WHERE id = ${process.env.HAKU_SEED_INSTANCE_ID}`;
-            await db`INSERT INTO users (id, name, email, email_verified, is_administrator) VALUES (${userId}, ${"CI"}, ${"ci@example.test"}, true, true)`;
-            await db`INSERT INTO memberships (id, organization_id, user_id, role) VALUES (${MembershipId.make()}, ${inst.organization_id}, ${userId}, ${"owner"})`;
-            await db`INSERT INTO api_keys (id, config_id, name, key, reference_id, enabled, rate_limit_enabled) VALUES (${ApiKeyId.make()}, ${"user-full"}, ${"ci"}, ${hashed}, ${userId}, true, false)`;
-            await db.close();
-            process.stdout.write(key);
-          ')
           bun test apps/api/tests/storage-quotas.test.ts
           bun test apps/api/tests/billing-storage-quotas.test.ts
           python3 - <<'PYTHON'
@@ -434,61 +454,6 @@ jobs:
           # Create an Organization, Instance and Mail Account through the Management API, sign in
           # over IMAP with the generated password returned once and reset it. Then delete the Mail
           # Account, create another at its address and delete the Instance.
-          bun - <<'BUN' > "$RUNNER_TEMP/api-key"
-          import { Effect, Layer, Option } from "effect";
-          import { authLayer, callAuth } from "./apps/api/src/auth";
-          import { authSecretSetting, registryUrl } from "./apps/api/src/config";
-          import { Registry, registryLayer } from "./apps/api/src/database";
-          import { deploymentSettings } from "./apps/api/src/schema";
-
-          const token = await Effect.runPromise(
-            Effect.gen(function* () {
-              const url = yield* registryUrl;
-              const secret = yield* authSecretSetting;
-              const layer = Layer.merge(
-                registryLayer(url),
-                authLayer({ registryUrl: url, secret, publicUrl: Option.none() }),
-              );
-              return yield* Effect.gen(function* () {
-                const registry = yield* Registry;
-                yield* registry
-                  .insert(deploymentSettings)
-                  .values({
-                    singleton: true,
-                    defaultStorageQuotasConfigured: true,
-                    defaultInstanceStorageLimitBytes: 10_737_418_240n,
-                    defaultMailAccountStorageDefaultBytes: 1_073_741_824n,
-                  })
-                  .onConflictDoUpdate({
-                    target: deploymentSettings.singleton,
-                    set: {
-                      defaultStorageQuotasConfigured: true,
-                      defaultInstanceStorageLimitBytes: 10_737_418_240n,
-                      defaultMailAccountStorageDefaultBytes: 1_073_741_824n,
-                    },
-                  });
-                const userId = yield* callAuth(async ({ $context }) => {
-                  const { internalAdapter } = await $context;
-                  const user = await internalAdapter.createUser(
-                    {
-                      name: "CI Admin",
-                      email: "ci-admin@example.test",
-                      emailVerified: true,
-                      isAdministrator: true,
-                    },
-                    { method: "ci" },
-                  );
-                  return user.id;
-                });
-                const createdKey = yield* callAuth((auth) =>
-                  auth.api.createApiKey({ body: { userId, configId: "user-full" } }),
-                );
-                return createdKey.key;
-              }).pipe(Effect.provide(layer));
-            }),
-          );
-          process.stdout.write(token);
-          BUN
           python3 - <<'PYTHON'
           import base64
           import imaplib
@@ -503,7 +468,7 @@ jobs:
           from pathlib import Path
 
           api_url = os.environ["HAKU_STORAGE_API_URL"]
-          api_key = (Path(os.environ["RUNNER_TEMP"]) / "api-key").read_text().strip()
+          api_key = os.environ["HAKU_MANAGEMENT_API_KEY"]
           jmap_origin = os.environ["HAKU_EDGE_JMAP_ORIGIN"]
           tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
 
@@ -527,6 +492,11 @@ jobs:
           status, instance = api("POST", f"/v1/organizations/{org['id']}/instances", {"domain": domain})
           assert status == 201, (status, instance)
           instance_id = instance["id"]
+          # The seed saved its limits as the defaults of every new Instance.
+          status, details = api("GET", f"/v1/instances/{instance_id}")
+          assert status == 200, (status, details)
+          quota = details["storageQuota"]
+          assert (quota["limitBytes"], quota["mailAccountDefaultBytes"]) == ("10737418240", "1073741824"), quota
 
           address = f"inbox@{domain}"
           status, pending_refusal = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})

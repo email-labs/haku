@@ -35,7 +35,8 @@ Instance. Set `HAKU_SEED_STORAGE_LIMIT` and `HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFA
 in `.env` to a size such as `10GiB` and `1GiB`, or to `unlimited` to set no limit.
 Reruns for an existing instance do not need them. To be asked instead, create the
 instance first with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB.
-Flags take precedence over the settings and apply on reruns too:
+The limits also become the defaults of Instances created later. Flags take
+precedence over the settings, and both apply on reruns too:
 
 ```sh
 docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-default 1GiB

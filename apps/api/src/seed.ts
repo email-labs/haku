@@ -1,14 +1,24 @@
-/** Provisions a local instance, its route, its Storage Quota limits and a mail account. */
+/** Provisions a local instance with its owners, route and mail account, and the default limits. */
 
-import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
+import { DomainId, InstanceId, MailAccountId, MembershipId, OrganizationId } from "@haku/id";
 import { eq } from "drizzle-orm";
-import { Data, Effect, Redacted, Schema } from "effect";
+import { Data, Effect, Layer, Redacted, Schema } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { runCommand } from "./command";
 import { registryUrl, seedConfig, seedStorageSettings } from "./config";
 import { Registry, registryLayer } from "./database";
-import { domainClaims, domains, instances, mailAccounts, organizations } from "./schema";
+import {
+  deploymentSettings,
+  domainClaims,
+  domains,
+  instances,
+  mailAccounts,
+  memberships,
+  organizations,
+  users,
+} from "./schema";
 import {
   parseStorageFlags,
   processTerminal,
@@ -56,6 +66,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
   storage: StorageSettings,
 ) {
   const registry = yield* Registry;
+  const random = yield* SecureRandom.SecureRandom;
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
@@ -64,6 +75,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
           .from(instances)
           .where(eq(instances.id, instanceId));
         const domainId = yield* Effect.sync(DomainId.make);
+        const token = yield* random.uuidV4();
         if (existing === undefined) {
           const organizationId = yield* Effect.sync(OrganizationId.make);
           yield* transaction
@@ -88,7 +100,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
         }
         yield* transaction
           .insert(domainClaims)
-          .values({ id: domainId, domain, instanceId, token: crypto.randomUUID() })
+          .values({ id: domainId, domain, instanceId, token })
           .onConflictDoNothing({ target: [domainClaims.domain, domainClaims.instanceId] });
         yield* transaction
           .insert(domains)
@@ -118,6 +130,57 @@ const registerDomain = Effect.fn("registerDomain")(function* (
             }),
       ),
     );
+});
+
+/** Makes every Administrator an owner of the seed Instance's Organization, as in any other. */
+const addAdministrators = Effect.fn("addAdministrators")(function* (instanceId: InstanceId) {
+  const registry = yield* Registry;
+  const missing = yield* registry
+    .select({ organizationId: instances.organizationId, userId: users.id })
+    .from(instances)
+    .innerJoin(users, eq(users.isAdministrator, true))
+    .where(eq(instances.id, instanceId));
+  for (const owner of missing) {
+    const id = yield* Effect.sync(MembershipId.make);
+    yield* registry
+      .insert(memberships)
+      .values({ ...owner, id, role: "owner" })
+      .onConflictDoNothing({ target: [memberships.userId, memberships.organizationId] });
+  }
+});
+
+/** Saves the given limits as the deployment's default Storage Quotas and keeps the others. */
+const saveDefaultStorageQuotas = Effect.fn("saveDefaultStorageQuotas")(function* ({
+  limitBytes,
+  mailAccountDefaultBytes,
+}: StorageSettings) {
+  const registry = yield* Registry;
+  const given = {
+    ...(limitBytes === undefined ? {} : { defaultInstanceStorageLimitBytes: limitBytes }),
+    ...(mailAccountDefaultBytes === undefined
+      ? {}
+      : { defaultMailAccountStorageDefaultBytes: mailAccountDefaultBytes }),
+  };
+  if (limitBytes !== undefined && mailAccountDefaultBytes !== undefined) {
+    const defaults = { ...given, defaultStorageQuotasConfigured: true };
+    yield* registry
+      .insert(deploymentSettings)
+      .values(defaults)
+      .onConflictDoUpdate({ target: deploymentSettings.singleton, set: defaults });
+    return;
+  }
+  if (Object.keys(given).length === 0) return;
+  const updated = yield* registry
+    .update(deploymentSettings)
+    .set(given)
+    .where(eq(deploymentSettings.defaultStorageQuotasConfigured, true))
+    .returning({ singleton: deploymentSettings.singleton });
+  if (updated.length === 0) {
+    // One default alone would leave the other unlimited without anyone choosing that.
+    yield* Effect.logWarning(
+      "The deployment has no default Storage Quotas, and saving them needs both limits",
+    );
+  }
 });
 
 const createMailAccount = Effect.fn("createMailAccount")(function* (
@@ -183,6 +246,15 @@ await runCommand(
         terminal: processTerminal,
       });
       yield* registerDomain(instanceId, domain, storage);
+      yield* Effect.all([addAdministrators(instanceId), saveDefaultStorageQuotas(storage)]).pipe(
+        Effect.mapError(
+          (cause) =>
+            new RegistryWriteFailed({
+              message: "Could not write the seed owners and default Storage Quotas",
+              cause,
+            }),
+        ),
+      );
     }).pipe(Effect.provide(registryLayer(url)));
 
     const result = yield* createMailAccount(instanceId, configuration);
@@ -202,5 +274,5 @@ await runCommand(
     yield* Effect.logInfo(
       result.created ? "Created the seed mail account" : "Seed mail account already exists",
     );
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
+  }).pipe(Effect.provide(Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto))),
 );
