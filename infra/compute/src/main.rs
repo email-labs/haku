@@ -7,6 +7,7 @@ mod delivery;
 mod dkim;
 mod expiry;
 mod imap;
+mod instance_deletion;
 mod jmap;
 mod message_index;
 mod outbox;
@@ -170,6 +171,11 @@ fn control_plane_routes(
             RESET_MAIL_ACCOUNT_PASSWORD_PATH,
             post(reset_mail_account_password)
                 .layer(DefaultBodyLimit::max(CREATE_MAIL_ACCOUNT_BODY_LIMIT)),
+        )
+        .route(
+            haku_contract::DELETE_INSTANCE_PATH,
+            post(instance_deletion::delete)
+                .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
         )
         .route(
             DKIM_PATH,
@@ -521,8 +527,8 @@ pub(crate) mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use haku_auth::dns::testing::FakeDns;
     use haku_contract::{
-        CHECK_RECORDS_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH, RELEASE_TEST_SEND_PATH,
-        REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
+        CHECK_RECORDS_PATH, DELETE_INSTANCE_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH,
+        RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -587,6 +593,12 @@ pub(crate) mod tests {
             (DKIM_PATH, &control_plane, [&edge, &worker], missing_json),
             (
                 CHECK_RECORDS_PATH,
+                &control_plane,
+                [&edge, &worker],
+                missing_json,
+            ),
+            (
+                DELETE_INSTANCE_PATH,
                 &control_plane,
                 [&edge, &worker],
                 missing_json,

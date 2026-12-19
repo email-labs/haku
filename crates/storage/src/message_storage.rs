@@ -12,6 +12,8 @@ use std::{
 use sha2::{Digest, Sha256};
 use tokio::{fs, io::AsyncWriteExt};
 
+use crate::instance_deletion::{self, missing_is_ok, sync_directory};
+
 /// Length of a hex-encoded SHA-256 digest.
 const KEY_LENGTH: usize = 64;
 
@@ -98,7 +100,7 @@ impl MessageStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if the object cannot be written or flushed.
+    /// Returns an error if the object cannot be written or flushed, or the Instance was deleted.
     pub async fn put(
         &self,
         instance_id: InstanceId,
@@ -113,6 +115,10 @@ impl MessageStorage {
                 self.write_object(&directory, &path, &key, bytes).await?;
             }
             Err(error) => return Err(error.into()),
+        }
+        if instance_deletion::is_marked(&self.directory, instance_id).await? {
+            missing_is_ok(fs::remove_dir_all(&directory).await)?;
+            return Err(instance_deletion::deleted_error().into());
         }
         // A visible object or directory may belong to a writer that has not synced it yet.
         sync_directory(&directory).await?;
@@ -187,6 +193,23 @@ impl MessageStorage {
         Ok(())
     }
 
+    /// Removes every Message Object of the Instance durably, and refuses to store more.
+    ///
+    /// Repeating it succeeds, so an interrupted removal can be finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an object cannot be removed or the removal cannot be flushed.
+    pub async fn delete_instance(
+        &self,
+        instance_id: InstanceId,
+    ) -> Result<(), MessageStorageError> {
+        instance_deletion::mark(&self.directory, instance_id).await?;
+        missing_is_ok(fs::remove_dir_all(self.instance_directory(instance_id)).await)?;
+        sync_directory(&self.directory).await?;
+        Ok(())
+    }
+
     /// Locates a validated Message Object within the given Instance's storage.
     #[must_use]
     pub fn object_path(&self, instance_id: InstanceId, key: &MessageObjectKey) -> PathBuf {
@@ -195,18 +218,5 @@ impl MessageStorage {
 
     fn instance_directory(&self, instance_id: InstanceId) -> PathBuf {
         self.directory.join(instance_id.to_string())
-    }
-}
-
-/// Flushes a directory so a rename, new entry or removal in it survives a crash.
-async fn sync_directory(directory: &Path) -> std::io::Result<()> {
-    fs::File::open(directory).await?.sync_all().await
-}
-
-/// Accepts the absence of the file or directory an operation names.
-fn missing_is_ok(result: std::io::Result<()>) -> std::io::Result<()> {
-    match result {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        result => result,
     }
 }
