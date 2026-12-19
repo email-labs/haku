@@ -193,6 +193,8 @@ pub const RESET_MAIL_ACCOUNT_PASSWORD_PATH: &str = "/internal/mail-accounts/pass
 pub struct ResetMailAccountPasswordRequest {
     /// The Instance the control plane authorized. Compute refuses an address routed to another.
     pub instance_id: InstanceId,
+    /// The mail account to change, so a late request never changes a new one at the same address.
+    pub id: MailAccountId,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
     /// The replacement mail credential.

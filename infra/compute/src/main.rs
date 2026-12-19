@@ -430,7 +430,7 @@ async fn reset_mail_account_password(
             .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
     let updated = compute
         .databases
-        .reset_mail_account_password(instance_id, &request.address, &password_hash)
+        .reset_mail_account_password(instance_id, request.id, &password_hash)
         .await
         .map_err(|cause| internal_error_caused_by("cannot update mail account password", cause))?;
     if !updated {
