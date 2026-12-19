@@ -16,7 +16,10 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      # Dependabot's branch names, commit messages and titles cannot be made to follow
+      # the conventions, so these checks skip the pull requests it opens.
       - name: Branch name
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           BRANCH: ${{ github.head_ref }}
         run: |
@@ -25,12 +28,14 @@ jobs:
       - name: No merge commits
         run: scripts/check-no-merges.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
       - name: Commit format
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         run: bunx commitlint --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}"
       - name: DCO sign-off
         run: scripts/check-signoff.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
       # The title is held to the commit format so it matches the commits. The sign-off is
       # added only so the trailer rule passes; real sign-offs are checked above.
       - name: PR title
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |

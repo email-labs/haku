@@ -3,8 +3,11 @@
 #
 # Usage:
 #   check-signoff.sh <message-file>   check a message against the configured git identity
-#   check-signoff.sh <from> <to>      check every commit in <from>..<to> against its author
+#   check-signoff.sh <from> <to>      check every commit in <from>..<to> against its author,
+#                                     except Dependabot's, which no human signs off
 set -eu
+
+dependabot="49699333+dependabot[bot]@users.noreply.github.com"
 
 if [ "$#" -eq 1 ]; then
   expected="Signed-off-by: $(git config user.name) <$(git config user.email)>"
@@ -17,6 +20,7 @@ fi
 
 status=0
 for sha in $(git rev-list --no-merges "$1..$2"); do
+  [ "$(git show -s --format=%ae "$sha")" = "$dependabot" ] && continue
   expected="Signed-off-by: $(git show -s --format='%an <%ae>' "$sha")"
   if ! git show -s --format=%B "$sha" | grep -qxF "$expected"; then
     echo "$(git show -s --format='%h %s' "$sha"): missing '$expected'" >&2
