@@ -354,7 +354,7 @@ async fn a_jmap_submission_expires_after_its_mail_account_is_removed() -> Result
     assert!(
         compute
             .databases
-            .remove_mail_account(instance, &ADDRESS.parse()?)
+            .remove_mail_account(instance, client.account)
             .await?
     );
     client

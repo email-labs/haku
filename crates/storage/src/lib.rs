@@ -225,6 +225,9 @@ impl InstanceDatabases {
 
     /// Removes the mail account and its database records in one transaction.
     ///
+    /// Returns false if the instance has no mail account with this ID, including when its address
+    /// now belongs to a newer one.
+    ///
     /// Shared message objects remain available to other mail accounts.
     ///
     /// # Errors
@@ -233,15 +236,17 @@ impl InstanceDatabases {
     pub async fn remove_mail_account(
         &self,
         instance_id: InstanceId,
-        address: &EmailAddress,
+        id: MailAccountId,
     ) -> Result<bool, RemoveMailAccountError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let id = sqlx::query_scalar::<_, String>("SELECT id FROM mail_accounts WHERE address = ?")
-            .bind(address.as_str())
-            .fetch_optional(&mut *transaction)
-            .await?;
-        if let Some(id) = &id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM mail_accounts WHERE id = ?)",
+        )
+        .bind(Text(id))
+        .fetch_one(&mut *transaction)
+        .await?;
+        if exists {
             for sql in [
                 "DELETE FROM mailbox_messages WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE mail_account_id = ?)",
                 "DELETE FROM message_keywords WHERE message_id IN (SELECT id FROM messages WHERE mail_account_id = ?)",
@@ -257,11 +262,14 @@ impl InstanceDatabases {
                 "UPDATE submissions SET original_message_id = NULL, original_subject = NULL WHERE mail_account_id = ?",
                 "DELETE FROM mail_accounts WHERE id = ?",
             ] {
-                sqlx::query(sql).bind(id).execute(&mut *transaction).await?;
+                sqlx::query(sql)
+                    .bind(Text(id))
+                    .execute(&mut *transaction)
+                    .await?;
             }
         }
         transaction.commit().await?;
-        Ok(id.is_some())
+        Ok(exists)
     }
 
     /// Returns whether the instance has a mail account with this address.

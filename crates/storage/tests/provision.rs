@@ -96,6 +96,27 @@ async fn provision_uses_supplied_id_and_replaces_password_only_when_requested()
 }
 
 #[tokio::test]
+async fn a_repeated_removal_keeps_a_new_mail_account_at_the_same_address()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let databases = InstanceDatabases::new(directory.path().to_owned());
+    let instance = InstanceId::from_u128(12);
+    let address = "alice@example.test".parse()?;
+    let old = databases
+        .provision_mail_account(instance, None, &address, "hash-1", false)
+        .await?;
+    assert!(databases.remove_mail_account(instance, old.id).await?);
+    let new = databases
+        .provision_mail_account(instance, None, &address, "hash-2", false)
+        .await?;
+    assert_ne!(new.id, old.id);
+
+    assert!(!databases.remove_mail_account(instance, old.id).await?);
+    assert!(databases.mail_account_exists(instance, &address).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn batch_storage_usage_reads_existing_mail_accounts_in_one_call()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

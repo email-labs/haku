@@ -1,4 +1,4 @@
-/** Exercises adding, listing and verifying Domains over the management API. */
+/** Exercises adding, listing, verifying and deleting Domains over the management API. */
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
@@ -556,4 +556,123 @@ test("invalid payloads, queries and IDs are bad requests; unknown valid IDs are 
     404,
     "not-found",
   );
+});
+
+const deleteDomain = (owner: TestUser, id: DomainId) =>
+  api.request({ path: `/v1/domains/${id}`, method: "DELETE" }, owner.session);
+
+const routesOf = (name: string) =>
+  api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry
+        .select({ instanceId: domainRoutes.instanceId })
+        .from(domainRoutes)
+        .where(eq(domainRoutes.domain, name)),
+    ),
+  );
+
+test("deleting a pending or admitted Domain removes it, stops its routing and frees its name", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
+  const pending = await addDomainFor(owner, inst.id);
+  const admitted = await addDomainFor(owner, inst.id);
+  ownershipOutcomes.set(admitted.name, "passes");
+  await api.request(
+    { path: `/v1/domains/${admitted.id}/record-checks`, method: "POST" },
+    owner.session,
+  );
+  expect(await routesOf(admitted.name)).toEqual([{ instanceId: inst.id }]);
+
+  for (const domain of [pending, admitted]) {
+    const deleted = await deleteDomain(owner, domain.id);
+    expect(deleted.status).toBe(204);
+    expect(await deleted.text()).toBe("");
+    expect(await routesOf(domain.name)).toEqual([]);
+    await expectProblem(
+      await api.request({ path: `/v1/domains/${domain.id}` }, owner.session),
+      404,
+      "not-found",
+    );
+    await expectProblem(await deleteDomain(owner, domain.id), 404, "not-found");
+  }
+  expect((await listDomains(owner, inst.id)).data.map(({ id }) => id)).toEqual([
+    inst.primaryDomain.id,
+  ]);
+
+  const other = await createInstanceFor(owner, org, admitted.name);
+  expect(other.primaryDomain.id).not.toBe(admitted.id);
+});
+
+test("deleting a pending Domain leaves the Instance that has it admitted routed", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const holder = await createInstanceFor(owner, org);
+  const bystander = await createInstanceFor(owner, org);
+  const shared = newDomain();
+  const held = await addDomainFor(owner, holder.id, shared);
+  const pending = await addDomainFor(owner, bystander.id, shared);
+  ownershipOutcomes.set(outcomeKey(holder.id, shared), "passes");
+  await api.request({ path: `/v1/domains/${held.id}/record-checks`, method: "POST" }, owner.session);
+
+  expect((await deleteDomain(owner, pending.id)).status).toBe(204);
+  expect(await routesOf(shared)).toEqual([{ instanceId: holder.id }]);
+});
+
+test("the Primary Domain and an Instance's last Domain are not deleted", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
+
+  const last = await deleteDomain(owner, inst.primaryDomain.id);
+  expect(await last.clone().json()).toMatchObject({
+    title: expect.stringContaining("Delete the Instance"),
+  });
+  await expectProblem(last, 409, "domain-is-last");
+
+  const second = await addDomainFor(owner, inst.id);
+  await expectProblem(await deleteDomain(owner, inst.primaryDomain.id), 409, "domain-is-primary");
+
+  const updated = await api.request(
+    {
+      path: `/v1/instances/${inst.id}`,
+      method: "PATCH",
+      payload: { primaryDomainId: second.id },
+    },
+    owner.session,
+  );
+  expect(updated.status).toBe(200);
+  expect((await deleteDomain(owner, inst.primaryDomain.id)).status).toBe(204);
+  await expectProblem(await deleteDomain(owner, second.id), 409, "domain-is-last");
+});
+
+test("a Domain deleted while its records are checked is not admitted", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
+  const added = await addDomainFor(owner, inst.id);
+  ownershipOutcomes.set(added.name, "passes");
+  beforeCheckReply.set(added.name, async () => {
+    expect((await deleteDomain(owner, added.id)).status).toBe(204);
+  });
+  try {
+    await expectProblem(
+      await api.request(
+        { path: `/v1/domains/${added.id}/record-checks`, method: "POST" },
+        owner.session,
+      ),
+      404,
+      "not-found",
+    );
+  } finally {
+    beforeCheckReply.delete(added.name);
+  }
+  expect(await routesOf(added.name)).toEqual([]);
+});
+
+accessTests(api, "DELETE /v1/domains/{id}", async (owner) => {
+  const org = await api.createOrganization(owner);
+  const inst = await createInstanceFor(owner, org);
+  const added = await addDomainFor(owner, inst.id);
+  return { path: `/v1/domains/${added.id}`, method: "DELETE" };
 });

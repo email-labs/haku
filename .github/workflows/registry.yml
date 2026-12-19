@@ -397,10 +397,11 @@ jobs:
               )
               try:
                   with urllib.request.urlopen(request, timeout=10) as response:
-                      status = response.status
+                      status, body = response.status, response.read()
               except urllib.error.HTTPError as error:
-                  status = error.code
+                  status, body = error.code, b""
               assert status == expected, (path, status, expected)
+              return json.loads(body) if body else None
 
           assert recipient()[1].startswith(b"5.7.1")
           sql("INSERT INTO domains (name, instance_id) VALUES "
@@ -411,23 +412,28 @@ jobs:
           update("/internal/mail-accounts", {"instance_id": other_instance, **account}, 412)
           assert not (Path(os.environ["HAKU_INSTANCE_DIRECTORY"]) / f"{other_instance}.sqlite3").exists()
           # 201 rather than 200 shows that the refused requests created nothing.
-          update("/internal/mail-accounts", {"instance_id": instance, **account}, 201)
+          created = update("/internal/mail-accounts", {"instance_id": instance, **account}, 201)
           wait_for(b"2.1.5")
           with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
               smtp.ehlo("client.example")
               smtp.sendmail("sender@outside.example", address, b"Subject: Removal test\r\n\r\nHello\r\n")
-          update("/internal/mail-accounts/remove", {"address": address}, 422)
-          update("/internal/mail-accounts/remove", {"instance_id": other_instance, "address": address}, 412)
-          # 200 rather than 201 shows that the refused requests removed nothing.
+          removal = {"id": created["id"], "address": address}
+          update("/internal/mail-accounts/remove", removal, 422)
+          update("/internal/mail-accounts/remove", {"instance_id": other_instance, **removal}, 412)
+          # A late repeat of an older Mail Account's removal is acknowledged and changes nothing.
+          older = {"instance_id": instance, "id": "acct_01hzy0f2m8e9rb6w4t7kq3xv5n", "address": address}
+          update("/internal/mail-accounts/remove", older, 204)
+          # 200 rather than 201 shows that these requests removed nothing.
           update("/internal/mail-accounts", {"instance_id": instance, **account}, 200)
-          update("/internal/mail-accounts/remove", {"instance_id": instance, "address": address}, 204)
+          update("/internal/mail-accounts/remove", {"instance_id": instance, **removal}, 204)
           wait_for(b"5.1.1")
           sql(f"DELETE FROM domains WHERE name = '{domain}'")
           wait_for(b"5.7.1")
           PYTHON
 
           # Create an Organization, Instance and Mail Account through the Management API
-          # and sign in over IMAP with the generated password returned once.
+          # and sign in over IMAP with the generated password returned once. Reset the password,
+          # delete the Mail Account and create another at its address.
           bun - <<'BUN' > "$RUNNER_TEMP/api-key"
           import { Effect, Layer, Option } from "effect";
           import { authLayer, callAuth } from "./apps/api/src/auth";
@@ -488,8 +494,10 @@ jobs:
           import imaplib
           import json
           import os
+          import smtplib
           import ssl
           import subprocess
+          import time
           import urllib.error
           import urllib.request
           from pathlib import Path
@@ -507,7 +515,8 @@ jobs:
               request = urllib.request.Request(api_url + path, data=data, method=method, headers=headers)
               try:
                   with urllib.request.urlopen(request, timeout=30) as response:
-                      return response.status, json.loads(response.read())
+                      body = response.read()
+                      return response.status, json.loads(body) if body else None
               except urllib.error.HTTPError as error:
                   return error.code, json.loads(error.read())
 
@@ -529,7 +538,8 @@ jobs:
               check=True, stdout=subprocess.DEVNULL,
           )
 
-          status, created = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          status, created = api("POST", f"/v1/instances/{instance_id}/mail-accounts",
+                                {"address": address, "storageLimitBytes": "1048576"})
           assert status == 201, (status, created)
           password = created["password"]
           assert len(password) >= 32
@@ -559,9 +569,24 @@ jobs:
               except urllib.error.HTTPError as error:
                   assert error.code == expected, (error.code, expected)
 
-          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
-              imap.login(address, password)
-              assert imap.select("INBOX") == ("OK", [b"0"])
+          def inbox(password):
+              with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+                  imap.login(address, password)
+                  return imap.select("INBOX")
+
+          def wait_for(expected):
+              deadline = time.monotonic() + 10
+              while time.monotonic() < deadline:
+                  with smtplib.SMTP("127.0.0.1", 2525, timeout=4) as smtp:
+                      smtp.ehlo("client.example")
+                      smtp.mail("sender@outside.example")
+                      status, reply = smtp.rcpt(address)
+                  if reply.startswith(expected):
+                      return
+                  time.sleep(0.1)
+              raise AssertionError((expected, status, reply))
+
+          assert inbox(password) == ("OK", [b"0"])
 
           # Warm Compute's credential cache before resetting the password.
           jmap_auth(password, 200)
@@ -574,18 +599,42 @@ jobs:
 
           # Old password is refused immediately (including cached JMAP sign-in).
           jmap_auth(password, 401)
-          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
-              try:
-                  imap.login(address, password)
-                  raise SystemExit("old password was accepted over IMAP after reset")
-              except imaplib.IMAP4.error:
-                  pass
+          try:
+              inbox(password)
+              raise SystemExit("old password was accepted over IMAP after reset")
+          except imaplib.IMAP4.error:
+              pass
 
           # New password works over IMAP and JMAP.
           jmap_auth(new_password, 200)
-          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
-              imap.login(address, new_password)
-              assert imap.select("INBOX") == ("OK", [b"0"])
+          assert inbox(new_password) == ("OK", [b"0"])
+
+          wait_for(b"2.1.5")
+          with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
+              smtp.ehlo("client.example")
+              smtp.sendmail("sender@outside.example", address, b"Subject: Deletion test\r\n\r\nHello\r\n")
+          assert inbox(new_password) == ("OK", [b"1"])
+
+          status, deleted = api("DELETE", f"/v1/mail-accounts/{created['id']}")
+          assert status == 204, (status, deleted)
+          wait_for(b"5.1.1")
+          try:
+              inbox(new_password)
+              raise SystemExit("a deleted Mail Account signed in")
+          except imaplib.IMAP4.error:
+              pass
+          status, missing = api("GET", f"/v1/mail-accounts/{created['id']}")
+          assert status == 404, (status, missing)
+
+          status, replacement = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          assert status == 201, (status, replacement)
+          assert replacement["id"] != created["id"]
+          status, read = api("GET", f"/v1/mail-accounts/{replacement['id']}")
+          assert status == 200, (status, read)
+          assert read["storageQuota"]["usageBytes"] == "0"
+          assert read["storageQuota"]["limitBytes"] is None
+          assert inbox(replacement["password"]) == ("OK", [b"0"])
+          wait_for(b"2.1.5")
           PYTHON
 
           # Edge keeps delivering to a cached address while PostgreSQL is down,

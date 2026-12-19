@@ -387,7 +387,7 @@ async fn remove_mail_account(
     };
     let removed = compute
         .databases
-        .remove_mail_account(instance_id, &request.address)
+        .remove_mail_account(instance_id, request.id)
         .await
         .map_err(|cause| internal_error_caused_by("cannot remove mail account", cause))?;
     if removed {

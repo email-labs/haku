@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { Authorization, CurrentCaller } from "@haku/contract/authorization";
 import { storageQuotasGroup } from "@haku/contract/storage-quotas";
-import { InstanceId, MailAccountId, OrganizationId, UserId } from "@haku/id";
+import { DomainId, InstanceId, MailAccountId, OrganizationId, UserId } from "@haku/id";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
@@ -17,6 +17,9 @@ import {
   BadRequestError,
   BillingManagedError,
   ConflictError,
+  DomainHasMailAccountsError,
+  DomainIsLastError,
+  DomainIsPrimaryError,
   ForbiddenError,
   NotFoundError,
   ServerError,
@@ -53,6 +56,7 @@ export type MainExportIsPlain = [
   Assert<Equal<ReturnType<DomainsClient["create"]>, Promise<Domain>>>,
   Assert<Equal<ReturnType<DomainsClient["read"]>, Promise<Domain>>>,
   Assert<Equal<ReturnType<DomainsClient["checkRecords"]>, Promise<Domain>>>,
+  Assert<Equal<ReturnType<DomainsClient["delete"]>, Promise<void>>>,
   Assert<Equal<ReturnType<Client["readInstance"]>, Promise<InstanceStorageQuota>>>,
   Assert<Equal<Parameters<Client["updateInstance"]>[0]["payload"], InstanceStorageQuotaSettings>>,
   Assert<Equal<ReturnType<Client["updateInstance"]>, Promise<InstanceStorageQuota>>>,
@@ -163,6 +167,29 @@ await test("a conflict rejects with ConflictError and preserves existingId when 
     await api.close();
   }
 });
+
+for (const [name, expected] of [
+  ["domain-has-mail-accounts", DomainHasMailAccountsError],
+  ["domain-is-primary", DomainIsPrimaryError],
+  ["domain-is-last", DomainIsLastError],
+] as const) {
+  await test(`a deletion refused as ${name} rejects with ${expected.name}`, async () => {
+    const api = await answering(409, problem(name, 409));
+    try {
+      await assert.rejects(
+        managementClient(api.origin, "key").domains.delete({
+          params: { domainId: DomainId.make() },
+        }),
+        (error: unknown) =>
+          error instanceof expected &&
+          error instanceof ConflictError &&
+          error.name === expected.name,
+      );
+    } finally {
+      await api.close();
+    }
+  });
+}
 
 await test("an unreadable answer rejects with ServerError", async () => {
   const api = await answering(200, { unexpected: true });

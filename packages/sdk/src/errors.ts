@@ -31,7 +31,7 @@ export class NotFoundError extends Error {
 
 /** The request conflicts with an existing resource or the current state. */
 export class ConflictError extends Error {
-  override readonly name = "ConflictError";
+  override readonly name: string = "ConflictError";
   readonly existingId?: string;
   constructor(message: string, existingId?: string) {
     super(message);
@@ -39,6 +39,21 @@ export class ConflictError extends Error {
       this.existingId = existingId;
     }
   }
+}
+
+/** The Domain was not deleted, because Mail Accounts have addresses on it. */
+export class DomainHasMailAccountsError extends ConflictError {
+  override readonly name = "DomainHasMailAccountsError";
+}
+
+/** The Domain was not deleted, because it is primary. Make another Domain primary first. */
+export class DomainIsPrimaryError extends ConflictError {
+  override readonly name = "DomainIsPrimaryError";
+}
+
+/** The Domain was not deleted, because it is its Instance's last. Delete the Instance instead. */
+export class DomainIsLastError extends ConflictError {
+  override readonly name = "DomainIsLastError";
 }
 
 /** The API could not be reached in time, or could not reach what it depends on. Retry later. */
@@ -60,6 +75,9 @@ export type ClientFailure = {
     | "BillingManaged"
     | "NotFound"
     | "Conflict"
+    | "DomainHasMailAccounts"
+    | "DomainIsPrimary"
+    | "DomainIsLast"
     | "Unavailable"
     | "TimeoutError"
     | "HttpClientError"
@@ -92,6 +110,16 @@ function rejection(failure: ClientFailure): Error {
           ? failure.detail
           : "The request conflicts with the current state",
         typeof failure.existingId === "string" ? failure.existingId : undefined,
+      );
+    case "DomainHasMailAccounts":
+      return new DomainHasMailAccountsError("The Domain has Mail Accounts. Delete them first");
+    case "DomainIsPrimary":
+      return new DomainIsPrimaryError(
+        "The Domain is its Instance's Primary Domain. Make another Domain primary first",
+      );
+    case "DomainIsLast":
+      return new DomainIsLastError(
+        "The Domain is its Instance's last. Delete the Instance instead",
       );
     case "Unavailable":
       return new UnavailableError("The management API is unavailable");
