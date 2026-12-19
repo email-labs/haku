@@ -16,7 +16,7 @@ import { SecureRandom } from "effect/crypto";
 import { HttpClient } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
-import { ownedByCaller } from "./caller";
+import { ownedByCaller, readOwnedInstance } from "./caller";
 import {
   askCompute,
   type ComputeConfig,
@@ -204,6 +204,32 @@ export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks"
   return { records, ownership };
 });
 
+/** Saves the first or replacing Record Checks of a Domain whose row exists in `transaction`. */
+export const insertRecordChecks = (
+  transaction: Pick<Context.Service.Shape<typeof Registry>, "insert">,
+  { domain, instanceId }: DomainTarget,
+  records: readonly ComputeRecordCheck[],
+) =>
+  transaction
+    .insert(recordChecks)
+    .values(
+      records.map((record) => ({
+        domain,
+        instanceId,
+        purpose: record.purpose,
+        recordType: record.type,
+        recordName: record.name,
+        expectedValue: record.expected_value,
+        foundValue: record.found_value,
+        result: record.result,
+      })),
+    )
+    .returning({ checkedAt: recordChecks.checkedAt });
+
+/** The status of a Domain, from its row among the admitted Domains of its Instance, if any. */
+export const domainStatusOf = (admittedDomain: string | null) =>
+  admittedDomain === null ? ("pending" as const) : ("admitted" as const);
+
 const claimFilter = ({ domain, instanceId }: DomainTarget) =>
   and(eq(domainClaims.domain, domain), eq(domainClaims.instanceId, instanceId));
 
@@ -297,21 +323,7 @@ const makeDomains = (config: ComputeConfig) =>
                   eq(recordChecks.instanceId, target.instanceId),
                 ),
               );
-            const inserted = yield* transaction
-              .insert(recordChecks)
-              .values(
-                records.map((record) => ({
-                  domain: target.domain,
-                  instanceId: target.instanceId,
-                  purpose: record.purpose,
-                  recordType: record.type,
-                  recordName: record.name,
-                  expectedValue: record.expected_value,
-                  foundValue: record.found_value,
-                  result: record.result,
-                })),
-              )
-              .returning({ checkedAt: recordChecks.checkedAt });
+            const inserted = yield* insertRecordChecks(transaction, target, records);
             const checkedAt = inserted[0]?.checkedAt;
             if (checkedAt === undefined) {
               return yield* new DomainOperationFailed({
@@ -429,7 +441,8 @@ const domainAlreadyOnInstance = (existingId: DomainId) =>
     existingId,
   });
 
-const domainAlreadyAdmitted = () =>
+/** Refuses a Domain that another Instance holds. */
+export const domainAlreadyAdmitted = () =>
   new Conflict({
     detail: "This Domain is already admitted to another Instance",
   });
@@ -454,15 +467,6 @@ const decodeRequiredRecords = (rows: readonly SavedCheckRow[]) =>
       },
     })),
   );
-
-const readOwnedInstance = Effect.fn("readOwnedInstance")(function* (instanceId: InstanceId) {
-  const registry = yield* Registry;
-  const [found] = yield* registry
-    .select({ id: instances.id, primaryDomainId: instances.primaryDomainId })
-    .from(instances)
-    .where(and(eq(instances.id, instanceId), yield* ownedByCaller(instances.organizationId)));
-  return found ?? (yield* new NotFound());
-});
 
 /** Lists an Instance's Domains, oldest first, optionally filtered by exact Domain name. */
 export const listDomains = Effect.fn("listDomains")(function* (
@@ -538,7 +542,7 @@ export const listDomains = Effect.fn("listDomains")(function* (
               id: row.id,
               instanceId: row.instanceId,
               name: row.name,
-              status: row.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+              status: domainStatusOf(row.admittedDomain),
               isPrimary: owned.primaryDomainId === row.id,
               requiredRecords,
             }),
@@ -596,7 +600,7 @@ export const readDomain = Effect.fn("readDomain")(function* (id: DomainId) {
     id: found.id,
     instanceId: found.instanceId,
     name: found.name,
-    status: found.admittedDomain === null ? ("pending" as const) : ("admitted" as const),
+    status: domainStatusOf(found.admittedDomain),
     isPrimary: found.primaryDomainId === found.id,
     requiredRecords,
   };

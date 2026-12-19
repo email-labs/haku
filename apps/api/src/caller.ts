@@ -2,9 +2,9 @@
 
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { Authorization, type Caller, CurrentCaller } from "@haku/contract/authorization";
-import { Forbidden, Unauthorized } from "@haku/contract/problems";
-import { UserId } from "@haku/id";
-import { and, eq, inArray } from "drizzle-orm";
+import { Forbidden, NotFound, Unauthorized } from "@haku/contract/problems";
+import { type InstanceId, UserId } from "@haku/id";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { type AnyPgColumn, QueryBuilder } from "drizzle-orm/pg-core";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
@@ -12,7 +12,7 @@ import { HttpServerRequest } from "effect/http";
 import { Auth, callAuth, userKeyAccess } from "./auth";
 import { Registry } from "./database";
 import { operationFailed } from "./failures";
-import { apiKeys, memberships, users } from "./schema";
+import { apiKeys, instances, memberships, users } from "./schema";
 
 const queries = new QueryBuilder();
 
@@ -35,6 +35,31 @@ export const ownedByCaller = (organizationId: AnyPgColumn) =>
         );
     }
   });
+
+/**
+ * The ownership condition of Server Commands, which reach every Organization: shell access to the
+ * container authorizes them.
+ */
+export const everyOrganization = sql`true`;
+
+/** Reads an Instance that `ownership` holds for, or fails with `NotFound`. */
+export const readInstanceWhere = Effect.fn("readInstanceWhere")(function* (
+  id: InstanceId,
+  ownership: SQL,
+) {
+  const registry = yield* Registry;
+  const [found] = yield* registry
+    .select()
+    .from(instances)
+    .where(and(eq(instances.id, id), ownership));
+  return found ?? (yield* new NotFound());
+});
+
+/** Reads an Instance, or fails with `NotFound` unless the caller owns it. */
+export const readOwnedInstance = (id: InstanceId) =>
+  ownedByCaller(instances.organizationId).pipe(
+    Effect.flatMap((ownership) => readInstanceWhere(id, ownership)),
+  );
 
 const userCaller = ({ id, isAdministrator }: { id: UserId; isAdministrator: boolean }): Caller => ({
   kind: "user",

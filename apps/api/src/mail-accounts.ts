@@ -12,7 +12,8 @@ import { SecureRandom } from "effect/crypto";
 import { Base64Url } from "effect/encoding";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { ownedByCaller } from "./caller";
+import { canonicalizeAddress, canonicalizeAddressPrefix } from "./addresses";
+import { ownedByCaller, readOwnedInstance } from "./caller";
 import {
   askCompute,
   callCompute,
@@ -24,7 +25,7 @@ import { Registry } from "./database";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { domains, instances, mailAccounts, mailAccountStorageLimits } from "./schema";
-import { readStorageUsage } from "./storage-quotas";
+import { mailAccountQuota, readStorageUsage } from "./storage-quotas";
 
 type MailAccountListQuery = Schema.Struct.Type<typeof listQuery> & {
   readonly prefix?: string;
@@ -45,21 +46,6 @@ const mailAccountAlreadyExists = (existingId: MailAccountId) =>
     detail: "This Instance already has a Mail Account with this address",
     existingId,
   });
-
-const canonicalizeAddress = (rawAddress: string) => {
-  const separator = rawAddress.lastIndexOf("@");
-  const localPart = rawAddress.slice(0, separator);
-  const domain = rawAddress.slice(separator + 1).toLowerCase();
-  return { address: `${localPart}@${domain}`, domain };
-};
-
-const canonicalizePrefix = (rawPrefix: string) => {
-  const separator = rawPrefix.lastIndexOf("@");
-  if (separator === -1) {
-    return rawPrefix;
-  }
-  return rawPrefix.slice(0, separator + 1) + rawPrefix.slice(separator + 1).toLowerCase();
-};
 
 const escapeLikePattern = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 
@@ -117,36 +103,6 @@ const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(f
   ).pipe(Effect.catchTag("ComputeRefused", missingOnCompute));
   return usage;
 });
-
-const readOwnedInstance = Effect.fn("readOwnedInstanceForMailAccounts")(function* (
-  instanceId: InstanceId,
-) {
-  const registry = yield* Registry;
-  const [found] = yield* registry
-    .select({
-      id: instances.id,
-      mailAccountStorageDefaultBytes: instances.mailAccountStorageDefaultBytes,
-    })
-    .from(instances)
-    .where(and(eq(instances.id, instanceId), yield* ownedByCaller(instances.organizationId)));
-  if (found === undefined) {
-    return yield* new NotFound();
-  }
-  return found;
-});
-
-const storageQuotaOf = (
-  defaultBytes: bigint | null,
-  overrideBytes: bigint | null,
-  usageBytes: string,
-) => {
-  const limitBytes = overrideBytes?.toString() ?? null;
-  return {
-    limitBytes,
-    effectiveLimitBytes: limitBytes ?? defaultBytes?.toString() ?? null,
-    usageBytes,
-  };
-};
 
 const findExistingMailAccount = Effect.fn("findExistingMailAccount")(function* (
   instanceId: InstanceId,
@@ -225,7 +181,7 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
   const likePattern =
     query.prefix === undefined
       ? undefined
-      : `${escapeLikePattern(canonicalizePrefix(query.prefix))}%`;
+      : `${escapeLikePattern(canonicalizeAddressPrefix(query.prefix))}%`;
 
   const paged = yield* page(query, {
     key: mailAccountAddress,
@@ -281,10 +237,10 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
           instanceId: row.instanceId,
           address: row.address,
           status: "active" as const,
-          storageQuota: storageQuotaOf(
-            instance.mailAccountStorageDefaultBytes,
-            row.overrideBytes,
+          storageQuota: mailAccountQuota(
             usageBytes,
+            instance.mailAccountStorageDefaultBytes,
+            row.overrideBytes?.toString() ?? null,
           ),
         },
       ];
@@ -350,17 +306,16 @@ export const createMailAccount = Effect.fn("createMailAccount")(function* (
     beforeCommit: created ? Effect.void : provision(true),
   });
 
-  const overrideBytes =
-    payload.storageLimitBytes === undefined || payload.storageLimitBytes === null
-      ? null
-      : BigInt(payload.storageLimitBytes);
-
   return {
     id,
     instanceId,
     address,
     status: "active" as const,
-    storageQuota: storageQuotaOf(instance.mailAccountStorageDefaultBytes, overrideBytes, "0"),
+    storageQuota: mailAccountQuota(
+      "0",
+      instance.mailAccountStorageDefaultBytes,
+      payload.storageLimitBytes ?? null,
+    ),
     password: Redacted.value(password),
   };
 });
@@ -392,7 +347,11 @@ export const readMailAccount = Effect.fn("readMailAccount")(function* (
     instanceId: found.instanceId,
     address: found.address,
     status: "active" as const,
-    storageQuota: storageQuotaOf(found.defaultBytes, found.overrideBytes, usageBytes),
+    storageQuota: mailAccountQuota(
+      usageBytes,
+      found.defaultBytes,
+      found.overrideBytes?.toString() ?? null,
+    ),
   };
 });
 

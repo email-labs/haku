@@ -44,5 +44,12 @@ const authConnections = 5;
 export const promiseRegistry = (url: Redacted.Redacted<string>) =>
   Effect.acquireRelease(
     Effect.sync(() => new SQL({ url: Redacted.value(url), max: authConnections })),
-    (client) => Effect.promise(() => client.close()),
+    (client) =>
+      Effect.tryPromise(() => client.close()).pipe(
+        Effect.catchTag("UnknownError", (failure) =>
+          Effect.logWarning("Could not close the Better Auth registry connections").pipe(
+            Effect.annotateLogs({ event: "registry_close_failed", failure: failure._tag }),
+          ),
+        ),
+      ),
   ).pipe(Effect.map((client) => drizzle({ client })));

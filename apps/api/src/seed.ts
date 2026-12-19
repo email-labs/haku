@@ -6,6 +6,7 @@ import { Data, Effect, Layer, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
+import { canonicalizeAddress } from "./addresses";
 import { runCommand } from "./command";
 import { askCompute } from "./compute";
 import { registryUrl, seedConfig, seedStorageSettings } from "./config";
@@ -183,8 +184,7 @@ await runCommand(
   Effect.gen(function* () {
     const configuration = yield* seedConfig;
     const url = yield* registryUrl;
-    const separator = configuration.address.lastIndexOf("@");
-    const domain = configuration.address.slice(separator + 1).toLowerCase();
+    const { address, domain } = canonicalizeAddress(configuration.address);
 
     const instanceId = configuration.instanceId;
     const environment = yield* seedStorageSettings;
@@ -218,17 +218,16 @@ await runCommand(
         path: "/internal/mail-accounts",
         body: {
           instance_id: instanceId,
-          address: configuration.address,
+          address,
           password: Redacted.value(configuration.password),
         },
       },
       Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
     );
-    const canonicalAddress = `${configuration.address.slice(0, separator)}@${domain}`;
     yield* Registry.use((registry) =>
       registry
         .insert(mailAccounts)
-        .values({ id: result.id, instanceId, address: canonicalAddress, domain })
+        .values({ id: result.id, instanceId, address, domain })
         .onConflictDoNothing({ target: [mailAccounts.instanceId, mailAccounts.address] }),
     ).pipe(
       Effect.mapError(

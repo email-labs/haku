@@ -90,7 +90,7 @@ const organizations = organization({
         throw ownersAreFixed();
       }
     },
-    afterCreateOrganization: async ({ organization: { id: organizationId }, user }) => {
+    afterCreateOrganization: async ({ organization: { id: organizationId, createdAt }, user }) => {
       const adapter = await currentAdapter();
       const administrators = await adapter.findMany<{ id: string }>({
         model: "user",
@@ -100,7 +100,7 @@ const organizations = organization({
         if (userId !== user.id) {
           await adapter.create({
             model: "member",
-            data: { organizationId, userId, role: "owner", createdAt: new Date() },
+            data: { organizationId, userId, role: "owner", createdAt },
           });
         }
       }
