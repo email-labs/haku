@@ -53,7 +53,7 @@ mail-send = { version = "=0.7.0", default-features = false, features = ["aws_lc_
 mail-builder = { version = "0.4.4", default-features = false }
 mail-parser = { version = "1", default-features = false, features = ["full_encoding"] }
 memchr = "2"
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rustix = { version = "1.1", features = ["process"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
