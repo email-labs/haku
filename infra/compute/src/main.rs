@@ -152,7 +152,7 @@ async fn main() -> Result<()> {
         .context("Compute HTTP server failed")
 }
 
-/// Builds the HTTP routes: the control plane's, behind its secret, and Edge's, behind Edge's secret.
+/// Builds the control plane's HTTP routes, behind its secret.
 fn control_plane_routes(
     record_checks: Router<Arc<Compute>>,
     control_plane_secret: SecretString,
@@ -203,6 +203,7 @@ fn control_plane_routes(
         ))
 }
 
+/// Builds the HTTP routes: the control plane's, Edge's and Worker's, each behind its own secret.
 fn router(
     compute: Arc<Compute>,
     dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
@@ -440,6 +441,18 @@ async fn reset_mail_account_password(
 }
 
 impl Compute {
+    /// Answers `NOT_FOUND` for an Instance the platform registry does not have. An Instance that a
+    /// failed deletion left without routes still has its Mail Accounts, so routes do not matter.
+    async fn require_instance(&self, id: InstanceId) -> Result<(), StatusCode> {
+        sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
+            .bind(Text(id))
+            .fetch_optional(&self.registry)
+            .await
+            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?
+            .map(|_instance| ())
+            .ok_or(StatusCode::NOT_FOUND)
+    }
+
     /// Resolves the instance a domain is routed to in the platform registry.
     async fn route(&self, domain: &str) -> Result<Option<InstanceId>, StatusCode> {
         sqlx::query_scalar::<_, Text<InstanceId>>(
