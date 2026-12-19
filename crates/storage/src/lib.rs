@@ -233,7 +233,7 @@ impl InstanceDatabases {
     /// Removes the mail account and its database records in one transaction.
     ///
     /// Returns false if the instance has no mail account with this ID, including when its address
-    /// now belongs to a newer one.
+    /// now belongs to a newer one, or if the instance was deleted.
     ///
     /// Shared message objects remain available to other mail accounts.
     ///
@@ -245,6 +245,12 @@ impl InstanceDatabases {
         instance_id: InstanceId,
         id: MailAccountId,
     ) -> Result<bool, RemoveMailAccountError> {
+        if instance_deletion::is_marked(&self.directory, instance_id)
+            .await
+            .map_err(sqlx::Error::from)?
+        {
+            return Ok(false);
+        }
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         let exists = sqlx::query_scalar::<_, bool>(

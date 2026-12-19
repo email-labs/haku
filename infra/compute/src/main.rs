@@ -385,12 +385,11 @@ async fn remove_mail_account(
     State(compute): State<Arc<Compute>>,
     Json(request): Json<RemoveMailAccountRequest>,
 ) -> Result<StatusCode, StatusCode> {
-    let Some(instance_id) = compute
+    // An Instance deletion that failed halfway leaves mail accounts whose domains no longer route.
+    let instance_id = compute
         .authorized_route(request.address.domain(), request.instance_id)
         .await?
-    else {
-        return Ok(StatusCode::NO_CONTENT);
-    };
+        .unwrap_or(request.instance_id);
     let removed = compute
         .databases
         .remove_mail_account(instance_id, request.id)
@@ -528,7 +527,8 @@ pub(crate) mod tests {
     use haku_auth::dns::testing::FakeDns;
     use haku_contract::{
         CHECK_RECORDS_PATH, DELETE_INSTANCE_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH,
-        RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
+        RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, RemoveMailAccountRequest,
+        SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -640,6 +640,52 @@ pub(crate) mod tests {
                 post_status(address, path, Some(allowed)).await?,
                 handler_status,
                 "unexpected status from {path} for its authorized caller"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removes_a_mail_account_whose_domain_no_longer_routes() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(());
+        };
+        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
+        // The empty temporary table is visible only to this endpoint's registry connection.
+        compute.registry = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::query("CREATE TEMP TABLE domain_routes (domain text, instance_id text)")
+            .execute(&compute.registry)
+            .await?;
+        let compute = std::sync::Arc::new(compute);
+        let instance_id = haku_id::InstanceId::generate();
+        let address: haku_core::email_address::EmailAddress = "mail@example.test".parse()?;
+        let id = compute
+            .databases
+            .provision_mail_account(instance_id, None, &address, "hash", false)
+            .await?
+            .id;
+
+        for _attempt in 0..2 {
+            let request = RemoveMailAccountRequest {
+                instance_id,
+                id,
+                address: address.clone(),
+            };
+            let removed = super::remove_mail_account(
+                axum::extract::State(std::sync::Arc::clone(&compute)),
+                axum::Json(request),
+            )
+            .await;
+            assert_eq!(removed, Ok(axum::http::StatusCode::NO_CONTENT));
+            assert!(
+                !compute
+                    .databases
+                    .mail_account_exists(instance_id, &address)
+                    .await?
             );
         }
         Ok(())
