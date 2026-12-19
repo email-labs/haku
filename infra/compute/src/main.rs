@@ -40,7 +40,7 @@ use haku_contract::{
     RemoveMailAccountRequest, ResetMailAccountPasswordRequest,
 };
 use haku_id::{InstanceId, RequestId};
-use haku_storage::{InstanceDatabases, MessageStorage};
+use haku_storage::{ExistingPassword, InstanceDatabases, MessageStorage};
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgPoolOptions;
 use subtle::ConstantTimeEq;
@@ -328,32 +328,40 @@ fn authorized(headers: &HeaderMap, secret: &SecretString) -> bool {
         && bool::from(token.ct_eq(secret.expose_secret().as_bytes()))
 }
 
+/// Refuses a Mail Account password that is empty or too long to hash.
+fn require_password_length(password: &SecretString) -> Result<(), StatusCode> {
+    if (1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password.expose_secret().len()) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNPROCESSABLE_ENTITY)
+    }
+}
+
+/// Hashes a Mail Account's new password with a fresh salt, off the async threads.
+async fn hash_new_password(password: SecretString) -> Result<String, StatusCode> {
+    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
+    getrandom::fill(&mut salt).map_err(|cause| {
+        internal_error_caused_by("cannot generate a mail credential salt", cause)
+    })?;
+    tokio::task::spawn_blocking(move || hash_password(&password, &salt))
+        .await
+        .map_err(|cause| internal_error_caused_by("mail credential hashing task failed", cause))?
+        .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))
+}
+
 async fn create_mail_account(
     State(compute): State<Arc<Compute>>,
     request: Result<Json<CreateMailAccountRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateMailAccountResponse>), StatusCode> {
     // JSON rejection details can contain rejected input, including a credential.
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let password_length = request.password.expose_secret().len();
-    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password_length) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    require_password_length(&request.password)?;
     let instance_id = compute
         .authorized_route(request.address.domain(), request.instance_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
-    getrandom::fill(&mut salt).map_err(|cause| {
-        internal_error_caused_by("cannot generate a mail credential salt", cause)
-    })?;
-    let password_hash =
-        tokio::task::spawn_blocking(move || hash_password(&request.password, &salt))
-            .await
-            .map_err(|cause| {
-                internal_error_caused_by("mail credential hashing task failed", cause)
-            })?
-            .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
+    let password_hash = hash_new_password(request.password).await?;
     let outcome = compute
         .databases
         .provision_mail_account(
@@ -361,7 +369,11 @@ async fn create_mail_account(
             request.id,
             &request.address,
             &password_hash,
-            request.replace_password,
+            if request.replace_password {
+                ExistingPassword::Replace
+            } else {
+                ExistingPassword::Keep
+            },
         )
         .await
         .map_err(|cause| internal_error_caused_by("cannot store mail account", cause))?;
@@ -408,26 +420,13 @@ async fn reset_mail_account_password(
 ) -> Result<StatusCode, StatusCode> {
     // JSON rejection details can contain rejected input, including a credential.
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let password_length = request.password.expose_secret().len();
-    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password_length) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    require_password_length(&request.password)?;
     let instance_id = compute
         .authorized_route(request.address.domain(), request.instance_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
-    getrandom::fill(&mut salt).map_err(|cause| {
-        internal_error_caused_by("cannot generate a mail credential salt", cause)
-    })?;
-    let password_hash =
-        tokio::task::spawn_blocking(move || hash_password(&request.password, &salt))
-            .await
-            .map_err(|cause| {
-                internal_error_caused_by("mail credential hashing task failed", cause)
-            })?
-            .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
+    let password_hash = hash_new_password(request.password).await?;
     let updated = compute
         .databases
         .reset_mail_account_password(instance_id, request.id, &password_hash)
@@ -678,7 +677,13 @@ pub(crate) mod tests {
         let address: haku_core::email_address::EmailAddress = "mail@example.test".parse()?;
         let id = compute
             .databases
-            .provision_mail_account(instance_id, None, &address, "hash", false)
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?
             .id;
 

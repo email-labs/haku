@@ -84,6 +84,15 @@ pub struct DeleteInstanceError(#[from] std::io::Error);
 #[error("could not read the mail account")]
 pub struct ReadMailAccountError(#[from] sqlx::Error);
 
+/// What provisioning does with the password of a Mail Account that already has the address.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ExistingPassword {
+    /// Its password stays as it is.
+    Keep,
+    /// The given password replaces it.
+    Replace,
+}
+
 /// Outcome of provisioning a Mail Account in an Instance Database.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct CreatedMailAccount {
@@ -108,26 +117,8 @@ impl InstanceDatabases {
 
     /// Migrates the instance database and inserts a mail account with its INBOX if it is absent.
     ///
-    /// An existing mail account retains its credential and returns false.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the database cannot be opened, migrated or written.
-    pub async fn create_mail_account(
-        &self,
-        instance_id: InstanceId,
-        address: &EmailAddress,
-        password_hash: &str,
-    ) -> Result<bool, CreateMailAccountError> {
-        self.provision_mail_account(instance_id, None, address, password_hash, false)
-            .await
-            .map(|outcome| outcome.created)
-    }
-
-    /// Migrates the instance database and inserts a mail account with its INBOX if it is absent.
-    ///
     /// When `id` is provided, a newly inserted row uses that ID. When the address already exists,
-    /// its ID is returned and its password hash is updated only when `replace_password` is true.
+    /// its ID is returned and `existing_password` decides what happens to its password hash.
     ///
     /// # Errors
     ///
@@ -138,7 +129,7 @@ impl InstanceDatabases {
         id: Option<MailAccountId>,
         address: &EmailAddress,
         password_hash: &str,
-        replace_password: bool,
+        existing_password: ExistingPassword,
     ) -> Result<CreatedMailAccount, CreateMailAccountError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
@@ -180,7 +171,7 @@ impl InstanceDatabases {
             .execute(&mut *transaction)
             .await?;
             candidate_id
-        } else if replace_password {
+        } else if existing_password == ExistingPassword::Replace {
             sqlx::query_scalar::<_, Text<MailAccountId>>(
                 "UPDATE mail_accounts SET password_hash = ? WHERE address = ? RETURNING id",
             )

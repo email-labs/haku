@@ -301,7 +301,13 @@ mod tests {
         let address: EmailAddress = "mail@example.test".parse()?;
         compute
             .databases
-            .provision_mail_account(instance_id, None, &address, "hash", false)
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let compute = std::sync::Arc::new(compute);
 

@@ -8,7 +8,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use haku_contract::{PrepareTestSendRequest, ReleaseTestSendRequest, TestSendErrorResponse};
+use haku_contract::{
+    PrepareTestSendRequest, PrepareTestSendResponse, ReleaseTestSendRequest, TestSendErrorResponse,
+};
 use haku_core::submission::SubmissionRejection;
 use haku_id::TestSendId;
 use haku_jobs::test_send::{
@@ -76,12 +78,12 @@ pub(crate) async fn prepare(
     match queue(&compute, request).await {
         Ok(None) => Ok((
             StatusCode::ACCEPTED,
-            Json(ReleaseTestSendRequest { test_id }),
+            Json(PrepareTestSendResponse { test_id }),
         )
             .into_response()),
         Ok(Some(test_id)) => Ok((
             StatusCode::CONFLICT,
-            Json(ReleaseTestSendRequest { test_id }),
+            Json(PrepareTestSendResponse { test_id }),
         )
             .into_response()),
         Err(refusal) => Err(refusal),
@@ -255,7 +257,13 @@ mod tests {
         let from: haku_core::email_address::EmailAddress = format!("sender@{domain}").parse()?;
         compute
             .databases
-            .create_mail_account(instance, &from, "hash")
+            .provision_mail_account(
+                instance,
+                None,
+                &from,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let selector = NewSelector {
             name: "mail".to_owned(),

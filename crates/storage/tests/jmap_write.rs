@@ -51,7 +51,13 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
     let databases = InstanceDatabases::new(directory.path().to_owned());
     let addr = address("user");
     databases
-        .create_mail_account(instance(1), &addr, "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &addr,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance(1), &addr)
@@ -576,7 +582,13 @@ async fn jmap_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> Te
     let databases = InstanceDatabases::new(directory.path().to_owned());
     let addr = address("user");
     databases
-        .create_mail_account(instance(1), &addr, "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &addr,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let mail_account_id = databases
         .mail_account_credential(instance(1), &addr)

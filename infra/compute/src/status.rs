@@ -189,7 +189,13 @@ mod tests {
             let address: EmailAddress = ADDRESS.parse()?;
             compute
                 .databases
-                .create_mail_account(instance, &address, "hash")
+                .provision_mail_account(
+                    instance,
+                    None,
+                    &address,
+                    "hash",
+                    haku_storage::ExistingPassword::Keep,
+                )
                 .await?;
             let mail_account = compute
                 .databases

@@ -20,7 +20,13 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
     let instance = InstanceId::from_u128(1);
     let sender = "sender@example.test".parse()?;
     databases
-        .create_mail_account(instance, &sender, "test-password-hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &sender,
+            "test-password-hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance, &sender)
@@ -127,7 +133,13 @@ async fn accepted_submission() -> Result<Accepted, Box<dyn std::error::Error>> {
     let instance = InstanceId::from_u128(1);
     let sender = "sender@example.test".parse()?;
     databases
-        .create_mail_account(instance, &sender, "test-password-hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &sender,
+            "test-password-hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance, &sender)

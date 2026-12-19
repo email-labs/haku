@@ -49,7 +49,13 @@ async fn setup() -> Result<
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(1), &address(), "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance(1), &address())

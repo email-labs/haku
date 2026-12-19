@@ -383,7 +383,13 @@ pub(crate) mod tests {
         let email: EmailAddress = address.parse()?;
         compute
             .databases
-            .create_mail_account(instance(), &email, "hash")
+            .provision_mail_account(
+                instance(),
+                None,
+                &email,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let credential = compute
             .databases
@@ -961,7 +967,13 @@ pub(crate) mod tests {
             let instance = INSTANCE;
             compute
                 .databases
-                .create_mail_account(instance, address, "hash")
+                .provision_mail_account(
+                    instance,
+                    None,
+                    address,
+                    "hash",
+                    haku_storage::ExistingPassword::Keep,
+                )
                 .await?;
             let bytes = b"Subject: quota test\r\n\r\nBody\r\n";
             let message = haku_storage::MessageDelivery {
