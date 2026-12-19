@@ -27,6 +27,7 @@ use axum::{
 use base64::Engine;
 use haku_contract::{JMAP_BASIC_CHALLENGE, JMAP_ORIGIN_HEADER, MAIL_AUTHORIZATION_HEADER};
 use haku_core::{email_address::EmailAddress, storage_quota::StorageQuotaScope};
+use haku_id::{InstanceId, MailAccountId};
 use haku_protocol::jmap::{
     Limits,
     email::{part_content, split_blob_id},
@@ -34,7 +35,7 @@ use haku_protocol::jmap::{
     session::Session,
     set::SetError,
 };
-use haku_storage::{InstanceId, MailAccountCredential, MailAccountId, MessageObjectKey};
+use haku_storage::{MailAccountCredential, MessageObjectKey};
 use http_body_util::LengthLimitError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -78,7 +79,7 @@ pub(crate) async fn session(
     let session = Session {
         origin,
         username: signed_in.address.as_str(),
-        account_id: signed_in.mail_account_id.as_str(),
+        account_id: &signed_in.mail_account_id.to_string(),
         limits: &LIMITS,
     };
     Ok(no_store(Json(session.to_json()).into_response()))
@@ -149,7 +150,7 @@ async fn api_for(
     let session_state = Session {
         origin: "",
         username: signed_in.address.as_str(),
-        account_id: signed_in.mail_account_id.as_str(),
+        account_id: &signed_in.mail_account_id.to_string(),
         limits: &LIMITS,
     }
     .state();
@@ -172,7 +173,7 @@ pub(crate) async fn download(
 ) -> Result<Response, Response> {
     let signed_in = sign_in(&compute, &headers).await?;
     let not_found = || StatusCode::NOT_FOUND.into_response();
-    if account_id != signed_in.mail_account_id.as_str() {
+    if account_id != signed_in.mail_account_id.to_string() {
         return Err(not_found());
     }
     let (message_blob, part) = split_blob_id(&blob_id);
@@ -241,7 +242,7 @@ pub(crate) async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Response> {
-    if account_id != signed_in.mail_account_id.as_str() {
+    if account_id != signed_in.mail_account_id.to_string() {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     let _permit = compute
@@ -319,7 +320,7 @@ pub(crate) async fn upload(
     let response = (
         StatusCode::CREATED,
         Json(serde_json::json!({
-            "accountId": signed_in.mail_account_id.as_str(),
+            "accountId": signed_in.mail_account_id,
             "blobId": key.as_str(),
             "type": media_type,
             "size": size,
@@ -503,7 +504,7 @@ async fn verify_jmap_password(
     // Re-read the credential on every request: deletion, replacement, and password
     // changes must take effect even while a successful verification is cached.
     let fingerprint = credential.map(|(instance_id, credential)| {
-        let mail_account_key = format!("{instance_id}:{}", credential.id.as_str());
+        let mail_account_key = format!("{instance_id}:{}", credential.id);
         compute
             .credential_cache
             .fingerprint(&mail_account_key, &hash, password.expose_secret())
@@ -558,7 +559,8 @@ mod tests {
     };
     use haku_contract::MAIL_AUTHORIZATION_HEADER;
     use haku_core::email_address::EmailAddress;
-    use haku_storage::{InstanceDatabases, InstanceId, MessageStorage};
+    use haku_id::InstanceId;
+    use haku_storage::{InstanceDatabases, MessageStorage};
     use secrecy::ExposeSecret;
     use serde_json::Value;
     use sqlx::postgres::PgPoolOptions;
@@ -586,8 +588,8 @@ mod tests {
             let databases = InstanceDatabases::new(dir.path().join("instances"));
             tokio::fs::create_dir_all(dir.path().join("instances")).await?;
             let message_storage = MessageStorage::new(dir.path().join("messages"));
-            let inst1 = InstanceId::from(uuid::Uuid::from_u128(101));
-            let inst2 = InstanceId::from(uuid::Uuid::from_u128(202));
+            let inst1 = InstanceId::from_u128(101);
+            let inst2 = InstanceId::from_u128(202);
             let mail_account_one =
                 create_mail_account(&databases, inst1, "one@example.test").await?;
             let mail_account_two =
@@ -633,7 +635,13 @@ mod tests {
     ) -> anyhow::Result<SignedIn> {
         let address: EmailAddress = raw_address.parse()?;
         databases
-            .create_mail_account(instance_id, &address, "hash")
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let credential = databases
             .mail_account_credential(instance_id, &address)
@@ -694,7 +702,7 @@ mod tests {
     ) -> tokio::task::JoinHandle<Result<Response, Response>> {
         let compute = Arc::clone(compute);
         let signed_in = signed_in.clone();
-        let account_id = signed_in.mail_account_id.as_str().to_owned();
+        let account_id = signed_in.mail_account_id.to_string();
         tokio::spawn(async move {
             upload(
                 State(compute),
@@ -834,7 +842,7 @@ mod tests {
 
         let upload_res = upload(
             State(Arc::clone(&harness.compute)),
-            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            Path(harness.mail_account_one.mail_account_id.to_string()),
             harness.mail_account_one.clone(),
             HeaderMap::new(),
             Body::from("upload ok"),
@@ -930,7 +938,7 @@ mod tests {
     async fn uploads_over_the_instance_storage_quota_are_refused_with_over_quota()
     -> anyhow::Result<()> {
         let harness = TestHarness::new().await?;
-        let account_id = harness.mail_account_one.mail_account_id.as_str();
+        let account_id = harness.mail_account_one.mail_account_id.to_string();
         let upload_with_limits =
             async |body: &'static str, limits: haku_core::storage_quota::StorageLimits| {
                 harness.compute.storage_quotas.set_limits(
@@ -941,7 +949,7 @@ mod tests {
                 Ok::<_, anyhow::Error>(
                     upload(
                         State(Arc::clone(&harness.compute)),
-                        Path(account_id.to_owned()),
+                        Path(account_id.clone()),
                         harness.mail_account_one.clone(),
                         HeaderMap::new(),
                         Body::from(body),
@@ -1007,7 +1015,7 @@ mod tests {
 
         let overflow = upload(
             State(Arc::clone(&harness.compute)),
-            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            Path(harness.mail_account_one.mail_account_id.to_string()),
             harness.mail_account_one.clone(),
             HeaderMap::new(),
             Body::from("excess"),
@@ -1032,7 +1040,7 @@ mod tests {
         for other in [&harness.mail_account_two, &harness.other_instance] {
             let res = upload(
                 State(Arc::clone(&harness.compute)),
-                Path(other.mail_account_id.as_str().to_owned()),
+                Path(other.mail_account_id.to_string()),
                 other.clone(),
                 HeaderMap::new(),
                 Body::from("isolated upload"),
@@ -1066,7 +1074,7 @@ mod tests {
         );
         let oversized = upload(
             State(Arc::clone(&harness.compute)),
-            Path(harness.mail_account_one.mail_account_id.as_str().to_owned()),
+            Path(harness.mail_account_one.mail_account_id.to_string()),
             harness.mail_account_one.clone(),
             oversized_headers,
             Body::empty(),

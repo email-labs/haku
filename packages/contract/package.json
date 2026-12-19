@@ -4,6 +4,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./authorization": "./src/authorization.ts",
+    "./domains": "./src/domains.ts",
+    "./instances": "./src/instances.ts",
+    "./lists": "./src/lists.ts",
+    "./mail-accounts": "./src/mail-accounts.ts",
+    "./management-api": "./src/management-api.ts",
+    "./organizations": "./src/organizations.ts",
+    "./problems": "./src/problems.ts",
     "./storage-quotas": "./src/storage-quotas.ts"
   },
   "scripts": {
@@ -14,6 +22,7 @@
     "lint": "oxlint --type-aware src scripts"
   },
   "dependencies": {
+    "@haku/id": "workspace:*",
     "effect": "4.2.0"
   },
   "devDependencies": {

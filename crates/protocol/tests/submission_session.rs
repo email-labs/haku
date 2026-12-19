@@ -142,7 +142,7 @@ fn data_waits_for_durable_acceptance_and_closes_on_unknown_commit() {
     sign_in(&mut session);
     for outcome in [
         SubmissionOutcome::Accepted(
-            "01234567-89ab-cdef-0123-456789abcdef"
+            "sub_014d2pf2dbsqqj0d5p6e4tqvff"
                 .parse()
                 .expect("valid Submission ID"),
         ),
@@ -160,7 +160,7 @@ fn data_waits_for_durable_acceptance_and_closes_on_unknown_commit() {
         match outcome {
             SubmissionOutcome::Accepted(_) => assert_eq!(
                 reply(&mut session, ""),
-                "250 2.0.0 OK queued as 01234567-89ab-cdef-0123-456789abcdef\r\n",
+                "250 2.0.0 OK queued as sub_014d2pf2dbsqqj0d5p6e4tqvff\r\n",
             ),
             SubmissionOutcome::Unknown => {
                 assert_eq!(exchange(&mut session, "NOOP\r\n"), [Event::Close]);

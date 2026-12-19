@@ -1,9 +1,10 @@
 //! Exercises Test Send claims and activation against PostgreSQL.
 
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, TestSendId, WorkerId};
 use haku_jobs::test_send::{
     CredentialFingerprint, DEFAULT_INSTANCE_CLAIM_LIMIT, StartOutcome, TestOutcome, TestQueue,
 };
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, types::Text};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -22,18 +23,21 @@ async fn submission_completion_requires_handoff_and_releases_the_object_with_a_t
     let Some(fixture) = Fixture::new().await? else {
         return Ok(());
     };
-    let id = Uuid::new_v4();
+    let submission = SubmissionId::generate();
+    let id = JobId::for_submission(submission);
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            outbox_version, message_object, message_size, envelope_sender,
                            recipients, expires_at)
-         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 7, 'object', 12,
+         VALUES ($1, $2, $3, $4, $5, 7, 'object', 12,
                  'from@jobs.example.test', jsonb_build_object('addresses', jsonb_build_array('one@example.net', 'two@example.net')),
                  clock_timestamp() + interval '15 minutes')",
     )
-    .bind(id)
-    .bind(fixture.instance)
+    .bind(Text(id))
+    .bind(Text(fixture.instance))
     .bind(&fixture.domain)
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(&fixture.registry)
     .await?;
     let queue = DeliveryQueue::new(
@@ -56,7 +60,7 @@ async fn submission_completion_requires_handoff_and_releases_the_object_with_a_t
         HandoffRecord::Denied
     );
     sqlx::query("UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE job_id = $1")
-        .bind(id)
+        .bind(Text(id))
         .execute(&fixture.registry)
         .await?;
     assert!(matches!(
@@ -74,7 +78,7 @@ async fn submission_completion_requires_handoff_and_releases_the_object_with_a_t
                 j.recipients #>> '{progress,1,outcome}'
          FROM jobs j JOIN completed_jobs c USING (job_id) WHERE j.job_id = $1",
     )
-    .bind(id)
+    .bind(Text(id))
     .fetch_one(&fixture.registry)
     .await?;
     assert_eq!(
@@ -250,16 +254,19 @@ async fn checkpoint_after_expiry_can_activate_if_the_claim_was_not_recovered() -
         fixture.result().await?,
         ("passed".to_owned(), true, false, None)
     );
-    let activation: (i64, i64, String, Uuid, bool) = sqlx::query_as(
+    let activation: (i64, i64, String, Text<WorkerId>, bool) = sqlx::query_as(
         "SELECT activation_generation, verified_generation, verified_status::text,
                 verified_worker_id, verified_at IS NOT NULL
          FROM sending_activations WHERE domain = $1 AND instance_id = $2",
     )
     .bind(&fixture.domain)
-    .bind(fixture.instance)
+    .bind(Text(fixture.instance))
     .fetch_one(&fixture.registry)
     .await?;
-    assert_eq!(activation, (1, 1, "ready".to_owned(), fixture.worker, true));
+    assert_eq!(
+        activation,
+        (1, 1, "ready".to_owned(), Text(fixture.worker), true)
+    );
     fixture.cleanup().await
 }
 
@@ -293,7 +300,7 @@ async fn credential_or_generation_changes_prevent_activation() -> Result<()> {
                  VALUES ($1, $2, 'existing', 'external_smtp', '{}', 'digest', 'salt', 1)",
             )
             .bind(&fixture.domain)
-            .bind(fixture.instance)
+            .bind(Text(fixture.instance))
             .execute(&fixture.registry)
             .await?;
         }
@@ -321,14 +328,14 @@ async fn an_instance_being_claimed_elsewhere_does_not_hold_up_the_others() -> Re
         fixture.worker,
         DEFAULT_INSTANCE_CLAIM_LIMIT,
     );
-    let later = Uuid::new_v4();
+    let later = TestSendId::generate();
     fixture
         .insert_test(later, fixture.other_instance, "other.example.test")
         .await?;
     // Another claim allocator holds the Instance whose Test Send is due first.
     let mut allocator = fixture.registry.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 147))")
-        .bind(fixture.instance)
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 147))")
+        .bind(Text(fixture.instance))
         .execute(&mut *allocator)
         .await?;
 
@@ -347,10 +354,10 @@ async fn an_instance_being_claimed_elsewhere_does_not_hold_up_the_others() -> Re
 
 struct Fixture {
     registry: PgPool,
-    instance: Uuid,
-    other_instance: Uuid,
-    worker: Uuid,
-    test_id: Uuid,
+    instance: InstanceId,
+    other_instance: InstanceId,
+    worker: WorkerId,
+    test_id: TestSendId,
     domain: String,
 }
 
@@ -385,17 +392,17 @@ impl Fixture {
             .await?;
         }
         sqlx::query(
-            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
+            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS text LANGUAGE sql
              AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$",
         )
         .execute(&scoped)
         .await?;
         let fixture = Self {
             registry: scoped,
-            instance: Uuid::new_v4(),
-            other_instance: Uuid::new_v4(),
-            worker: Uuid::new_v4(),
-            test_id: Uuid::new_v4(),
+            instance: InstanceId::generate(),
+            other_instance: InstanceId::generate(),
+            worker: WorkerId::generate(),
+            test_id: TestSendId::generate(),
             domain: "jobs.example.test".to_owned(),
         };
         fixture.insert_job().await?;
@@ -403,9 +410,11 @@ impl Fixture {
     }
 
     async fn insert_job(&self) -> Result<()> {
-        sqlx::query("INSERT INTO instances (id) VALUES ($1), ($2)")
-            .bind(self.instance)
-            .bind(self.other_instance)
+        sqlx::query(
+            "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000'), ($2, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
+        )
+            .bind(Text(self.instance))
+            .bind(Text(self.other_instance))
             .execute(&self.registry)
             .await?;
         sqlx::query(
@@ -413,7 +422,7 @@ impl Fixture {
              VALUES (jsonb_build_object('provider', $1::jsonb), '{}', $2, clock_timestamp())",
         )
         .bind(SETTINGS)
-        .bind(self.worker)
+        .bind(Text(self.worker))
         .execute(&self.registry)
         .await?;
         self.insert_test(self.test_id, self.instance, &self.domain)
@@ -421,10 +430,15 @@ impl Fixture {
     }
 
     /// Queues a Test Send of a Domain that the Instance owns.
-    async fn insert_test(&self, test_id: Uuid, instance: Uuid, domain: &str) -> Result<()> {
+    async fn insert_test(
+        &self,
+        test_id: TestSendId,
+        instance: InstanceId,
+        domain: &str,
+    ) -> Result<()> {
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
             .bind(domain)
-            .bind(instance)
+            .bind(Text(instance))
             .execute(&self.registry)
             .await?;
         sqlx::query(
@@ -432,24 +446,25 @@ impl Fixture {
                                             connection_kind, connection_settings)
              VALUES ($1, $2, $3, 'provider', 'external_smtp', $4::jsonb)",
         )
-        .bind(test_id)
+        .bind(Text(test_id))
         .bind(domain)
-        .bind(instance)
+        .bind(Text(instance))
         .bind(SETTINGS)
         .execute(&self.registry)
         .await?;
         sqlx::query(
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, test_id, message_object,
                                message_size, envelope_sender, recipients, expires_at)
-             VALUES ($1, $2, $3, 'synthetic', $1, 'object', 12, 'from@jobs.example.test',
+             VALUES ($1, $2, $3, $4, $5, 'object', 12, 'from@jobs.example.test',
                      '[\"one@example.net\"]', clock_timestamp() + interval '15 minutes')",
-        ).bind(test_id).bind(instance).bind(domain).execute(&self.registry).await?;
+        ).bind(Text(JobId::generate())).bind(Text(instance)).bind(domain)
+        .bind(Text(MailAccountId::generate())).bind(Text(test_id)).execute(&self.registry).await?;
         Ok(())
     }
 
     async fn move_domain(&self) -> Result<()> {
         sqlx::query("UPDATE domains SET instance_id = $1 WHERE name = $2")
-            .bind(self.other_instance)
+            .bind(Text(self.other_instance))
             .bind(&self.domain)
             .execute(&self.registry)
             .await?;
@@ -460,14 +475,14 @@ impl Fixture {
         Ok(sqlx::query_as(
             "SELECT state::text, failure_reason FROM test_send_results WHERE test_id = $1",
         )
-        .bind(self.test_id)
+        .bind(Text(self.test_id))
         .fetch_one(&self.registry)
         .await?)
     }
 
     async fn expire_claim(&self) -> Result<()> {
-        sqlx::query("UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE job_id = $1")
-            .bind(self.test_id)
+        sqlx::query("UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE test_id = $1")
+            .bind(Text(self.test_id))
             .execute(&self.registry)
             .await?;
         Ok(())
@@ -486,7 +501,7 @@ impl Fixture {
             "SELECT state::text, activated, delivery_uncertain, activation_failure_reason
              FROM test_send_results WHERE test_id = $1",
         )
-        .bind(self.test_id)
+        .bind(Text(self.test_id))
         .fetch_one(&self.registry)
         .await?)
     }

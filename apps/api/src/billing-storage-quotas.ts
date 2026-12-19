@@ -5,14 +5,15 @@ import {
   billingStorageQuotaApi,
   billingStorageQuotaRequest,
 } from "./billing-storage-quotas-contract";
+import { NotFound } from "@haku/contract/problems";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Redacted } from "effect";
-import { HttpApiBuilder, HttpApiError } from "effect/http-api";
+import { HttpApiBuilder } from "effect/http-api";
 
 import { bearerCheck } from "./authorization";
 import { Registry } from "./database";
+import { operationFailed } from "./failures";
 import { instances } from "./schema";
-import { storageQuotaOperationFailed } from "./storage-quotas";
 
 type BillingRequest = typeof billingStorageQuotaRequest.Type;
 
@@ -31,7 +32,7 @@ const execute = Effect.fn("executeBillingStorageQuotaRequest")(function* (reques
     .where(eq(instances.id, request.instanceId))
     .returning({ id: instances.id });
   if (updated.length === 0) {
-    return yield* new HttpApiError.NotFound();
+    return yield* new NotFound();
   }
   return { updated: true } as const;
 });
@@ -44,7 +45,7 @@ export const billingStorageQuotaHandlers = HttpApiBuilder.group(
     handlers.handle("manage", ({ payload }) =>
       execute(payload).pipe(
         Effect.catchTags({
-          EffectDrizzleQueryError: storageQuotaOperationFailed,
+          EffectDrizzleQueryError: operationFailed,
         }),
       ),
     ),

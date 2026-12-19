@@ -90,7 +90,7 @@ impl SubmissionDelivery {
         let span = tracing::info_span!(
             "submission_delivery",
             job_id = %claim.job_id,
-            submission_id = %claim.job_id,
+            submission_id = %claim.submission_id,
             instance_id = %claim.instance_id,
             claim_generation = claim.generation,
             attempt_id = %claim.attempt_id(),
@@ -186,7 +186,7 @@ impl SubmissionDelivery {
                 let adapter = relay.attempt(
                     &destination,
                     Correlation {
-                        submission_id: claim.job_id.to_string(),
+                        submission_id: claim.submission_id.to_string(),
                         job_id: claim.job_id.to_string(),
                         attempt_id: claim.attempt_id().to_string(),
                     },
@@ -259,7 +259,7 @@ impl SubmissionDelivery {
         ) else {
             return failed(ReplyStage::Data, "invalid_message_object_reference");
         };
-        let path = self.storage.object_path(claim.instance_id.into(), &key);
+        let path = self.storage.object_path(claim.instance_id, &key);
         let Ok(mut message) = tokio::fs::File::open(path).await else {
             return failed(ReplyStage::Data, "message_object_unavailable");
         };
@@ -388,7 +388,7 @@ fn log_takeover(job: RecoveredJob) {
     let _span = tracing::info_span!(
         "submission_delivery",
         job_id = %job.job_id,
-        submission_id = %job.job_id,
+        submission_id = %job.submission_id,
         instance_id = %job.instance_id,
         claim_generation = job.claim_generation,
         attempt_id = job.attempt_id.map(tracing::field::display),
@@ -424,7 +424,7 @@ pub(crate) async fn expire(queue: &DeliveryQueue<'_>) {
         let _span = tracing::info_span!(
             "submission_delivery",
             job_id = %job.job_id,
-            submission_id = %job.job_id,
+            submission_id = %job.submission_id,
             instance_id = %job.instance_id,
         )
         .entered();

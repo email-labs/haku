@@ -6,8 +6,10 @@ use haku_core::{
     imap::{MailboxContents, MailboxMessage},
     message::Uid,
 };
+use haku_id::{InstanceId, MailAccountId, MailboxId};
+use sqlx::types::Text;
 
-use crate::{InstanceDatabases, InstanceId, MailAccountId, MessageObjectKey};
+use crate::{InstanceDatabases, MessageObjectKey};
 
 /// A mailbox could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +32,7 @@ impl InstanceDatabases {
             "SELECT name FROM mailboxes WHERE mail_account_id = ?
              ORDER BY role IS NOT 'inbox', name",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_all(&mut connection)
         .await?;
         Ok(names)
@@ -49,13 +51,13 @@ impl InstanceDatabases {
     ) -> Result<Option<MailboxContents>, ReadMailboxError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = sqlx::Connection::begin(&mut connection).await?;
-        let Some((id, uid_validity, uid_next, change_counter)) =
-            sqlx::query_as::<_, (String, i64, i64, i64)>(
+        let Some((Text(id), uid_validity, uid_next, change_counter)) =
+            sqlx::query_as::<_, (Text<MailboxId>, i64, i64, i64)>(
                 "SELECT b.id, b.uid_validity, b.uid_next, a.change_counter
              FROM mailboxes b JOIN mail_accounts a ON a.id = b.mail_account_id
              WHERE b.mail_account_id = ? AND b.name = ?",
             )
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .bind(name)
             .fetch_optional(&mut *transaction)
             .await?
@@ -69,7 +71,7 @@ impl InstanceDatabases {
              FROM mailbox_messages mm JOIN messages m ON m.id = mm.message_id
              WHERE mm.mailbox_id = ? ORDER BY mm.uid",
         )
-        .bind(&id)
+        .bind(Text(id))
         .fetch_all(&mut *transaction)
         .await?;
         let keyword_rows = sqlx::query_as::<_, (String, String)>(
@@ -79,7 +81,7 @@ impl InstanceDatabases {
              WHERE mm.mailbox_id = ?
              ORDER BY mk.keyword",
         )
-        .bind(&id)
+        .bind(Text(id))
         .fetch_all(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -124,7 +126,7 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        mailbox_id: &str,
+        mailbox_id: MailboxId,
         uid: Uid,
     ) -> Result<Option<MessageObjectKey>, ReadMailboxError> {
         let mut connection = self.open(instance_id).await?;
@@ -135,8 +137,8 @@ impl InstanceDatabases {
              JOIN messages m ON m.id = mm.message_id
              WHERE b.mail_account_id = ? AND mm.mailbox_id = ? AND mm.uid = ?",
         )
-        .bind(mail_account_id.as_str())
-        .bind(mailbox_id)
+        .bind(Text(mail_account_id))
+        .bind(Text(mailbox_id))
         .bind(i64::from(uid.get()))
         .fetch_optional(&mut connection)
         .await?;
@@ -155,7 +157,7 @@ fn invalid() -> sqlx::Error {
 /// `last_uid_validity` was read.
 pub(crate) async fn next_uid_validity(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &str,
+    mail_account_id: &MailAccountId,
     last_uid_validity: &mut i64,
 ) -> Result<Option<i64>, sqlx::Error> {
     let now = sqlx::query_scalar::<_, i64>("SELECT unixepoch()")
@@ -167,7 +169,7 @@ pub(crate) async fn next_uid_validity(
          WHERE id = ? AND last_uid_validity = ?",
     )
     .bind(next)
-    .bind(mail_account_id)
+    .bind(Text(mail_account_id))
     .bind(*last_uid_validity)
     .execute(&mut **transaction)
     .await?;

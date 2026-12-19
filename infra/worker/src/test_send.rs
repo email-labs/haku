@@ -4,11 +4,12 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
-use haku_contract::{RELEASE_TEST_SEND_PATH, TEST_SEND_DIRECTORY, TestSendId};
+use haku_contract::{RELEASE_TEST_SEND_PATH, ReleaseTestSendRequest, TEST_SEND_DIRECTORY};
 use haku_core::email_address::EmailAddress;
 use haku_delivery::{
     BatchOutcome, DeliveryAdapter, DeliveryBatch, RecipientOutcome, relay::Correlation,
 };
+use haku_id::WorkerId;
 use haku_jobs::{
     authority::ClaimAuthority,
     test_send::{
@@ -45,7 +46,7 @@ const CREDENTIAL_SALT_LENGTH: usize = 16;
 
 pub(crate) struct Worker {
     registry: PgPool,
-    id: Uuid,
+    id: WorkerId,
     config: Config,
     storage: MessageStorage,
     pub(crate) submissions: SubmissionDelivery,
@@ -57,7 +58,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         registry: PgPool,
-        id: Uuid,
+        id: WorkerId,
         config: Config,
         verifier: haku_jobs::activation::ActivationVerifier,
     ) -> Result<Arc<Self>> {
@@ -197,7 +198,7 @@ impl Worker {
             test_id = %claim.test_id,
             instance_id = %claim.instance_id,
             claim_generation = claim.generation,
-            attempt_id = %claim.test_id,
+            attempt_id = %claim.attempt_id,
             destination_domain = claim.recipients.first().and_then(|address| address.parse::<EmailAddress>().ok()).map(|address| address.domain().to_owned()),
         );
         async {
@@ -278,7 +279,7 @@ impl Worker {
                     Correlation {
                         submission_id: claim.test_id.to_string(),
                         job_id: claim.job_id.to_string(),
-                        attempt_id: claim.test_id.to_string(),
+                        attempt_id: claim.attempt_id.to_string(),
                     },
                 ))
             }
@@ -302,7 +303,7 @@ impl Worker {
         let Ok(message_length) = u64::try_from(claim.message_size) else {
             return failed(ReplyStage::Data, "invalid_message_size");
         };
-        let path = self.storage.object_path(claim.instance_id.into(), &key);
+        let path = self.storage.object_path(claim.instance_id, &key);
         let Ok(mut message) = tokio::fs::File::open(path).await else {
             return failed(ReplyStage::Data, "message_object_unavailable");
         };
@@ -346,7 +347,7 @@ impl Worker {
                 .client
                 .post(self.release_url.clone())
                 .bearer_auth(self.config.compute_secret.expose_secret())
-                .json(&TestSendId { test_id })
+                .json(&ReleaseTestSendRequest { test_id })
                 .send()
                 .await
                 .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT);
@@ -470,7 +471,7 @@ fn log_claimed(claim: &TestClaim) {
     tracing::info!(
         event = "job.claimed", job_id = %claim.job_id, test_id = %claim.test_id,
         instance_id = %claim.instance_id, claim_generation = claim.generation,
-        attempt_id = %claim.test_id, "claimed Test Send"
+        attempt_id = %claim.attempt_id, "claimed Test Send"
     );
 }
 
@@ -576,8 +577,8 @@ fn report_task(result: Result<(), tokio::task::JoinError>) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use haku_id::{AttemptId, InstanceId, JobId, TestSendId};
     use haku_jobs::test_send::TestClaim;
-    use uuid::Uuid;
 
     use super::{log_checkpointed, log_claimed};
 
@@ -600,9 +601,10 @@ mod tests {
     #[test]
     fn job_events_carry_the_correlation_fields() -> anyhow::Result<()> {
         let claim = TestClaim {
-            job_id: Uuid::from_u128(1),
-            test_id: Uuid::from_u128(2),
-            instance_id: Uuid::from_u128(3),
+            job_id: JobId::from_u128(1),
+            test_id: TestSendId::from_u128(2),
+            instance_id: InstanceId::from_u128(3),
+            attempt_id: AttemptId::from_u128(4),
             domain: "example.test".to_owned(),
             generation: 4,
             queue_age_ms: 0,

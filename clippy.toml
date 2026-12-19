@@ -48,3 +48,6 @@ disallowed-methods = [
     "std::path::Path::try_exists",
     "std::time::SystemTime::now",
 ]
+
+# Proper nouns that doc_markdown would otherwise want in backticks. ".." keeps the defaults.
+doc-valid-idents = ["TypeID", ".."]

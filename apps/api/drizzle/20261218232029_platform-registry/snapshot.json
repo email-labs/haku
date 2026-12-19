@@ -1,0 +1,2929 @@
+{
+  "type": "base",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "fbc368e1-07ea-41dd-9768-0c934e325a94",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_connection_kind"
+      ],
+      "writes": [
+        "s|enum|public.sending_connection_kind",
+        "n|enum|public.sending_connection_kind",
+        "e|enum|public.sending_connection_kind",
+        "n|type|public.sending_connection_kind"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "record_check_purpose"
+      ],
+      "writes": [
+        "s|enum|public.record_check_purpose",
+        "n|enum|public.record_check_purpose",
+        "e|enum|public.record_check_purpose",
+        "n|type|public.record_check_purpose"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "record_check_result"
+      ],
+      "writes": [
+        "s|enum|public.record_check_result",
+        "n|enum|public.record_check_result",
+        "e|enum|public.record_check_result",
+        "n|type|public.record_check_result"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "test_send_state"
+      ],
+      "writes": [
+        "s|enum|public.test_send_state",
+        "n|enum|public.test_send_state",
+        "e|enum|public.test_send_state",
+        "n|type|public.test_send_state"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "sending_verification_status"
+      ],
+      "writes": [
+        "s|enum|public.sending_verification_status",
+        "n|enum|public.sending_verification_status",
+        "e|enum|public.sending_verification_status",
+        "n|type|public.sending_verification_status"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_sequence",
+      "statementTarget": [
+        "sequence",
+        "public",
+        "outbox_flag_version"
+      ],
+      "writes": [
+        "s|seq|public.outbox_flag_version",
+        "n|seq|public.outbox_flag_version",
+        "e|seq|public.outbox_flag_version",
+        "n|rel|public.outbox_flag_version"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "completed_jobs"
+      ],
+      "writes": [
+        "s|tbl|public.completed_jobs",
+        "n|tbl|public.completed_jobs",
+        "e|tbl|public.completed_jobs",
+        "n|rel|public.completed_jobs",
+        "n|type|public.completed_jobs",
+        "n|rel|public.completed_jobs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "domain_claims"
+      ],
+      "writes": [
+        "s|tbl|public.domain_claims",
+        "n|tbl|public.domain_claims",
+        "e|tbl|public.domain_claims",
+        "n|rel|public.domain_claims",
+        "n|type|public.domain_claims",
+        "n|rel|public.domain_claims_pkey",
+        "n|rel|public.domain_claims_token_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "domains"
+      ],
+      "writes": [
+        "s|tbl|public.domains",
+        "n|tbl|public.domains",
+        "e|tbl|public.domains",
+        "n|rel|public.domains",
+        "n|type|public.domains",
+        "n|rel|public.domains_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "instance_outbox_flags"
+      ],
+      "writes": [
+        "s|tbl|public.instance_outbox_flags",
+        "n|tbl|public.instance_outbox_flags",
+        "e|tbl|public.instance_outbox_flags",
+        "n|rel|public.instance_outbox_flags",
+        "n|type|public.instance_outbox_flags",
+        "n|rel|public.instance_outbox_flags_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "instances"
+      ],
+      "writes": [
+        "s|tbl|public.instances",
+        "n|tbl|public.instances",
+        "e|tbl|public.instances",
+        "n|rel|public.instances",
+        "n|type|public.instances",
+        "n|rel|public.instances_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "jobs"
+      ],
+      "writes": [
+        "s|tbl|public.jobs",
+        "n|tbl|public.jobs",
+        "e|tbl|public.jobs",
+        "n|rel|public.jobs",
+        "n|type|public.jobs",
+        "n|rel|public.jobs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|tbl|public.mail_account_storage_limits",
+        "n|tbl|public.mail_account_storage_limits",
+        "e|tbl|public.mail_account_storage_limits",
+        "n|rel|public.mail_account_storage_limits",
+        "n|type|public.mail_account_storage_limits",
+        "n|rel|public.mail_account_storage_limits_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "record_checks"
+      ],
+      "writes": [
+        "s|tbl|public.record_checks",
+        "n|tbl|public.record_checks",
+        "e|tbl|public.record_checks",
+        "n|rel|public.record_checks",
+        "n|type|public.record_checks",
+        "n|rel|public.record_checks_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.record_check_purpose",
+        "n|enum|public.record_check_result"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_activations"
+      ],
+      "writes": [
+        "s|tbl|public.sending_activations",
+        "n|tbl|public.sending_activations",
+        "e|tbl|public.sending_activations",
+        "n|rel|public.sending_activations",
+        "n|type|public.sending_activations",
+        "n|rel|public.sending_activations_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.sending_connection_kind",
+        "n|enum|public.sending_verification_status"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_catalog"
+      ],
+      "writes": [
+        "s|tbl|public.sending_catalog",
+        "n|tbl|public.sending_catalog",
+        "e|tbl|public.sending_catalog",
+        "n|rel|public.sending_catalog",
+        "n|type|public.sending_catalog",
+        "n|rel|public.sending_catalog_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "test_send_results"
+      ],
+      "writes": [
+        "s|tbl|public.test_send_results",
+        "n|tbl|public.test_send_results",
+        "e|tbl|public.test_send_results",
+        "n|rel|public.test_send_results",
+        "n|type|public.test_send_results",
+        "n|rel|public.test_send_results_pkey"
+      ],
+      "reads": [
+        "n|sch|public",
+        "n|enum|public.sending_connection_kind",
+        "n|enum|public.test_send_state"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "completed_jobs",
+        "completed_jobs_outbox_version"
+      ],
+      "writes": [
+        "s|idx|public.completed_jobs_outbox_version",
+        "n|idx|public.completed_jobs_outbox_version",
+        "e|idx|public.completed_jobs_outbox_version",
+        "n|rel|public.completed_jobs_outbox_version"
+      ],
+      "reads": [
+        "n|tbl|public.completed_jobs",
+        "n|sch|public",
+        "n|col|public.completed_jobs.instance_id",
+        "n|col|public.completed_jobs.outbox_version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "instance_outbox_flags",
+        "instance_outbox_flags_open"
+      ],
+      "writes": [
+        "s|idx|public.instance_outbox_flags_open",
+        "n|idx|public.instance_outbox_flags_open",
+        "e|idx|public.instance_outbox_flags_open",
+        "n|rel|public.instance_outbox_flags_open"
+      ],
+      "reads": [
+        "n|tbl|public.instance_outbox_flags",
+        "n|sch|public",
+        "n|col|public.instance_outbox_flags.flagged_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_due"
+      ],
+      "writes": [
+        "s|idx|public.jobs_due",
+        "n|idx|public.jobs_due",
+        "e|idx|public.jobs_due",
+        "n|rel|public.jobs_due"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.due_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_instance_claims"
+      ],
+      "writes": [
+        "s|idx|public.jobs_instance_claims",
+        "n|idx|public.jobs_instance_claims",
+        "e|idx|public.jobs_instance_claims",
+        "n|rel|public.jobs_instance_claims"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.instance_id",
+        "n|col|public.jobs.claim_expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_claim_expiry"
+      ],
+      "writes": [
+        "s|idx|public.jobs_claim_expiry",
+        "n|idx|public.jobs_claim_expiry",
+        "e|idx|public.jobs_claim_expiry",
+        "n|rel|public.jobs_claim_expiry"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.claim_expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_submission_id"
+      ],
+      "writes": [
+        "s|idx|public.jobs_submission_id",
+        "n|idx|public.jobs_submission_id",
+        "e|idx|public.jobs_submission_id",
+        "n|rel|public.jobs_submission_id"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.submission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_diagnostics_prune"
+      ],
+      "writes": [
+        "s|idx|public.jobs_diagnostics_prune",
+        "n|idx|public.jobs_diagnostics_prune",
+        "e|idx|public.jobs_diagnostics_prune",
+        "n|rel|public.jobs_diagnostics_prune"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.completed_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_sending_active"
+      ],
+      "writes": [
+        "s|idx|public.jobs_sending_active",
+        "n|idx|public.jobs_sending_active",
+        "e|idx|public.jobs_sending_active",
+        "n|rel|public.jobs_sending_active"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_sending_completed"
+      ],
+      "writes": [
+        "s|idx|public.jobs_sending_completed",
+        "n|idx|public.jobs_sending_completed",
+        "e|idx|public.jobs_sending_completed",
+        "n|rel|public.jobs_sending_completed"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.completed_at",
+        "n|col|public.jobs.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_test_id"
+      ],
+      "writes": [
+        "s|idx|public.jobs_test_id",
+        "n|idx|public.jobs_test_id",
+        "e|idx|public.jobs_test_id",
+        "n|rel|public.jobs_test_id"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.test_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_pending_compute_updates"
+      ],
+      "writes": [
+        "s|idx|public.jobs_pending_compute_updates",
+        "n|idx|public.jobs_pending_compute_updates",
+        "e|idx|public.jobs_pending_compute_updates",
+        "n|rel|public.jobs_pending_compute_updates"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "jobs",
+        "jobs_test_objects_to_release"
+      ],
+      "writes": [
+        "s|idx|public.jobs_test_objects_to_release",
+        "n|idx|public.jobs_test_objects_to_release",
+        "e|idx|public.jobs_test_objects_to_release",
+        "n|rel|public.jobs_test_objects_to_release"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|col|public.jobs.completed_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "test_send_results",
+        "test_send_results_open_domain"
+      ],
+      "writes": [
+        "s|idx|public.test_send_results_open_domain",
+        "n|idx|public.test_send_results_open_domain",
+        "e|idx|public.test_send_results_open_domain",
+        "n|rel|public.test_send_results_open_domain"
+      ],
+      "reads": [
+        "n|tbl|public.test_send_results",
+        "n|sch|public",
+        "n|col|public.test_send_results.domain"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "completed_jobs"
+      ],
+      "writes": [
+        "s|fk|public.completed_jobs.completed_jobs_instance_id_instances_id_fkey",
+        "n|fk|public.completed_jobs.completed_jobs_instance_id_instances_id_fkey",
+        "e|fk|public.completed_jobs.completed_jobs_instance_id_instances_id_fkey",
+        "n|con|public.completed_jobs.completed_jobs_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.completed_jobs",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.completed_jobs.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "domain_claims"
+      ],
+      "writes": [
+        "s|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "n|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "e|fk|public.domain_claims.domain_claims_instance_id_instances_id_fkey",
+        "n|con|public.domain_claims.domain_claims_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.domain_claims.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "domains"
+      ],
+      "writes": [
+        "s|fk|public.domains.domains_instance_id_instances_id_fkey",
+        "n|fk|public.domains.domains_instance_id_instances_id_fkey",
+        "e|fk|public.domains.domains_instance_id_instances_id_fkey",
+        "n|con|public.domains.domains_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.domains",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.domains.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "instance_outbox_flags"
+      ],
+      "writes": [
+        "s|fk|public.instance_outbox_flags.instance_outbox_flags_instance_id_instances_id_fkey",
+        "n|fk|public.instance_outbox_flags.instance_outbox_flags_instance_id_instances_id_fkey",
+        "e|fk|public.instance_outbox_flags.instance_outbox_flags_instance_id_instances_id_fkey",
+        "n|con|public.instance_outbox_flags.instance_outbox_flags_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.instance_outbox_flags",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.instance_outbox_flags.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "jobs"
+      ],
+      "writes": [
+        "s|fk|public.jobs.jobs_instance_id_instances_id_fkey",
+        "n|fk|public.jobs.jobs_instance_id_instances_id_fkey",
+        "e|fk|public.jobs.jobs_instance_id_instances_id_fkey",
+        "n|con|public.jobs.jobs_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.jobs.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "jobs"
+      ],
+      "writes": [
+        "s|fk|public.jobs.jobs_test_id_test_send_results_test_id_fkey",
+        "n|fk|public.jobs.jobs_test_id_test_send_results_test_id_fkey",
+        "e|fk|public.jobs.jobs_test_id_test_send_results_test_id_fkey",
+        "n|con|public.jobs.jobs_test_id_test_send_results_test_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public",
+        "n|tbl|public.test_send_results",
+        "n|sch|public",
+        "n|col|public.jobs.test_id",
+        "n|col|public.test_send_results.test_id",
+        "e|uniqueness|public.test_send_results.test_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mail_account_storage_limits"
+      ],
+      "writes": [
+        "s|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "n|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "e|fk|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey",
+        "n|con|public.mail_account_storage_limits.mail_account_storage_limits_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mail_account_storage_limits",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.mail_account_storage_limits.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "record_checks"
+      ],
+      "writes": [
+        "s|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "n|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "e|fk|public.record_checks.record_checks_ZyyYY17SaRQS_fkey",
+        "n|con|public.record_checks.record_checks_ZyyYY17SaRQS_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.record_checks",
+        "n|sch|public",
+        "n|tbl|public.domain_claims",
+        "n|sch|public",
+        "n|col|public.record_checks.domain",
+        "n|col|public.record_checks.instance_id",
+        "n|col|public.domain_claims.domain",
+        "n|col|public.domain_claims.instance_id",
+        "e|uniqueness|public.domain_claims.domain.instance_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_activations"
+      ],
+      "writes": [
+        "s|fk|public.sending_activations.sending_activations_domain_domains_name_fkey",
+        "n|fk|public.sending_activations.sending_activations_domain_domains_name_fkey",
+        "e|fk|public.sending_activations.sending_activations_domain_domains_name_fkey",
+        "n|con|public.sending_activations.sending_activations_domain_domains_name_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.sending_activations",
+        "n|sch|public",
+        "n|tbl|public.domains",
+        "n|sch|public",
+        "n|col|public.sending_activations.domain",
+        "n|col|public.domains.name",
+        "e|uniqueness|public.domains.name"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "sending_activations"
+      ],
+      "writes": [
+        "s|fk|public.sending_activations.sending_activations_instance_id_instances_id_fkey",
+        "n|fk|public.sending_activations.sending_activations_instance_id_instances_id_fkey",
+        "e|fk|public.sending_activations.sending_activations_instance_id_instances_id_fkey",
+        "n|con|public.sending_activations.sending_activations_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.sending_activations",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.sending_activations.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "test_send_results"
+      ],
+      "writes": [
+        "s|fk|public.test_send_results.test_send_results_instance_id_instances_id_fkey",
+        "n|fk|public.test_send_results.test_send_results_instance_id_instances_id_fkey",
+        "e|fk|public.test_send_results.test_send_results_instance_id_instances_id_fkey",
+        "n|con|public.test_send_results.test_send_results_instance_id_instances_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.test_send_results",
+        "n|sch|public",
+        "n|tbl|public.instances",
+        "n|sch|public",
+        "n|col|public.test_send_results.instance_id",
+        "n|col|public.instances.id",
+        "e|uniqueness|public.instances.id"
+      ]
+    },
+    {
+      "statementType": "create_view",
+      "statementTarget": [
+        "view",
+        "public",
+        "domain_routes"
+      ],
+      "writes": [
+        "s|view|public.domain_routes",
+        "n|view|public.domain_routes",
+        "e|view|public.domain_routes",
+        "n|rel|public.domain_routes",
+        "n|type|public.domain_routes"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_view",
+      "statementTarget": [
+        "view",
+        "public",
+        "sending_readiness"
+      ],
+      "writes": [
+        "s|view|public.sending_readiness",
+        "n|view|public.sending_readiness",
+        "e|view|public.sending_readiness",
+        "n|rel|public.sending_readiness",
+        "n|type|public.sending_readiness"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "ddl": [
+    {
+      "schema": "public",
+      "name": "completed_jobs",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "domain_claims",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "domains",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "instance_outbox_flags",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "instances",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "jobs",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "mail_account_storage_limits",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "record_checks",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "sending_activations",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "sending_catalog",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "test_send_results",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "sending_connection_kind",
+      "values": [
+        "external_smtp",
+        "haku_relay"
+      ],
+      "entityType": "enums"
+    },
+    {
+      "schema": "public",
+      "name": "record_check_purpose",
+      "values": [
+        "ownership",
+        "mx",
+        "dkim"
+      ],
+      "entityType": "enums"
+    },
+    {
+      "schema": "public",
+      "name": "record_check_result",
+      "values": [
+        "passes",
+        "missing",
+        "mismatched",
+        "unknown"
+      ],
+      "entityType": "enums"
+    },
+    {
+      "schema": "public",
+      "name": "test_send_state",
+      "values": [
+        "queued",
+        "running",
+        "passed",
+        "failed",
+        "interrupted"
+      ],
+      "entityType": "enums"
+    },
+    {
+      "schema": "public",
+      "name": "sending_verification_status",
+      "values": [
+        "ready",
+        "missing_connection",
+        "settings_mismatch",
+        "secret_mismatch"
+      ],
+      "entityType": "enums"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "job_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "outbox_version",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "domain",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "token",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "claimed_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domains",
+      "name": "name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "domains",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "version",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "nextval('outbox_flag_version')",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "flagged_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "storage_limit",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "mail_account_storage_default_bytes",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "storage_limit_billing_managed",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "job_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "domain",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "mail_account_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "submission_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "test_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "outbox_version",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "format_version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "message_object",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "message_size",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "requires_8bit_mime",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "haku_dkim_signed",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "envelope_sender",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "recipients",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "pending_compute_updates",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "possible_handoff",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "checkpointed_attempt_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "due_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "expires_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "claim_generation",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "claim_expires_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "claimed_by",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "completed_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "address",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "bytes",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "domain",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "purpose",
+      "type": "record_check_purpose",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "record_type",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "record_name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "expected_value",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "found_value",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "result",
+      "type": "record_check_result",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "checked_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "domain",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "connection_name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "connection_kind",
+      "type": "sending_connection_kind",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "connection_settings",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "credential_fingerprint",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "credential_salt",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "activation_generation",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "activated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "verified_generation",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "verified_status",
+      "type": "sending_verification_status",
+      "typeSchema": "public",
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "verified_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "verified_worker_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "singleton",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "true",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "connections",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "assignments",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "refreshed_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "worker_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "test_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "domain",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "instance_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "connection_name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "connection_kind",
+      "type": "sending_connection_kind",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "connection_settings",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "credential_fingerprint",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "credential_salt",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "starting_activation_generation",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "state",
+      "type": "test_send_state",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'queued'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "failed_stage",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "failure_reason",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "smtp_code",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "enhanced_status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "smtp_reply_summary",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "activated",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "activation_failure_reason",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "delivery_uncertain",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "completed_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "completed_jobs_outbox_version",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "instance_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "outbox_version",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "instance_outbox_flags_open",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "flagged_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"flagged_at\" IS NOT NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_due",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "due_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"completed_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_instance_claims",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "instance_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "claim_expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"claim_expires_at\" IS NOT NULL AND \"completed_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_claim_expiry",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "claim_expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"claim_expires_at\" IS NOT NULL AND \"completed_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_submission_id",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "submission_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_diagnostics_prune",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "completed_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"submission_id\" IS NOT NULL AND \"completed_at\" IS NOT NULL AND \"pending_compute_updates\" = '[]'::jsonb",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_sending_active",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"submission_id\" IS NOT NULL AND \"completed_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_sending_completed",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "completed_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": false,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"submission_id\" IS NOT NULL AND \"completed_at\" IS NOT NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_test_id",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "test_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_pending_compute_updates",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "((\"pending_compute_updates\" -> 0 ->> 'retry_at')::bigint)",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"pending_compute_updates\" <> '[]'::jsonb",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_test_objects_to_release",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "completed_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"test_id\" IS NOT NULL AND \"completed_at\" IS NOT NULL AND \"message_object\" IS NOT NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "test_send_results_open_domain",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "domain",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" IN ('queued', 'running')",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "completed_jobs_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "domain_claims_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "domains",
+      "name": "domains_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "instance_outbox_flags_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_test_id_test_send_results_test_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "test_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "test_send_results",
+      "columnsTo": [
+        "test_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "mail_account_storage_limits_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "record_checks_ZyyYY17SaRQS_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "domain",
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "domain_claims",
+      "columnsTo": [
+        "domain",
+        "instance_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "sending_activations_domain_domains_name_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "domain"
+      ],
+      "schemaTo": "public",
+      "tableTo": "domains",
+      "columnsTo": [
+        "name"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "sending_activations_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "test_send_results_instance_id_instances_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "instance_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "instances",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "domain_claims_pkey",
+      "columns": [
+        "domain",
+        "instance_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "mail_account_storage_limits_pkey",
+      "columns": [
+        "instance_id",
+        "address"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "record_checks",
+      "name": "record_checks_pkey",
+      "columns": [
+        "domain",
+        "instance_id",
+        "record_type",
+        "record_name"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "sending_activations_pkey",
+      "columns": [
+        "domain",
+        "instance_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "completed_jobs_pkey",
+      "columns": [
+        "job_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "domains",
+      "name": "domains_pkey",
+      "columns": [
+        "name"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "instance_outbox_flags",
+      "name": "instance_outbox_flags_pkey",
+      "columns": [
+        "instance_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "instances_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_pkey",
+      "columns": [
+        "job_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "sending_catalog_pkey",
+      "columns": [
+        "singleton"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "test_send_results_pkey",
+      "columns": [
+        "test_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "domain_claims",
+      "name": "domain_claims_token_key",
+      "nameExplicit": false,
+      "columns": [
+        "token"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "completed_jobs",
+      "name": "completed_jobs_job_id_type",
+      "value": "\"job_id\" ~ '^job_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "instances_id_type",
+      "value": "\"id\" ~ '^inst_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "instance_storage_limit_nonnegative",
+      "value": "\"storage_limit\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "instances",
+      "name": "mail_account_storage_default_nonnegative",
+      "value": "\"mail_account_storage_default_bytes\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_job_id_type",
+      "value": "\"job_id\" ~ '^job_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_mail_account_id_type",
+      "value": "\"mail_account_id\" ~ '^acct_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_submission_id_type",
+      "value": "\"submission_id\" ~ '^sub_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_checkpointed_attempt_id_type",
+      "value": "\"checkpointed_attempt_id\" ~ '^att_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_claimed_by_type",
+      "value": "\"claimed_by\" ~ '^wkr_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_one_source",
+      "value": "num_nonnulls(\"submission_id\", \"test_id\") = 1",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_claim_owner_expiry",
+      "value": "(\"claimed_by\" IS NULL) = (\"claim_expires_at\" IS NULL)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "jobs",
+      "name": "jobs_active_has_message",
+      "value": "\"completed_at\" IS NOT NULL OR (\"message_object\" IS NOT NULL AND \"message_size\" IS NOT NULL AND \"envelope_sender\" IS NOT NULL)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "mail_account_storage_limits",
+      "name": "mail_account_storage_limit_nonnegative",
+      "value": "\"bytes\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "sending_activations_verified_worker_id_type",
+      "value": "\"verified_worker_id\" ~ '^wkr_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_activations",
+      "name": "sending_activations_positive_generation",
+      "value": "\"activation_generation\" > 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "sending_catalog_singleton",
+      "value": "\"singleton\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "sending_catalog",
+      "name": "sending_catalog_worker_id_type",
+      "value": "\"worker_id\" ~ '^wkr_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "test_send_results",
+      "name": "test_send_results_test_id_type",
+      "value": "\"test_id\" ~ '^test_[0-7][0-9a-hjkmnp-tv-z]{25}$'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "name": "outbox_flag_version",
+      "incrementBy": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
+      "startWith": "1",
+      "cacheSize": 1,
+      "cycle": false,
+      "entityType": "sequences"
+    },
+    {
+      "schema": "public",
+      "name": "domain_routes",
+      "definition": "select \"name\" as \"domain\", \"instance_id\" from \"domains\"",
+      "with": null,
+      "withNoData": null,
+      "using": null,
+      "tablespace": null,
+      "materialized": false,
+      "entityType": "views"
+    },
+    {
+      "schema": "public",
+      "name": "sending_readiness",
+      "definition": "select \"domain\", \"instance_id\", \"connection_name\", \"activation_generation\", \"verified_at\", CASE\n        WHEN \"verified_generation\" IS DISTINCT FROM \"activation_generation\"\n          OR \"verified_status\" IS NULL THEN 'not_verified'\n        ELSE \"verified_status\"::text\n      END as \"readiness\" from \"sending_activations\"",
+      "with": null,
+      "withNoData": null,
+      "using": null,
+      "tablespace": null,
+      "materialized": false,
+      "entityType": "views"
+    }
+  ]
+}

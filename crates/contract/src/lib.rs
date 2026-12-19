@@ -1,5 +1,7 @@
 //! Internal Compute API contract.
 
+use std::collections::BTreeMap;
+
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::imap::{
@@ -7,7 +9,7 @@ use haku_core::imap::{
 };
 use haku_core::message::Uid;
 use haku_core::storage_quota::{StorageLimits, StorageQuotaScope, storage_quota_wire};
-use haku_core::submission::SubmissionId;
+use haku_id::{InstanceId, MailAccountId, MailboxId, SubmissionId, TestSendId};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -67,7 +69,7 @@ pub const SUBMISSION_STATUS_PATH: &str = "/internal/worker/sending/status";
 #[serde(deny_unknown_fields)]
 pub struct SubmissionStatusUpdate {
     /// Instance that accepted the Submission.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The Submission.
     pub submission_id: SubmissionId,
     /// Increases with each change, so an older status never replaces a newer one.
@@ -102,9 +104,9 @@ pub struct TestSendErrorResponse {
 #[serde(deny_unknown_fields)]
 pub struct PrepareTestSendRequest {
     /// The ID printed by the Administrator's command.
-    pub test_id: Uuid,
+    pub test_id: TestSendId,
     /// The catalog lookup's observed owner. Compute resolves ownership again before queueing.
-    pub expected_instance_id: Uuid,
+    pub expected_instance_id: InstanceId,
     /// The canonical Domain to test.
     pub domain: String,
     /// The sending Mail Account's address.
@@ -124,12 +126,21 @@ impl std::fmt::Debug for PrepareTestSendRequest {
     }
 }
 
-/// Identifies a Test Send without granting access to its message contents.
+/// Names the Test Send that a [`PrepareTestSendRequest`] queued or, with a conflict, the unfinished
+/// one that its Domain already has.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PrepareTestSendResponse {
+    /// The Test Send.
+    pub test_id: TestSendId,
+}
+
+/// Names the Test Send whose Message Object Compute releases, without granting access to its
+/// message contents.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct TestSendId {
-    /// The Test Send ID.
-    pub test_id: Uuid,
+pub struct ReleaseTestSendRequest {
+    /// The Test Send.
+    pub test_id: TestSendId,
 }
 
 /// The control-plane operation for creating a mail account.
@@ -139,10 +150,19 @@ pub const CREATE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateMailAccountRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: InstanceId,
+    /// Optional Mail Account ID assigned by the control plane. Generated when omitted.
+    #[serde(default)]
+    pub id: Option<MailAccountId>,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
     /// The initial mail credential.
     pub password: SecretString,
+    /// When true, replaces the password hash if the address already exists so a retried create
+    /// that failed after Compute wrote the account ends with a password the caller has seen.
+    #[serde(default)]
+    pub replace_password: bool,
 }
 
 /// The outcome of an idempotent mail account creation.
@@ -150,17 +170,56 @@ pub struct CreateMailAccountRequest {
 pub struct CreateMailAccountResponse {
     /// Whether this call inserted the mail account.
     pub created: bool,
+    /// The Mail Account's ID in the Instance Database.
+    pub id: MailAccountId,
 }
 
 /// The control-plane operation for removing a mail account.
 pub const REMOVE_MAIL_ACCOUNT_PATH: &str = "/internal/mail-accounts/remove";
 
-/// Removes a mail account using the platform registry's route for its address.
+/// Removes a mail account and its mail, even if no domain routes to the Instance any more.
+///
+/// Compute answers `204 No Content` once the Instance has no mail account with this ID, including
+/// when an earlier request removed it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveMailAccountRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: InstanceId,
+    /// The mail account to remove, so a late repeat never removes a new one at the same address.
+    pub id: MailAccountId,
+    /// The mail account's address.
+    pub address: EmailAddress,
+}
+
+/// The control-plane operation for resetting a mail account's password.
+pub const RESET_MAIL_ACCOUNT_PASSWORD_PATH: &str = "/internal/mail-accounts/password-reset";
+
+/// Replaces a mail account's password using the platform registry's route for its address.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetMailAccountPasswordRequest {
+    /// The Instance the control plane authorized. Compute refuses an address routed to another.
+    pub instance_id: InstanceId,
+    /// The mail account to change, so a late request never changes a new one at the same address.
+    pub id: MailAccountId,
     /// The address under a registered, routed domain.
     pub address: EmailAddress,
+    /// The replacement mail credential.
+    pub password: SecretString,
+}
+
+/// The control-plane operation for deleting all of an Instance's data.
+pub const DELETE_INSTANCE_PATH: &str = "/internal/instances/delete";
+
+/// Deletes an Instance's Mail Accounts, mail, DKIM keys and queued Submissions.
+///
+/// Compute refuses while a Domain still routes to the Instance. Repeating it succeeds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteInstanceRequest {
+    /// The Instance the control plane authorized.
+    pub instance_id: InstanceId,
 }
 
 /// The Edge operation that waits for committed routing changes.
@@ -196,7 +255,7 @@ pub const CLIENT_IP_HEADER: &str = "haku-client-ip";
 pub const HELO_HEADER: &str = "haku-helo";
 
 /// The header carrying the ID Edge gives each request to Compute, which Compute logs so one request
-/// can be followed across both services. The value is a UUID.
+/// can be followed across both services. The value is a Request ID.
 pub const REQUEST_ID_HEADER: &str = "x-haku-request-id";
 
 /// The header carrying the `MAIL FROM` address, empty for the null reverse-path.
@@ -218,7 +277,7 @@ pub const MAX_DELIVERY_RECIPIENTS: usize = 100;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeliveryRecipient {
     /// The instance whose mail account receives the message.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The mail account address.
     pub address: EmailAddress,
     /// The Platform Registry storage limits observed when Edge accepted the recipient.
@@ -343,7 +402,7 @@ pub struct CheckRecipientResponse {
     /// The outcome for the address.
     pub recipient: RecipientCheck,
     /// The instance the address's domain is routed to, unless the domain is not routed.
-    pub instance_id: Option<Uuid>,
+    pub instance_id: Option<InstanceId>,
     /// The storage limits for an accepted recipient.
     #[serde(default, skip_serializing_if = "StorageLimits::is_unlimited")]
     pub storage_limits: StorageLimits,
@@ -356,7 +415,7 @@ pub const STORAGE_USAGE_PATH: &str = "/internal/storage-usage";
 #[derive(Debug, Deserialize, Serialize)]
 pub struct StorageUsageRequest {
     /// The Instance that owns the storage.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The Mail Account address, or none for the whole Instance.
     pub address: Option<EmailAddress>,
 }
@@ -366,6 +425,29 @@ pub struct StorageUsageRequest {
 pub struct StorageUsageResponse {
     /// The usage in bytes as a decimal string to preserve precision in JavaScript.
     pub usage_bytes: String,
+}
+
+/// The control-plane operation for reading Storage Quota usage for a page of Mail Accounts.
+pub const MAIL_ACCOUNTS_STORAGE_USAGE_PATH: &str = "/internal/storage-usage/mail-accounts";
+
+/// Maximum number of Mail Account addresses accepted in one batch usage lookup.
+pub const MAX_STORAGE_USAGE_BATCH: usize = 100;
+
+/// Mail Accounts in one Instance whose Storage Quota usage the Control Plane requests.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccountsStorageUsageRequest {
+    /// The Instance that owns the Mail Accounts.
+    pub instance_id: InstanceId,
+    /// Canonical addresses to look up, at most `MAX_STORAGE_USAGE_BATCH`.
+    pub addresses: Vec<EmailAddress>,
+}
+
+/// Current Storage Quota usage for each requested Mail Account present in the Instance.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MailAccountsStorageUsageResponse {
+    /// Usage in bytes as decimal strings, keyed by canonical address.
+    pub usage_bytes: BTreeMap<String, String>,
 }
 
 /// The control-plane operation for managing a domain's DKIM selectors and signing mode.
@@ -379,7 +461,7 @@ pub const CHECK_RECORDS_PATH: &str = "/internal/check-records";
 #[serde(deny_unknown_fields)]
 pub struct CheckRecordsRequest {
     /// The Instance claiming the Domain.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The Domain being checked.
     pub domain: String,
     /// The ownership token issued to the claim.
@@ -450,14 +532,14 @@ pub enum DkimRequest {
     /// Reports the domain's selectors and key readiness, without changing anything.
     Status {
         /// The instance the Administrator names. The domain must be routed to it.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
     },
     /// Stages a pending selector, generating its name unless the Administrator supplies one.
     Stage {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The selector name the Administrator chose, if any.
@@ -466,7 +548,7 @@ pub enum DkimRequest {
     /// Activates a pending selector after a fresh DNS check of its record.
     Activate {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The pending selector to activate.
@@ -475,7 +557,7 @@ pub enum DkimRequest {
     /// Discards a pending selector, deleting its key and reserving its name.
     Discard {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The pending selector to discard.
@@ -484,7 +566,7 @@ pub enum DkimRequest {
     /// Revokes the active selector and deletes its key.
     Revoke {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The active selector to revoke.
@@ -493,7 +575,7 @@ pub enum DkimRequest {
     /// Marks a retiring or revoked selector removed, once its DNS record is gone unless forced.
     MarkRemoved {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The selector whose record was removed.
@@ -505,7 +587,7 @@ pub enum DkimRequest {
     /// Changes the domain's signing mode.
     SetMode {
         /// The instance the Administrator names.
-        instance_id: Uuid,
+        instance_id: InstanceId,
         /// The domain.
         domain: String,
         /// The new mode.
@@ -516,7 +598,7 @@ pub enum DkimRequest {
 impl DkimRequest {
     /// The instance the Administrator named.
     #[must_use]
-    pub fn instance_id(&self) -> Uuid {
+    pub fn instance_id(&self) -> InstanceId {
         match self {
             Self::Status { instance_id, .. }
             | Self::Stage { instance_id, .. }
@@ -634,15 +716,14 @@ pub struct DkimErrorResponse {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use haku_core::storage_quota::StorageLimits;
+    use haku_id::InstanceId;
 
     use super::{DeliveryRecipient, MAX_DELIVERY_RECIPIENTS, format_recipients, parse_recipients};
 
     fn recipient(address: &str) -> DeliveryRecipient {
         DeliveryRecipient {
-            instance_id: Uuid::from_u128(7),
+            instance_id: InstanceId::from_u128(7),
             address: address.parse().expect("test address is valid"),
             storage_limits: StorageLimits::default(),
         }
@@ -654,8 +735,8 @@ mod tests {
         let value = format_recipients(&recipients);
         assert_eq!(
             value,
-            "00000000-0000-0000-0000-000000000007:a@example.test,\
-             00000000-0000-0000-0000-000000000007:b@example.test"
+            "inst_00000000000000000000000007:a@example.test,\
+             inst_00000000000000000000000007:b@example.test"
         );
         assert_eq!(parse_recipients(&value).as_deref(), Some(&recipients[..]));
     }
@@ -682,8 +763,12 @@ mod tests {
     fn recipients_header_needs_instances_and_valid_addresses() {
         assert!(parse_recipients("").is_none());
         assert!(parse_recipients("a@example.test").is_none());
-        assert!(parse_recipients("not-a-uuid:a@example.test").is_none());
-        assert!(parse_recipients("00000000-0000-0000-0000-000000000007:not an address").is_none());
+        assert!(parse_recipients("not-an-id:a@example.test").is_none());
+        assert!(parse_recipients("inst_00000000000000000000000007:not an address").is_none());
+        assert!(
+            parse_recipients("acct_00000000000000000000000007:a@example.test").is_none(),
+            "another kind of ID does not name an Instance"
+        );
         let too_many = vec![recipient("a@example.test"); MAX_DELIVERY_RECIPIENTS + 1];
         assert!(parse_recipients(&format_recipients(&too_many)).is_none());
     }
@@ -723,13 +808,13 @@ pub struct AuthenticateMailAccountResponse {
 ///
 /// Only Compute issues it, so the instance comes from Compute's routing,
 /// never from a value the client sent.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MailAccountAccess {
     /// The instance the mail account belongs to.
-    pub instance_id: String,
+    pub instance_id: InstanceId,
     /// The mail account's ID in its instance.
-    pub mail_account_id: String,
+    pub mail_account_id: MailAccountId,
 }
 
 /// Internal route for reading the authenticated Mail Account's storage quota.
@@ -794,7 +879,7 @@ pub struct ReadMessageRequest {
     /// The authenticated mail account.
     pub mail_account: MailAccountAccess,
     /// The mailbox ID from [`MailboxContents::id`].
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// The message's UID in the mailbox.
     pub uid: Uid,
 }
@@ -929,7 +1014,7 @@ pub struct StoreFlagsRequest {
     /// The authenticated mail account.
     pub mail_account: MailAccountAccess,
     /// The mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// Target UIDs in the mailbox.
     pub uids: Vec<Uid>,
     /// Update mode (`FLAGS`, `+FLAGS`, `-FLAGS`).
@@ -947,7 +1032,7 @@ pub struct TransferMessagesRequest {
     /// The authenticated mail account.
     pub mail_account: MailAccountAccess,
     /// The source mailbox ID.
-    pub source_mailbox_id: String,
+    pub source_mailbox_id: MailboxId,
     /// The destination mailbox name.
     pub destination_name: String,
     /// Source UIDs to copy or move.
@@ -961,7 +1046,7 @@ pub struct ExpungeMailboxRequest {
     /// The authenticated mail account.
     pub mail_account: MailAccountAccess,
     /// The mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// Optional UID filter (`UID EXPUNGE`).
     pub uids: Option<Vec<Uid>>,
 }
@@ -989,7 +1074,7 @@ pub struct SearchMailboxRequest {
     /// The authenticated mail account.
     pub mail_account: MailAccountAccess,
     /// The mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// Search criteria.
     pub criteria: MailboxSearch,
 }

@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use haku_core::{email_address::EmailAddress, submission::SubmissionId};
+use haku_core::email_address::EmailAddress;
+use haku_id::{InstanceId, MailAccountId, SubmissionId};
+
 use haku_storage::{
-    InstanceDatabases, InstanceId, JmapSubmissionCommit, JmapSubmissionRow, MailAccountId,
-    NewJmapSubmission, RecordSubmissionError, SubmissionGuard, SubmissionSource,
-    SubmissionStorageCheck,
+    InstanceDatabases, JmapSubmissionCommit, JmapSubmissionRow, NewJmapSubmission,
+    RecordSubmissionError, SubmissionGuard, SubmissionSource, SubmissionStorageCheck,
 };
 use serde_json::Value;
 
@@ -14,10 +15,7 @@ use super::{
     AcceptanceLog, FlaggedWriteError, StoredSubmission, SubmissionAccount, SubmissionBatch,
     SubmissionRejection,
 };
-use crate::{
-    Compute,
-    delivery::{new_uuid, received_at},
-};
+use crate::{Compute, delivery::received_at};
 
 /// Maximum preflight attempts while concurrent Submissions change which creates fit.
 const QUOTA_ATTEMPTS: usize = 4;
@@ -296,9 +294,7 @@ impl Compute {
         };
         let mut prepared = PreparedCreates::default();
         for (creation_id, create) in &batch.creates {
-            let id = new_uuid()
-                .map(SubmissionId::from)
-                .map_err(|_status| BatchError::Unavailable("assign_submission_id"))?;
+            let id = SubmissionId::generate();
             let requested = match read_create(create.clone(), account.sender.clone()).await {
                 Ok(requested) => requested,
                 Err(ReadCreateError::Refused(refusal)) => {

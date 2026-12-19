@@ -36,6 +36,10 @@ jobs:
       - run: bun run --filter @haku/api format:check
       - run: bun run --filter @haku/api lint
       - run: bun run --filter @haku/api typecheck
+      - run: bun run --filter @haku/id format:check
+      - run: bun run --filter @haku/id lint
+      - run: bun run --filter @haku/id typecheck
+      - run: bun run --filter @haku/id test
       - run: bun run --filter @haku/sdk format:check
       - run: bun run --filter @haku/sdk lint
       - run: bun run --filter @haku/sdk typecheck
@@ -47,22 +51,27 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: cargo build --locked --bin haku-compute --bin haku-edge
       - name: Provision through Compute, receive through Edge and read over JMAP
+        # GitHub rejects a script over 21,000 characters that contains an expression.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           bun run --filter @haku/api db:migrate
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts
+          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
           export HAKU_INSTANCE_DIRECTORY="$RUNNER_TEMP/instances"
-          export HAKU_SEED_INSTANCE_ID=ddd38c02-be36-4a2e-a537-b104ddebeea0
+          export HAKU_SEED_INSTANCE_ID=inst_6xte605fhp98qaadxh0keyqvn0
           export HAKU_SEED_MAIL_ADDRESS=seed-mail@EXAMPLE.test
           export HAKU_CONTROL_PLANE_SECRET
           HAKU_CONTROL_PLANE_SECRET=$(openssl rand -hex 32)
           export HAKU_BILLING_SECRET
           HAKU_BILLING_SECRET=$(openssl rand -hex 32)
+          export HAKU_AUTH_SECRET
+          HAKU_AUTH_SECRET=$(openssl rand -hex 32)
           export HAKU_WORKER_SECRET
           HAKU_WORKER_SECRET=$(openssl rand -hex 32)
           export HAKU_EDGE_SECRET
@@ -105,6 +114,42 @@ jobs:
           fi
           test "$(psql "$HAKU_REGISTRY_URL" -At -c 'SELECT count(*) FROM instances')" = 0
           bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
+          # The first seed ran before the Administrator existed, so the rerun makes them an owner.
+          bun - <<'BUN' > "$RUNNER_TEMP/api-key"
+          import { Effect, Option } from "effect";
+          import { authLayer, callAuth } from "./apps/api/src/auth";
+          import { authSecretSetting, registryUrl } from "./apps/api/src/config";
+
+          const token = await Effect.runPromise(
+            Effect.gen(function* () {
+              const url = yield* registryUrl;
+              const secret = yield* authSecretSetting;
+              const layer = authLayer({ registryUrl: url, secret, publicUrl: Option.none() });
+              return yield* Effect.gen(function* () {
+                const userId = yield* callAuth(async ({ $context }) => {
+                  const { internalAdapter } = await $context;
+                  const user = await internalAdapter.createUser(
+                    {
+                      name: "CI Admin",
+                      email: "ci-admin@example.test",
+                      emailVerified: true,
+                      isAdministrator: true,
+                    },
+                    { method: "ci" },
+                  );
+                  return user.id;
+                });
+                const createdKey = yield* callAuth((auth) =>
+                  auth.api.createApiKey({ body: { userId, configId: "user-full" } }),
+                );
+                return createdKey.key;
+              }).pipe(Effect.provide(layer));
+            }),
+          );
+          process.stdout.write(token);
+          BUN
+          export HAKU_MANAGEMENT_API_KEY
+          HAKU_MANAGEMENT_API_KEY=$(cat "$RUNNER_TEMP/api-key")
           # A rerun without flags is unattended, so it leaves the limits alone.
           bun run --filter @haku/api seed
           test "$(psql "$HAKU_REGISTRY_URL" -At -c \
@@ -174,6 +219,11 @@ jobs:
           PYTHON
           export HAKU_TEST_STORAGE_USAGE
           HAKU_TEST_STORAGE_USAGE=$(cat "$RUNNER_TEMP/storage-usage")
+          export HAKU_SEED_MAIL_ACCOUNT_ID
+          HAKU_SEED_MAIL_ACCOUNT_ID=$(psql "$HAKU_REGISTRY_URL" -At -c \
+            "SELECT id FROM mail_accounts WHERE instance_id = '$HAKU_SEED_INSTANCE_ID' AND address = lower('$HAKU_SEED_MAIL_ADDRESS')")
+          # Without it, the Storage Quota tests would skip.
+          test -n "$HAKU_SEED_MAIL_ACCOUNT_ID"
           bun test apps/api/tests/storage-quotas.test.ts
           bun test apps/api/tests/billing-storage-quotas.test.ts
           python3 - <<'PYTHON'
@@ -270,7 +320,9 @@ jobs:
           tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
           provision = urllib.request.Request(
               os.environ["HAKU_COMPUTE_URL"] + "/internal/mail-accounts",
-              data=json.dumps({"address": address, "password": password}).encode(),
+              data=json.dumps({
+                  "instance_id": os.environ["HAKU_SEED_INSTANCE_ID"], "address": address, "password": password,
+              }).encode(),
               headers={
                   "Authorization": "Bearer " + os.environ["HAKU_CONTROL_PLANE_SECRET"],
                   "Content-Type": "application/json",
@@ -323,11 +375,15 @@ jobs:
           import smtplib
           import subprocess
           import time
+          import urllib.error
           import urllib.request
+          from pathlib import Path
 
           domain = "routing-test.example"
           address = "mail@" + domain
           password = secrets.token_hex(32)
+          instance = os.environ["HAKU_SEED_INSTANCE_ID"]
+          other_instance = "inst_01hzy0f2m8e9rb6w4t7kq3xv5n"
 
           def sql(statement):
               subprocess.run(
@@ -359,27 +415,233 @@ jobs:
                       "Content-Type": "application/json",
                   },
               )
-              with urllib.request.urlopen(request, timeout=10) as response:
-                  assert response.status == expected
+              try:
+                  with urllib.request.urlopen(request, timeout=10) as response:
+                      status, body = response.status, response.read()
+              except urllib.error.HTTPError as error:
+                  status, body = error.code, b""
+              assert status == expected, (path, status, expected)
+              return json.loads(body) if body else None
 
           assert recipient()[1].startswith(b"5.7.1")
           sql("INSERT INTO domains (name, instance_id) VALUES "
-              f"('{domain}', '{os.environ['HAKU_SEED_INSTANCE_ID']}')")
+              f"('{domain}', '{instance}')")
           wait_for(b"5.1.1")
-          update("/internal/mail-accounts", {"address": address, "password": password}, 201)
+          account = {"address": address, "password": password}
+          update("/internal/mail-accounts", account, 422)
+          update("/internal/mail-accounts", {"instance_id": other_instance, **account}, 412)
+          assert not (Path(os.environ["HAKU_INSTANCE_DIRECTORY"]) / f"{other_instance}.sqlite3").exists()
+          # 201 rather than 200 shows that the refused requests created nothing.
+          created = update("/internal/mail-accounts", {"instance_id": instance, **account}, 201)
           wait_for(b"2.1.5")
           with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
               smtp.ehlo("client.example")
               smtp.sendmail("sender@outside.example", address, b"Subject: Removal test\r\n\r\nHello\r\n")
-          update("/internal/mail-accounts/remove", {"address": address}, 204)
+          removal = {"id": created["id"], "address": address}
+          update("/internal/mail-accounts/remove", removal, 422)
+          update("/internal/mail-accounts/remove", {"instance_id": other_instance, **removal}, 412)
+          # A late repeat of an older Mail Account's removal is acknowledged and changes nothing.
+          older = {"instance_id": instance, "id": "acct_01hzy0f2m8e9rb6w4t7kq3xv5n", "address": address}
+          update("/internal/mail-accounts/remove", older, 204)
+          # 200 rather than 201 shows that these requests removed nothing.
+          update("/internal/mail-accounts", {"instance_id": instance, **account}, 200)
+          update("/internal/mail-accounts/remove", {"instance_id": instance, **removal}, 204)
           wait_for(b"5.1.1")
           sql(f"DELETE FROM domains WHERE name = '{domain}'")
           wait_for(b"5.7.1")
           PYTHON
 
+          # Create an Organization, Instance and Mail Account through the Management API, sign in
+          # over IMAP with the generated password returned once and reset it. Then delete the Mail
+          # Account, create another at its address and delete the Instance.
+          python3 - <<'PYTHON'
+          import base64
+          import imaplib
+          import json
+          import os
+          import smtplib
+          import ssl
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          api_url = os.environ["HAKU_STORAGE_API_URL"]
+          api_key = os.environ["HAKU_MANAGEMENT_API_KEY"]
+          jmap_origin = os.environ["HAKU_EDGE_JMAP_ORIGIN"]
+          tls = ssl.create_default_context(cafile=os.environ["HAKU_TLS_CERTIFICATE"])
+
+          def api(method, path, payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              headers = {"Authorization": "Bearer " + api_key}
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              request = urllib.request.Request(api_url + path, data=data, method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      body = response.read()
+                      return response.status, json.loads(body) if body else None
+              except urllib.error.HTTPError as error:
+                  return error.code, json.loads(error.read())
+
+          status, org = api("POST", "/v1/organizations", {"name": "CI Org"})
+          assert status == 201, (status, org)
+
+          domain = "api-flow.example.test"
+          status, instance = api("POST", f"/v1/organizations/{org['id']}/instances", {"domain": domain})
+          assert status == 201, (status, instance)
+          instance_id = instance["id"]
+          # The seed saved its limits as the defaults of every new Instance.
+          status, details = api("GET", f"/v1/instances/{instance_id}")
+          assert status == 200, (status, details)
+          quota = details["storageQuota"]
+          assert (quota["limitBytes"], quota["mailAccountDefaultBytes"]) == ("10737418240", "1073741824"), quota
+
+          address = f"inbox@{domain}"
+          status, pending_refusal = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          assert status == 409, (status, pending_refusal)
+
+          subprocess.run(
+              ["psql", os.environ["HAKU_REGISTRY_URL"], "-v", "ON_ERROR_STOP=1",
+               "-c", f"INSERT INTO domains (name, instance_id) VALUES ('{domain}', '{instance_id}')"],
+              check=True, stdout=subprocess.DEVNULL,
+          )
+
+          status, created = api("POST", f"/v1/instances/{instance_id}/mail-accounts",
+                                {"address": address, "storageLimitBytes": "1048576"})
+          assert status == 201, (status, created)
+          password = created["password"]
+          assert len(password) >= 32
+
+          status, listed = api("GET", f"/v1/instances/{instance_id}/mail-accounts?prefix=inb")
+          assert status == 200, (status, listed)
+          assert len(listed["data"]) == 1
+          assert listed["data"][0]["id"] == created["id"]
+          assert listed["data"][0]["status"] == "active"
+          assert listed["data"][0]["storageQuota"]["usageBytes"] == "0"
+          assert "password" not in listed["data"][0]
+
+          status, read = api("GET", f"/v1/mail-accounts/{created['id']}")
+          assert status == 200, (status, read)
+          assert read["id"] == created["id"]
+          assert "password" not in read
+
+          def jmap_auth(secret, expected):
+              credentials = base64.b64encode(f"{address}:{secret}".encode()).decode()
+              request = urllib.request.Request(
+                  jmap_origin + "/.well-known/jmap",
+                  headers={"Authorization": "Basic " + credentials},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=10, context=tls) as response:
+                      assert response.status == expected, (response.status, expected)
+              except urllib.error.HTTPError as error:
+                  assert error.code == expected, (error.code, expected)
+
+          def inbox(password, address=address):
+              with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+                  imap.login(address, password)
+                  return imap.select("INBOX")
+
+          def wait_for(expected):
+              deadline = time.monotonic() + 10
+              while time.monotonic() < deadline:
+                  with smtplib.SMTP("127.0.0.1", 2525, timeout=4) as smtp:
+                      smtp.ehlo("client.example")
+                      smtp.mail("sender@outside.example")
+                      status, reply = smtp.rcpt(address)
+                  if reply.startswith(expected):
+                      return
+                  time.sleep(0.1)
+              raise AssertionError((expected, status, reply))
+
+          assert inbox(password) == ("OK", [b"0"])
+
+          # Warm Compute's credential cache before resetting the password.
+          jmap_auth(password, 200)
+          jmap_auth(password, 200)
+
+          status, reset = api("POST", f"/v1/mail-accounts/{created['id']}/password-reset")
+          assert status == 200, (status, reset)
+          new_password = reset["password"]
+          assert len(new_password) >= 32 and new_password != password
+
+          # Old password is refused immediately (including cached JMAP sign-in).
+          jmap_auth(password, 401)
+          try:
+              inbox(password)
+              raise SystemExit("old password was accepted over IMAP after reset")
+          except imaplib.IMAP4.error:
+              pass
+
+          # New password works over IMAP and JMAP.
+          jmap_auth(new_password, 200)
+          assert inbox(new_password) == ("OK", [b"0"])
+
+          wait_for(b"2.1.5")
+          with smtplib.SMTP("127.0.0.1", 2525, timeout=10) as smtp:
+              smtp.ehlo("client.example")
+              smtp.sendmail("sender@outside.example", address, b"Subject: Deletion test\r\n\r\nHello\r\n")
+          assert inbox(new_password) == ("OK", [b"1"])
+
+          status, deleted = api("DELETE", f"/v1/mail-accounts/{created['id']}")
+          assert status == 204, (status, deleted)
+          wait_for(b"5.1.1")
+          try:
+              inbox(new_password)
+              raise SystemExit("a deleted Mail Account signed in")
+          except imaplib.IMAP4.error:
+              pass
+          status, missing = api("GET", f"/v1/mail-accounts/{created['id']}")
+          assert status == 404, (status, missing)
+
+          status, replacement = api("POST", f"/v1/instances/{instance_id}/mail-accounts", {"address": address})
+          assert status == 201, (status, replacement)
+          assert replacement["id"] != created["id"]
+          status, read = api("GET", f"/v1/mail-accounts/{replacement['id']}")
+          assert status == 200, (status, read)
+          assert read["storageQuota"]["usageBytes"] == "0"
+          assert read["storageQuota"]["limitBytes"] is None
+          assert inbox(replacement["password"]) == ("OK", [b"0"])
+          wait_for(b"2.1.5")
+
+          # Delete the Instance through the Management API. Nothing of it is left, not even
+          # through a connection that is still signed in, and other Instances keep their mail.
+          password = replacement["password"]
+          instances = Path(os.environ["HAKU_INSTANCE_DIRECTORY"])
+
+          def data():
+              return [path for path in instances.rglob(instance_id + "*") if path.suffix != ".deleted"]
+
+          status, refused = api("DELETE", f"/v1/instances/{instance_id}?confirm=example.test")
+          assert status == 400, (status, refused)
+          with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
+              imap.login(address, password)
+              assert imap.append("INBOX", None, None, b"Subject: Deleted\r\n\r\nHello\r\n")[0] == "OK"
+              assert len(data()) == 2, data()
+              status, deleted = api("DELETE", f"/v1/instances/{instance_id}?confirm={domain}")
+              assert (status, deleted) == (204, None), (status, deleted)
+              try:
+                  assert imap.select("INBOX")[0] != "OK"
+              except imaplib.IMAP4.abort:
+                  pass
+          assert data() == [], data()
+          try:
+              inbox(password)
+              raise SystemExit("a Mail Account of a deleted Instance signed in")
+          except imaplib.IMAP4.error as error:
+              assert b"AUTHENTICATIONFAILED" in error.args[0], error
+          status, missing = api("GET", f"/v1/instances/{instance_id}")
+          assert status == 404, (status, missing)
+          inbox(os.environ["HAKU_SEED_MAIL_PASSWORD"], "seed-mail@example.test")
+          status, reused = api("POST", f"/v1/organizations/{org['id']}/instances", {"domain": domain})
+          assert status == 201, (status, reused)
+          PYTHON
+
           # Edge keeps delivering to a cached address while PostgreSQL is down,
           # even after a refresh marks its cached routes as expired.
-          docker stop "${{ job.services.postgres.id }}"
+          docker stop "$POSTGRES_CONTAINER"
           kill -HUP "$edge_pid"
           python3 - <<'PYTHON'
           import os

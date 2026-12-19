@@ -3,8 +3,11 @@
 use std::fmt;
 
 use haku_core::email_address::EmailAddress;
-use sqlx::{PgPool, Postgres, Transaction, types::Json};
-use uuid::Uuid;
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId};
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    types::{Json, Text},
+};
 
 use crate::{
     submission::{QUEUE_CHANNEL, lock_publication},
@@ -20,7 +23,7 @@ use crate::{
 /// Returns an error when the Registry cannot open the flag.
 pub async fn open_flag(
     registry: &PgPool,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     domain: &str,
     closed_through: i64,
 ) -> Result<Option<i64>, JobRegistryError> {
@@ -38,7 +41,7 @@ pub async fn open_flag(
          RETURNING version",
     )
     .bind(domain)
-    .bind(instance_id)
+    .bind(Text(instance_id))
     .bind(closed_through)
     .fetch_optional(registry)
     .await?)
@@ -49,13 +52,17 @@ pub async fn open_flag(
 /// # Errors
 ///
 /// Returns an error when the Registry cannot list the flags.
-pub async fn open_flags(registry: &PgPool) -> Result<Vec<(Uuid, i64)>, JobRegistryError> {
-    Ok(sqlx::query_as(
+pub async fn open_flags(registry: &PgPool) -> Result<Vec<(InstanceId, i64)>, JobRegistryError> {
+    let flags: Vec<(Text<InstanceId>, i64)> = sqlx::query_as(
         "SELECT instance_id, version FROM instance_outbox_flags
              WHERE flagged_at IS NOT NULL ORDER BY flagged_at, instance_id",
     )
     .fetch_all(registry)
-    .await?)
+    .await?;
+    Ok(flags
+        .into_iter()
+        .map(|(Text(instance_id), version)| (instance_id, version))
+        .collect())
 }
 
 /// Clears an Outbox flag after its version has been closed and drained in the Instance Database.
@@ -67,14 +74,14 @@ pub async fn open_flags(registry: &PgPool) -> Result<Vec<(Uuid, i64)>, JobRegist
 /// Returns an error when the Registry cannot clear the flag.
 pub async fn clear_flag(
     registry: &PgPool,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     version: i64,
 ) -> Result<(), JobRegistryError> {
     sqlx::query(
         "UPDATE instance_outbox_flags SET flagged_at = NULL
              WHERE instance_id = $1 AND version = $2 AND flagged_at IS NOT NULL",
     )
-    .bind(instance_id)
+    .bind(Text(instance_id))
     .bind(version)
     .execute(registry)
     .await?;
@@ -83,10 +90,12 @@ pub async fn clear_flag(
 
 /// A Submission Job from a committed Outbox entry.
 pub struct OutboxJob<'a> {
-    /// Stable Job ID, also used as the Submission ID.
-    pub job_id: Uuid,
+    /// The Job that delivers the Submission.
+    pub job_id: JobId,
+    /// The Submission.
+    pub submission_id: SubmissionId,
     /// The submitting Mail Account.
-    pub mail_account_id: &'a str,
+    pub mail_account_id: MailAccountId,
     /// The authenticated envelope sender.
     pub sender: EmailAddress,
     /// Recipients in envelope order, as stored by the Instance Outbox.
@@ -148,7 +157,7 @@ impl PublicationError {
 /// Returns an error when the batch cannot be published or confirmed.
 pub async fn publish(
     registry: &PgPool,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     jobs: &[OutboxJob<'_>],
     retry_window_seconds: i64,
 ) -> Result<(), PublicationError> {
@@ -183,7 +192,7 @@ pub async fn publish(
 
 async fn enqueue(
     tx: &mut Transaction<'_, Postgres>,
-    instance_id: Uuid,
+    instance_id: InstanceId,
     job: &OutboxJob<'_>,
     retry_window_seconds: i64,
 ) -> Result<u64, JobRegistryError> {
@@ -197,11 +206,11 @@ async fn enqueue(
          WHERE NOT EXISTS (SELECT 1 FROM completed_jobs WHERE job_id = $1)
          ON CONFLICT (job_id) DO NOTHING",
     )
-    .bind(job.job_id)
-    .bind(instance_id)
+    .bind(Text(job.job_id))
+    .bind(Text(instance_id))
     .bind(job.sender.domain())
-    .bind(job.mail_account_id)
-    .bind(job.job_id.to_string())
+    .bind(Text(job.mail_account_id))
+    .bind(Text(job.submission_id))
     .bind(job.flag_version)
     .bind(job.message_object)
     .bind(job.message_size)

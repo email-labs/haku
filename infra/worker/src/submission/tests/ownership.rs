@@ -9,6 +9,7 @@ use haku_delivery::{
     DeliveryFailure, DeliveryReason, RecipientOutcome,
     external_smtp::{ExternalSmtp, ExternalTls, SmtpCredentials, SmtpEndpoint},
 };
+use haku_id::{InstanceId, WorkerId};
 use haku_jobs::{
     activation::{ActivationVerifier, LoadedConnection},
     retry::RetryPolicy,
@@ -18,7 +19,7 @@ use haku_jobs::{
 use haku_telemetry::redact::ReplyStage;
 use rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer};
 use serde_json::json;
-use sqlx::types::Json;
+use sqlx::types::{Json, Text};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufStream},
     net::{TcpListener, TcpStream},
@@ -35,7 +36,7 @@ use super::{MESSAGE, OBJECT, SENDER_DOMAIN, setup_job, with_registry};
 async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
     with_registry(|registry| async move {
         setup_job(&registry, &["one@example.net"]).await?;
-        let worker = Uuid::new_v4();
+        let worker = WorkerId::generate();
         let sending = SendingConfig::default();
         let directory = tempfile::tempdir()?;
         let verifier =
@@ -48,7 +49,7 @@ async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
             RetryPolicy::default(),
         );
         let claim = queue.claim().await?.context("the Job is not due")?;
-        move_domain(&registry, Uuid::new_v4()).await?;
+        move_domain(&registry, InstanceId::generate()).await?;
 
         delivery
             .attempt(&queue, &sending, claim, Instant::now())
@@ -73,7 +74,7 @@ async fn a_domain_move_before_relay_handoff_denies_the_entire_batch() -> Result<
         setup_job(&registry, &["one@example.net", "two@example.net"]).await?;
         let queue = DeliveryQueue::new(
             &registry,
-            Uuid::new_v4(),
+            WorkerId::generate(),
             DEFAULT_INSTANCE_CLAIM_LIMIT,
             RetryPolicy::default(),
         );
@@ -83,7 +84,7 @@ async fn a_domain_move_before_relay_handoff_denies_the_entire_batch() -> Result<
             queue.record_handoff(&batch, &[0]).await?,
             HandoffRecord::Denied
         );
-        move_domain(&registry, Uuid::new_v4()).await?;
+        move_domain(&registry, InstanceId::generate()).await?;
         assert_eq!(
             queue.record_handoff(&batch, &[0, 1]).await?,
             HandoffRecord::DomainOwnershipLost
@@ -127,7 +128,7 @@ async fn exercise_handoff_check(registry: PgPool, change: DuringData) -> Result<
     let (tls, roots) = smtp_tls()?;
     let address = listener.local_addr()?;
     let connection = insert_ownership_activation(&registry, instance, address.port()).await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let now = std::time::SystemTime::now() + Duration::from_secs(1);
     let queue_at = |now| {
         DeliveryQueue::new(
@@ -290,10 +291,10 @@ async fn receive_until_handoff(
     stream.read_line(&mut line).await?;
     assert_eq!(line, "DATA\r\n");
     match change {
-        DuringData::Move => move_domain(registry, Uuid::new_v4()).await?,
+        DuringData::Move => move_domain(registry, InstanceId::generate()).await?,
         DuringData::RegistryError => {
             sqlx::query(
-                "CREATE OR REPLACE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid
+                "CREATE OR REPLACE FUNCTION lock_sending_domain(domain_name text) RETURNS text
                  LANGUAGE plpgsql AS $$
                  BEGIN
                      RAISE EXCEPTION 'ownership lookup failed' USING ERRCODE = '55P03';
@@ -375,7 +376,7 @@ fn smtp_tls() -> Result<(TlsAcceptor, RootCertStore)> {
 
 async fn insert_ownership_activation(
     registry: &PgPool,
-    instance: Uuid,
+    instance: InstanceId,
     port: u16,
 ) -> Result<LoadedConnection> {
     let salt = Uuid::new_v4();
@@ -393,7 +394,7 @@ async fn insert_ownership_activation(
          VALUES ($1, $2, 'provider', 'external_smtp', $3, $4, $5, 1)",
     )
     .bind(SENDER_DOMAIN)
-    .bind(instance)
+    .bind(Text(instance))
     .bind(Json(&settings))
     .bind(digest)
     .bind(salt.simple().to_string())
@@ -405,9 +406,9 @@ async fn insert_ownership_activation(
     })
 }
 
-async fn move_domain(registry: &PgPool, new_owner: Uuid) -> Result<()> {
+async fn move_domain(registry: &PgPool, new_owner: InstanceId) -> Result<()> {
     sqlx::query("UPDATE domains SET instance_id = $1 WHERE name = $2")
-        .bind(new_owner)
+        .bind(Text(new_owner))
         .bind(SENDER_DOMAIN)
         .execute(registry)
         .await?;

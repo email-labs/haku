@@ -1,11 +1,12 @@
 //! JMAP calls against a real instance database and message storage.
 
 use anyhow::{Context, Result};
-use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
+
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId, MessageDelivery,
-    MessageStorage, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, MessageDelivery, MessageStorage, NewMessage,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +25,7 @@ struct Fixture {
 const INSTANCE: u128 = 7;
 
 fn instance() -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(INSTANCE))
+    InstanceId::from_u128(INSTANCE)
 }
 
 fn address() -> Result<EmailAddress> {
@@ -38,7 +39,13 @@ impl Fixture {
         tokio::fs::create_dir_all(directory.path().join("instances")).await?;
         let message_storage = MessageStorage::new(directory.path().join("messages"));
         databases
-            .create_mail_account(instance(), &address()?, "hash")
+            .provision_mail_account(
+                instance(),
+                None,
+                &address()?,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let mail_account_id = databases
             .mail_account_credential(instance(), &address()?)
@@ -69,7 +76,7 @@ impl Fixture {
                 &address()?,
                 &MessageDelivery {
                     message: NewMessage {
-                        id: MessageId::from(uuid::Uuid::from_u128(id)),
+                        id: MessageId::from_u128(id),
                         message_object: key,
                         imap_metadata: haku_core::message::ImapMetadata::default(),
                         size: u64::try_from(bytes.len())?,
@@ -118,8 +125,8 @@ impl Fixture {
             .clone())
     }
 
-    fn account(&self) -> &str {
-        self.mail_account_id.as_str()
+    fn account(&self) -> String {
+        self.mail_account_id.to_string()
     }
 }
 
@@ -169,7 +176,7 @@ async fn email_query_matches_content_and_nested_conditions() -> Result<()> {
         ["Email/get", {"accountId": account, "properties": ["subject"]}, "c"],
         ["Thread/get", {"accountId": account}, "d"]
     ])).await?;
-    let second = MessageId::from(uuid::Uuid::from_u128(2)).to_string();
+    let second = MessageId::from_u128(2).to_string();
     assert_eq!(responses[0][1]["ids"], json!([second]));
     assert_eq!(responses[1][1]["ids"], json!([second]));
     assert_eq!(responses[2][1]["list"].as_array().map(Vec::len), Some(2));
@@ -182,8 +189,8 @@ async fn email_query_matches_keyword_filters() -> Result<()> {
     let fixture = Fixture::new().await?;
     fixture.deliver(1, "First", 100).await?;
     fixture.deliver(2, "Second", 200).await?;
-    let first = MessageId::from(uuid::Uuid::from_u128(1)).to_string();
-    let second = MessageId::from(uuid::Uuid::from_u128(2)).to_string();
+    let first = MessageId::from_u128(1).to_string();
+    let second = MessageId::from_u128(2).to_string();
     let account = fixture.account();
     let responses = fixture.request(json!([
         ["Email/set", {"accountId": account, "update": {first.clone(): {"keywords/$seen": true}}}, "set"],
@@ -283,8 +290,8 @@ async fn submission_changes_requires_the_submission_capability() -> Result<()> {
 async fn email_get_reports_unknown_ids_as_not_found() -> Result<()> {
     let fixture = Fixture::new().await?;
     fixture.deliver(1, "Only", 100).await?;
-    let known = MessageId::from(uuid::Uuid::from_u128(1)).to_string();
-    let missing = MessageId::from(uuid::Uuid::from_u128(2)).to_string();
+    let known = MessageId::from_u128(1).to_string();
+    let missing = MessageId::from_u128(2).to_string();
     let responses = fixture
         .request(json!([["Email/get", {"accountId": fixture.account(),
             "ids": [known, missing, "not-an-id"], "properties": ["size"]}, "g"]]))
@@ -393,7 +400,7 @@ async fn seed_upload(fixture: &Fixture, raw: &[u8]) -> Result<String> {
     Ok(blob_key.as_str().to_owned())
 }
 
-async fn assert_imported_searchable(fixture: &Fixture, mailbox_id: &str) -> Result<()> {
+async fn assert_imported_searchable(fixture: &Fixture, mailbox_id: MailboxId) -> Result<()> {
     for criteria in [
         haku_core::imap::MailboxSearch::Header {
             name: "From".into(),
@@ -440,7 +447,7 @@ async fn email_import_indexes_headers_and_sent_date_for_imap_search() -> Result<
     let archive_id = responses[0][1]["created"]["arch"]["id"]
         .as_str()
         .context("archive id")?;
-    assert_imported_searchable(&fixture, archive_id).await?;
+    assert_imported_searchable(&fixture, archive_id.parse()?).await?;
     let mailbox = fixture
         .databases
         .mailbox_contents(instance(), &fixture.mail_account_id, "Archive")
@@ -594,7 +601,7 @@ async fn client_creates_a_seven_bit_draft_and_reads_its_identity() -> Result<()>
                 ["Email/set", {
                     "accountId": account,
                     "create": {"draft": {
-                        "mailboxIds": {mailbox.as_str(): true},
+                        "mailboxIds": {mailbox.to_string(): true},
                         "keywords": {"$draft": true},
                         "from": [{"email": "reader@example.test", "name": "Éditeur"}],
                         "bcc": [{"email": "blind@example.net"}],
@@ -627,7 +634,7 @@ async fn client_creates_a_seven_bit_draft_and_reads_its_identity() -> Result<()>
         Some("Ça marche.")
     );
     assert!(email.bcc().is_some());
-    assert_shared_message_metadata(&fixture, &mailbox, &blob, raw).await?;
+    assert_shared_message_metadata(&fixture, &mailbox.to_string(), &blob, raw).await?;
     Ok(())
 }
 
@@ -690,8 +697,6 @@ async fn append_and_deliver(raw: Vec<u8>) -> Result<haku_core::imap::MailboxCont
     let (_directory, compute) = crate::delivery::tests::test_compute(1024 * 1024).await?;
     let address = address()?;
     let access = crate::delivery::tests::create_mail_account(&compute, address.as_str()).await?;
-    let (instance_id, id) = crate::access::parse_access(&access)
-        .map_err(|status| anyhow::anyhow!("invalid test Mail Account access: {status}"))?;
     let request = AppendMessageRequest {
         mail_account: access,
         mailbox_name: "INBOX".to_owned(),
@@ -726,7 +731,7 @@ async fn append_and_deliver(raw: Vec<u8>) -> Result<haku_core::imap::MailboxCont
     assert_eq!(delivered, StatusCode::NO_CONTENT);
     compute
         .databases
-        .mailbox_contents(instance_id, &id, "INBOX")
+        .mailbox_contents(access.instance_id, &access.mail_account_id, "INBOX")
         .await?
         .context("SMTP and IMAP INBOX")
 }
@@ -753,8 +758,8 @@ async fn submission_batch_charges_each_create_and_follows_up_only_accepted_sends
         mail_account_id: &account,
         limits: &Limits::DEFAULT,
     };
-    let account = account.as_str();
-    let request = batch_request(account);
+    let account = account.to_string();
+    let request = batch_request(&account);
     let request = parse_request(&serde_json::to_vec(&request)?, &Limits::DEFAULT)?;
     let response = serde_json::to_value(execute(&mail, request, "s".into()).await)?;
     let calls = &response["methodResponses"];

@@ -3,10 +3,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { OpenApi } from "effect/http-api";
 
-import { storageQuotaApi } from "../src/storage-quotas";
+import { managementApi } from "../src/management-api";
 
 const snapshot = new URL("../openapi.json", import.meta.url);
-const document = JSON.stringify(OpenApi.fromApi(storageQuotaApi), null, 2) + "\n";
+const document = JSON.stringify(OpenApi.fromApi(managementApi), null, 2) + "\n";
 
 if (process.argv.includes("--check")) {
   if ((await readFile(snapshot, "utf8")) !== document) {

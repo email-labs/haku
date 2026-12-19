@@ -2,16 +2,14 @@
 
 mod support;
 
+use haku_core::email_address::EmailAddress;
 use haku_core::storage_quota::StorageLimits;
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId},
-};
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
 use haku_storage::{
     CreateMailboxInput, DataType, DeliveryFingerprint, EmailPatchInput, EmailSetFailure,
-    EmailSetRequest, ImportEmailInput, InstanceDatabases, InstanceId, MailAccountId,
-    MailboxSetFailure, MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage,
-    UPLOAD_RETENTION_SECONDS, UpdateEmailInput, UpdateMailboxInput,
+    EmailSetRequest, ImportEmailInput, InstanceDatabases, MailboxSetFailure, MailboxSetRequest,
+    MessageDelivery, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS, UpdateEmailInput,
+    UpdateMailboxInput,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -20,7 +18,7 @@ const NOW: i64 = 1_800_000_000;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address(local: &str) -> EmailAddress {
@@ -29,12 +27,12 @@ fn address(local: &str) -> EmailAddress {
         .expect("test address is valid")
 }
 
-fn uuid_str(value: u128) -> String {
-    uuid::Uuid::from_u128(value).to_string()
+fn mailbox_id(value: u128) -> MailboxId {
+    MailboxId::from_u128(value)
 }
 
 fn msg_id(value: u128) -> MessageId {
-    MessageId::from(uuid::Uuid::from_u128(value))
+    MessageId::from_u128(value)
 }
 
 fn key(value: u128) -> MessageObjectKey {
@@ -53,7 +51,13 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
     let databases = InstanceDatabases::new(directory.path().to_owned());
     let addr = address("user");
     databases
-        .create_mail_account(instance(1), &addr, "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &addr,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance(1), &addr)
@@ -61,7 +65,7 @@ async fn seeded() -> Result<Seeded, Box<dyn std::error::Error>> {
         .ok_or("account exists")?
         .id;
     let mailboxes = databases.mailboxes(instance(1), &account).await?;
-    let inbox_id = mailboxes.mailboxes[0].id.clone();
+    let inbox_id = mailboxes.mailboxes[0].id.to_string();
     Ok(Seeded {
         _directory: directory,
         databases,
@@ -90,7 +94,7 @@ fn sample_message(id: u128, subject: &str, header_id: &str, refs: &[&str]) -> Me
 
 fn create_mailbox_input(
     creation_id: &str,
-    assigned_id: String,
+    assigned_id: MailboxId,
     name: &str,
     parent_id: Option<&str>,
     role: Option<&str>,
@@ -125,8 +129,8 @@ fn mailbox_set(
 #[tokio::test]
 async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
     let s = seeded().await?;
-    let parent_uuid = uuid_str(10);
-    let child_uuid = uuid_str(11);
+    let parent = mailbox_id(10);
+    let child = mailbox_id(11);
 
     let result = s
         .databases
@@ -136,22 +140,10 @@ async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
             &mailbox_set(
                 Some(0),
                 vec![
-                    create_mailbox_input(
-                        "child",
-                        child_uuid.clone(),
-                        "Archive",
-                        Some("#parent"),
-                        None,
-                    ),
-                    create_mailbox_input(
-                        "parent",
-                        parent_uuid.clone(),
-                        "Work",
-                        None,
-                        Some("archive"),
-                    ),
-                    create_mailbox_input("ca", uuid_str(12), "CycleA", Some("#cb"), None),
-                    create_mailbox_input("cb", uuid_str(13), "CycleB", Some("#ca"), None),
+                    create_mailbox_input("child", child, "Archive", Some("#parent"), None),
+                    create_mailbox_input("parent", parent, "Work", None, Some("archive")),
+                    create_mailbox_input("ca", mailbox_id(12), "CycleA", Some("#cb"), None),
+                    create_mailbox_input("cb", mailbox_id(13), "CycleB", Some("#ca"), None),
                 ],
                 Vec::new(),
                 Vec::new(),
@@ -163,10 +155,7 @@ async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
     assert_eq!((result.old_state, result.new_state), (0, 1));
     assert_eq!(
         result.created,
-        [
-            ("parent".into(), parent_uuid.clone()),
-            ("child".into(), child_uuid.clone()),
-        ]
+        [("parent".into(), parent), ("child".into(), child),]
     );
     assert_eq!(result.not_created.len(), 2);
 
@@ -180,9 +169,9 @@ async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
                 Vec::new(),
                 vec![
                     UpdateMailboxInput {
-                        id: parent_uuid.clone(),
+                        id: parent.to_string(),
                         name: None,
-                        parent_id: Some(Some(child_uuid.clone())),
+                        parent_id: Some(Some(child.to_string())),
                         role: None,
                         sort_order: None,
                         is_subscribed: None,
@@ -216,8 +205,8 @@ async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
 #[tokio::test]
 async fn mailbox_set_destroys_parent_and_child_bottom_up() -> TestResult {
     let s = seeded().await?;
-    let parent_uuid = uuid_str(10);
-    let child_uuid = uuid_str(11);
+    let parent = mailbox_id(10);
+    let child = mailbox_id(11);
     s.databases
         .set_mailboxes(
             instance(1),
@@ -225,14 +214,8 @@ async fn mailbox_set_destroys_parent_and_child_bottom_up() -> TestResult {
             &mailbox_set(
                 None,
                 vec![
-                    create_mailbox_input("parent", parent_uuid.clone(), "Work", None, None),
-                    create_mailbox_input(
-                        "child",
-                        child_uuid.clone(),
-                        "Archive",
-                        Some("#parent"),
-                        None,
-                    ),
+                    create_mailbox_input("parent", parent, "Work", None, None),
+                    create_mailbox_input("child", child, "Archive", Some("#parent"), None),
                 ],
                 Vec::new(),
                 Vec::new(),
@@ -250,14 +233,14 @@ async fn mailbox_set_destroys_parent_and_child_bottom_up() -> TestResult {
                 None,
                 Vec::new(),
                 Vec::new(),
-                vec![parent_uuid.clone()],
+                vec![parent.to_string()],
                 false,
             ),
         )
         .await?;
     assert_eq!(
         has_child.not_destroyed,
-        [(parent_uuid.clone(), MailboxSetFailure::MailboxHasChild)]
+        [(parent.to_string(), MailboxSetFailure::MailboxHasChild)]
     );
 
     let destroyed = s
@@ -269,17 +252,17 @@ async fn mailbox_set_destroys_parent_and_child_bottom_up() -> TestResult {
                 Some(1),
                 Vec::new(),
                 Vec::new(),
-                vec![parent_uuid.clone(), child_uuid.clone()],
+                vec![parent.to_string(), child.to_string()],
                 false,
             ),
         )
         .await?;
     assert_eq!((destroyed.old_state, destroyed.new_state), (1, 2));
-    assert_eq!(destroyed.destroyed, [child_uuid, parent_uuid]);
+    assert_eq!(destroyed.destroyed, [child.to_string(), parent.to_string()]);
     Ok(())
 }
 
-async fn seed_archive_and_two_messages(s: &Seeded, archive_id: &str) -> TestResult {
+async fn seed_archive_and_two_messages(s: &Seeded, archive_id: MailboxId) -> TestResult {
     s.databases
         .set_mailboxes(
             instance(1),
@@ -288,7 +271,7 @@ async fn seed_archive_and_two_messages(s: &Seeded, archive_id: &str) -> TestResu
                 None,
                 vec![create_mailbox_input(
                     "arch",
-                    archive_id.to_owned(),
+                    archive_id,
                     "Archive",
                     None,
                     Some("archive"),
@@ -318,8 +301,8 @@ async fn seed_archive_and_two_messages(s: &Seeded, archive_id: &str) -> TestResu
 #[tokio::test]
 async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
     let s = seeded().await?;
-    let archive_id = uuid_str(20);
-    seed_archive_and_two_messages(&s, &archive_id).await?;
+    let archive_id = mailbox_id(20);
+    seed_archive_and_two_messages(&s, archive_id).await?;
 
     let updated = s
         .databases
@@ -340,7 +323,7 @@ async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
                     UpdateEmailInput {
                         id: msg_id(2).to_string(),
                         patch: EmailPatchInput {
-                            add_mailboxes: vec![archive_id.clone()],
+                            add_mailboxes: vec![archive_id.to_string()],
                             remove_mailboxes: vec![s.inbox_id.clone()],
                             ..EmailPatchInput::default()
                         },
@@ -358,7 +341,7 @@ async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
     let inbox = after
         .mailboxes
         .iter()
-        .find(|m| m.id == s.inbox_id)
+        .find(|m| m.id.to_string() == s.inbox_id)
         .ok_or("inbox")?;
     let archive = after
         .mailboxes
@@ -410,8 +393,8 @@ async fn email_set_keywords_and_mailboxes_update_unread_counts() -> TestResult {
 #[tokio::test]
 async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestResult {
     let s = seeded().await?;
-    let archive_id = uuid_str(20);
-    seed_archive_and_two_messages(&s, &archive_id).await?;
+    let archive_id = mailbox_id(20);
+    seed_archive_and_two_messages(&s, archive_id).await?;
     s.databases
         .set_emails(
             instance(1),
@@ -422,7 +405,7 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
                 updates: vec![UpdateEmailInput {
                     id: msg_id(2).to_string(),
                     patch: EmailPatchInput {
-                        replace_mailboxes: Some(vec![archive_id.clone()]),
+                        replace_mailboxes: Some(vec![archive_id.to_string()]),
                         ..EmailPatchInput::default()
                     },
                 }],
@@ -438,10 +421,16 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
         .set_mailboxes(
             instance(1),
             &s.account,
-            &mailbox_set(None, Vec::new(), Vec::new(), vec![archive_id.clone()], true),
+            &mailbox_set(
+                None,
+                Vec::new(),
+                Vec::new(),
+                vec![archive_id.to_string()],
+                true,
+            ),
         )
         .await?;
-    assert_eq!(destroy_arch.destroyed, [archive_id]);
+    assert_eq!(destroy_arch.destroyed, [archive_id.to_string()]);
 
     let email_changes = s
         .databases
@@ -457,12 +446,9 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
         .databases
         .changes(instance(1), &s.account, DataType::Thread, 4)
         .await?;
-    assert!(
-        thread_changes
-            .entries
-            .iter()
-            .any(|e| e.entity_id == ThreadId::from(msg_id(1)).to_string() && !e.destroyed)
-    );
+    assert!(thread_changes.entries.iter().any(|e| e.entity_id
+        == ThreadId::for_first_message(msg_id(1)).to_string()
+        && !e.destroyed));
 
     s.databases
         .set_emails(
@@ -483,10 +469,9 @@ async fn destroy_mailbox_and_email_emit_thread_and_email_tombstones() -> TestRes
         .changes(instance(1), &s.account, DataType::Thread, 5)
         .await?;
     assert!(
-        thread_changes
-            .entries
-            .iter()
-            .any(|e| e.entity_id == ThreadId::from(msg_id(1)).to_string() && e.destroyed)
+        thread_changes.entries.iter().any(|e| e.entity_id
+            == ThreadId::for_first_message(msg_id(1)).to_string()
+            && e.destroyed)
     );
     Ok(())
 }
@@ -597,7 +582,13 @@ async fn jmap_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> Te
     let databases = InstanceDatabases::new(directory.path().to_owned());
     let addr = address("user");
     databases
-        .create_mail_account(instance(1), &addr, "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &addr,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let mail_account_id = databases
         .mail_account_credential(instance(1), &addr)
@@ -612,7 +603,13 @@ async fn jmap_write_that_keeps_losing_to_other_writes_reports_a_conflict() -> Te
             &mail_account_id,
             &mailbox_set(
                 None,
-                vec![create_mailbox_input("w", uuid_str(10), "Work", None, None)],
+                vec![create_mailbox_input(
+                    "w",
+                    mailbox_id(10),
+                    "Work",
+                    None,
+                    None,
+                )],
                 Vec::new(),
                 Vec::new(),
                 false,

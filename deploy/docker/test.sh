@@ -24,7 +24,7 @@ HAKU_DNS_FIXTURE_DIRECTORY=$(mktemp -d)
 export HAKU_DNS_FIXTURE_DIRECTORY
 printf '{}' > "$HAKU_DNS_FIXTURE_DIRECTORY/records.json"
 export HAKU_EDGE_HOSTNAME=mx.example.test
-export HAKU_SEED_INSTANCE_ID=ddd38c02-be36-4a2e-a537-b104ddebeea0
+export HAKU_SEED_INSTANCE_ID=inst_6xte605fhp98qaadxh0keyqvn0
 export HAKU_SEED_MAIL_ADDRESS=seed-mail@example.test
 # The first startup has no terminal, so the seed must be told the Storage Quota limits.
 export HAKU_SEED_STORAGE_LIMIT=10GiB
@@ -310,7 +310,6 @@ import json
 import os
 import re
 import subprocess
-import uuid
 from pathlib import Path
 
 records = Path(os.environ["HAKU_DNS_FIXTURE_DIRECTORY"]) / "records.json"
@@ -372,7 +371,7 @@ dkim_refused("mode needs --mode", *in_domain("mode", "--mode", "toString"))
 dkim_refused("domain_not_owned", "status", "--instance", instance, "--domain", "xn--e1afmkfd.xn--p1ai")
 
 # Only the instance the domain is routed to may manage its selectors.
-dkim_refused("domain_not_owned", "status", "--instance", str(uuid.uuid4()), "--domain", domain)
+dkim_refused("domain_not_owned", "status", "--instance", "inst_01hzy0f2m8e9rb6w4t7kq3xv5n", "--domain", domain)
 
 subprocess.run(["python3", "deploy/docker/test-relay.py", "test-no-selector"], check=True)
 

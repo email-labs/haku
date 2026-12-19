@@ -4,6 +4,7 @@ mod delivery;
 mod dkim;
 mod fingerprint;
 mod imap_write;
+mod instance_deletion;
 mod jmap_write;
 mod mail_account_write;
 mod mailboxes;
@@ -15,11 +16,11 @@ mod storage_quota_charge;
 mod storage_usage;
 mod submissions;
 
-use std::{fmt, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use haku_core::email_address::EmailAddress;
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use uuid::Uuid;
+use haku_id::{InstanceId, MailAccountId, MailboxId};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions, types::Text};
 
 pub use delivery::{DeliverMessageError, MessageDelivery, StoredMessage};
 pub use dkim::{
@@ -41,8 +42,8 @@ pub use message_storage::{
 pub use message_write::NewMessage;
 pub use read::{
     ChangeLog, DataType, EmailFilter, EmailQuery, EmailQueryResult, EmailRow, EmailSnapshot,
-    EmailSort, EmailSortProperty, LoggedChangeRow, MailAccountCredential, MailAccountId,
-    MailboxRow, MailboxSnapshot, ReadMailError, ThreadSnapshot,
+    EmailSort, EmailSortProperty, LoggedChangeRow, MailAccountCredential, MailboxRow,
+    MailboxSnapshot, ReadMailError, ThreadSnapshot,
 };
 
 pub use storage_quota_charge::RecipientStorageEstimate;
@@ -56,28 +57,6 @@ pub use submissions::{
         SubmissionSource,
     },
 };
-
-/// Registry identity used to select a local instance database.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct InstanceId(Uuid);
-
-impl From<Uuid> for InstanceId {
-    fn from(id: Uuid) -> Self {
-        Self(id)
-    }
-}
-
-impl From<InstanceId> for Uuid {
-    fn from(id: InstanceId) -> Self {
-        id.0
-    }
-}
-
-impl fmt::Display for InstanceId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
 
 /// Local SQLite instance databases rooted in Compute's data directory.
 #[derive(Debug)]
@@ -95,28 +74,36 @@ pub struct CreateMailAccountError(#[from] sqlx::Error);
 #[error("could not remove the mail account")]
 pub struct RemoveMailAccountError(#[from] sqlx::Error);
 
+/// An Instance Database could not be deleted.
+#[derive(Debug, thiserror::Error)]
+#[error("could not delete the Instance Database")]
+pub struct DeleteInstanceError(#[from] std::io::Error);
+
 /// A mail account could not be looked up.
 #[derive(Debug, thiserror::Error)]
 #[error("could not read the mail account")]
 pub struct ReadMailAccountError(#[from] sqlx::Error);
 
+/// What provisioning does with the password of a Mail Account that already has the address.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ExistingPassword {
+    /// Its password stays as it is.
+    Keep,
+    /// The given password replaces it.
+    Replace,
+}
+
+/// Outcome of provisioning a Mail Account in an Instance Database.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct CreatedMailAccount {
+    /// Whether this call inserted a new Mail Account row.
+    pub created: bool,
+    /// The Mail Account's ID in the Instance Database.
+    pub id: MailAccountId,
+}
+
 /// Migrations in schema-version order, starting at version one.
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_mail_accounts.sql"),
-    include_str!("../migrations/0002_messages.sql"),
-    include_str!("../migrations/0003_delivery_fingerprints.sql"),
-    include_str!("../migrations/0004_change_kinds.sql"),
-    include_str!("../migrations/0005_jmap_organise.sql"),
-    include_str!("../migrations/0006_imap_organise.sql"),
-    include_str!("../migrations/0007_imap_metadata.sql"),
-    include_str!("../migrations/0008_dkim_selectors.sql"),
-    include_str!("../migrations/0009_submissions.sql"),
-    include_str!("../migrations/0010_jmap_submissions.sql"),
-    include_str!("../migrations/0011_submission_status.sql"),
-    include_str!("../migrations/0012_submission_expiry.sql"),
-    include_str!("../migrations/0013_submission_dkim.sql"),
-    include_str!("../migrations/0014_storage_usage.sql"),
-];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_instance_database.sql")];
 
 /// How long a write waits for another writer on the same instance file.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -130,34 +117,40 @@ impl InstanceDatabases {
 
     /// Migrates the instance database and inserts a mail account with its INBOX if it is absent.
     ///
-    /// An existing mail account retains its credential and returns false.
+    /// When `id` is provided, a newly inserted row uses that ID. When the address already exists,
+    /// its ID is returned and `existing_password` decides what happens to its password hash.
     ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened, migrated or written.
-    pub async fn create_mail_account(
+    pub async fn provision_mail_account(
         &self,
         instance_id: InstanceId,
+        id: Option<MailAccountId>,
         address: &EmailAddress,
         password_hash: &str,
-    ) -> Result<bool, CreateMailAccountError> {
+        existing_password: ExistingPassword,
+    ) -> Result<CreatedMailAccount, CreateMailAccountError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let candidate_id = id.unwrap_or_else(MailAccountId::generate);
         let result = sqlx::query(
-            "INSERT INTO mail_accounts (address, password_hash) VALUES (?, ?)
+            "INSERT INTO mail_accounts (id, address, password_hash) VALUES (?, ?, ?)
              ON CONFLICT (address) DO NOTHING",
         )
+        .bind(Text(candidate_id))
         .bind(address.as_str())
         .bind(password_hash)
         .execute(&mut *transaction)
         .await?;
         let created = result.rows_affected() == 1;
-        if created {
+        let account_id = if created {
             sqlx::query(
-                "INSERT INTO mailboxes (mail_account_id, name, role)
-                 SELECT id, 'INBOX', 'inbox' FROM mail_accounts WHERE address = ?",
+                "INSERT INTO mailboxes (id, mail_account_id, name, role)
+                 VALUES (?, ?, 'INBOX', 'inbox')",
             )
-            .bind(address.as_str())
+            .bind(Text(MailboxId::generate()))
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
@@ -166,24 +159,72 @@ impl InstanceDatabases {
                      SELECT uid_validity FROM mailboxes
                      WHERE mail_account_id = mail_accounts.id AND role = 'inbox'
                  )
-                 WHERE address = ?",
+                 WHERE id = ?",
             )
-            .bind(address.as_str())
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
             sqlx::query(
-                "INSERT OR IGNORE INTO subscriptions (mail_account_id, name)
-                 SELECT id, 'INBOX' FROM mail_accounts WHERE address = ?",
+                "INSERT OR IGNORE INTO subscriptions (mail_account_id, name) VALUES (?, 'INBOX')",
             )
-            .bind(address.as_str())
+            .bind(Text(candidate_id))
             .execute(&mut *transaction)
             .await?;
-        }
+            candidate_id
+        } else if existing_password == ExistingPassword::Replace {
+            sqlx::query_scalar::<_, Text<MailAccountId>>(
+                "UPDATE mail_accounts SET password_hash = ? WHERE address = ? RETURNING id",
+            )
+            .bind(password_hash)
+            .bind(address.as_str())
+            .fetch_one(&mut *transaction)
+            .await?
+            .0
+        } else {
+            sqlx::query_scalar::<_, Text<MailAccountId>>(
+                "SELECT id FROM mail_accounts WHERE address = ?",
+            )
+            .bind(address.as_str())
+            .fetch_one(&mut *transaction)
+            .await?
+            .0
+        };
         transaction.commit().await?;
-        Ok(created)
+        Ok(CreatedMailAccount {
+            created,
+            id: account_id,
+        })
+    }
+
+    /// Replaces the password hash of an existing mail account without changing its mail or settings.
+    ///
+    /// Returns false if the instance has no mail account with this ID, including when its address
+    /// now belongs to a newer one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or written.
+    pub async fn reset_mail_account_password(
+        &self,
+        instance_id: InstanceId,
+        id: MailAccountId,
+        password_hash: &str,
+    ) -> Result<bool, CreateMailAccountError> {
+        let mut connection = self.open(instance_id).await?;
+        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let result = sqlx::query("UPDATE mail_accounts SET password_hash = ? WHERE id = ?")
+            .bind(password_hash)
+            .bind(Text(id))
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Removes the mail account and its database records in one transaction.
+    ///
+    /// Returns false if the instance has no mail account with this ID, including when its address
+    /// now belongs to a newer one, or if the instance was deleted.
     ///
     /// Shared message objects remain available to other mail accounts.
     ///
@@ -193,15 +234,23 @@ impl InstanceDatabases {
     pub async fn remove_mail_account(
         &self,
         instance_id: InstanceId,
-        address: &EmailAddress,
+        id: MailAccountId,
     ) -> Result<bool, RemoveMailAccountError> {
+        if instance_deletion::is_marked(&self.directory, instance_id)
+            .await
+            .map_err(sqlx::Error::from)?
+        {
+            return Ok(false);
+        }
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let id = sqlx::query_scalar::<_, String>("SELECT id FROM mail_accounts WHERE address = ?")
-            .bind(address.as_str())
-            .fetch_optional(&mut *transaction)
-            .await?;
-        if let Some(id) = &id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM mail_accounts WHERE id = ?)",
+        )
+        .bind(Text(id))
+        .fetch_one(&mut *transaction)
+        .await?;
+        if exists {
             for sql in [
                 "DELETE FROM mailbox_messages WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE mail_account_id = ?)",
                 "DELETE FROM message_keywords WHERE message_id IN (SELECT id FROM messages WHERE mail_account_id = ?)",
@@ -217,11 +266,47 @@ impl InstanceDatabases {
                 "UPDATE submissions SET original_message_id = NULL, original_subject = NULL WHERE mail_account_id = ?",
                 "DELETE FROM mail_accounts WHERE id = ?",
             ] {
-                sqlx::query(sql).bind(id).execute(&mut *transaction).await?;
+                sqlx::query(sql)
+                    .bind(Text(id))
+                    .execute(&mut *transaction)
+                    .await?;
             }
         }
         transaction.commit().await?;
-        Ok(id.is_some())
+        Ok(exists)
+    }
+
+    /// Deletes the Instance Database durably, and refuses to open it or create it again.
+    ///
+    /// Repeating it succeeds, so an interrupted deletion can be finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be removed or its removal cannot be flushed.
+    pub async fn delete_instance(
+        &self,
+        instance_id: InstanceId,
+    ) -> Result<(), DeleteInstanceError> {
+        instance_deletion::mark(&self.directory, instance_id).await?;
+        self.remove_database(instance_id).await?;
+        instance_deletion::sync_directory(&self.directory).await?;
+        Ok(())
+    }
+
+    async fn remove_database(&self, instance_id: InstanceId) -> std::io::Result<()> {
+        let database = self.database_path(instance_id);
+        // A crash can leave the rollback journal, which holds pages of the database.
+        let journal = self
+            .directory
+            .join(format!("{instance_id}.sqlite3-journal"));
+        for path in [database, journal] {
+            instance_deletion::missing_is_ok(tokio::fs::remove_file(path).await)?;
+        }
+        Ok(())
+    }
+
+    fn database_path(&self, instance_id: InstanceId) -> PathBuf {
+        self.directory.join(format!("{instance_id}.sqlite3"))
     }
 
     /// Returns whether the instance has a mail account with this address.
@@ -260,9 +345,9 @@ impl InstanceDatabases {
                 && let Some(id) = path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
-                    .and_then(|stem| stem.parse::<uuid::Uuid>().ok())
+                    .and_then(|stem| stem.parse().ok())
             {
-                instances.push(InstanceId::from(id));
+                instances.push(id);
             }
         }
         Ok(instances)
@@ -282,10 +367,15 @@ impl InstanceDatabases {
         create_if_missing: bool,
     ) -> Result<SqliteConnection, sqlx::Error> {
         let options = SqliteConnectOptions::new()
-            .filename(self.directory.join(format!("{instance_id}.sqlite3")))
+            .filename(self.database_path(instance_id))
             .create_if_missing(create_if_missing)
             .busy_timeout(SQLITE_BUSY_TIMEOUT);
         let mut connection = SqliteConnection::connect_with(&options).await?;
+        if instance_deletion::is_marked(&self.directory, instance_id).await? {
+            connection.close().await?;
+            self.remove_database(instance_id).await?;
+            return Err(instance_deletion::deleted_error().into());
+        }
         let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
             .fetch_one(&mut connection)
             .await?;

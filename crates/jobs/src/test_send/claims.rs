@@ -1,13 +1,19 @@
 //! Registry-side fencing and recovery for the single Test Send attempt.
 
-use sqlx::{Postgres, Row, Transaction, types::Json};
-use uuid::Uuid;
+use haku_id::{AttemptId, InstanceId, JobId, TestSendId};
+use sqlx::{
+    Postgres, Row, Transaction,
+    types::{Json, Text},
+};
 
 use crate::claims::{
     BUSY_INSTANCE_LIMIT, Eligibility, JobKind, candidate, claim_seconds, lock_renewal, reserve,
 };
 
 use super::{JobRegistryError, RECOVERY_BATCH, RecoveredTest, TestClaim, TestQueue};
+
+/// The Job, its Test Send and Instance, the claim generation and whether delivery is uncertain.
+type RecoveredRow = (Text<JobId>, Text<TestSendId>, Text<InstanceId>, i64, bool);
 
 impl TestQueue<'_> {
     /// Claims a due Test Send while reserving capacity against the Instance live-claim limit.
@@ -46,8 +52,8 @@ impl TestQueue<'_> {
     async fn claim_candidate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        job: Uuid,
-        instance: Uuid,
+        job: JobId,
+        instance: InstanceId,
     ) -> Result<Option<TestClaim>, sqlx::Error> {
         if !reserve(tx, job, instance, Eligibility::default()).await? {
             return Ok(None);
@@ -62,8 +68,8 @@ impl TestQueue<'_> {
     async fn allocate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        job: Uuid,
-        instance: Uuid,
+        job: JobId,
+        instance: InstanceId,
     ) -> Result<TestClaim, sqlx::Error> {
         let row = sqlx::query(
             "UPDATE jobs AS j SET claim_generation = claim_generation + 1, claimed_by = $2,
@@ -79,19 +85,20 @@ impl TestQueue<'_> {
                        t.connection_name, t.connection_settings,
                        j.message_object, j.message_size, j.requires_8bit_mime, j.envelope_sender, j.recipients",
         )
-        .bind(job)
-        .bind(self.worker)
+        .bind(Text(job))
+        .bind(Text(self.worker))
         .bind(claim_seconds())
-        .bind(instance)
+        .bind(Text(instance))
         .bind(self.instance_claim_limit)
         .fetch_one(&mut **tx)
         .await?;
         Ok(TestClaim {
             job_id: job,
-            test_id: row.try_get("test_id")?,
+            test_id: row.try_get::<Text<_>, _>("test_id")?.0,
             instance_id: instance,
             domain: row.try_get("domain")?,
             generation: row.try_get("claim_generation")?,
+            attempt_id: AttemptId::generate(),
             queue_age_ms: row.try_get("queue_age_ms")?,
             connection: row.try_get("connection_name")?,
             settings: row.try_get("connection_settings")?,
@@ -118,7 +125,7 @@ impl TestQueue<'_> {
             "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
              WHERE job_id = $1 AND claim_expires_at > clock_timestamp()",
         )
-        .bind(claim.job_id)
+        .bind(Text(claim.job_id))
         .bind(claim_seconds())
         .execute(&mut *tx)
         .await?
@@ -137,7 +144,7 @@ impl TestQueue<'_> {
     ///
     /// Returns a PostgreSQL error if recovery cannot be confirmed.
     pub async fn recover(&self) -> Result<Vec<RecoveredTest>, JobRegistryError> {
-        let recovered: Vec<(Uuid, Uuid, Uuid, i64, bool)> = sqlx::query_as(
+        let recovered: Vec<RecoveredRow> = sqlx::query_as(
             "WITH expired AS MATERIALIZED (
                  SELECT job_id, claim_generation, claimed_by IS NOT NULL AS interrupted,
                         possible_handoff IS NOT NULL AS uncertain
@@ -170,7 +177,13 @@ impl TestQueue<'_> {
         Ok(recovered
             .into_iter()
             .map(
-                |(job_id, test_id, instance_id, claim_generation, delivery_uncertain)| {
+                |(
+                    Text(job_id),
+                    Text(test_id),
+                    Text(instance_id),
+                    claim_generation,
+                    delivery_uncertain,
+                )| {
                     RecoveredTest {
                         job_id,
                         test_id,
@@ -194,11 +207,11 @@ impl TestQueue<'_> {
                AND completed_at IS NULL AND instance_id = $4 AND test_id = $5
              FOR UPDATE",
         )
-        .bind(claim.job_id)
+        .bind(Text(claim.job_id))
         .bind(claim.generation)
-        .bind(self.worker)
-        .bind(claim.instance_id)
-        .bind(claim.test_id)
+        .bind(Text(self.worker))
+        .bind(Text(claim.instance_id))
+        .bind(Text(claim.test_id))
         .fetch_optional(&mut **tx)
         .await
     }

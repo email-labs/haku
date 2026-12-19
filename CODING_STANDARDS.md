@@ -151,7 +151,7 @@ The detail for each rule is in the [Rust standards](docs/rust.md).
 - **Libraries return error types, binaries use `anyhow`.**
 - **A panic means a bug.** No `unwrap`, and an `expect` names the invariant it relies on.
 - **`unsafe` is forbidden.**
-- **The portable core does no I/O.** No Tokio, filesystem or network in `crates/core` or `crates/protocol`.
+- **The portable core does no I/O.** No Tokio, filesystem or network in `crates/core`, `crates/protocol`, or `crates/id` without its `generate` feature.
 - **Identifiers and protocol values are newtypes** whose constructors check their rules.
 - **Lint exceptions use `#[expect]` with a reason.**
 - **Logs go through `tracing`**, never `println!`.

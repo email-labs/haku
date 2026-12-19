@@ -31,7 +31,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Native execution | Tokio, containers | Direction |
 | Self-hosting | Docker Compose | Direction |
 | Outbound delivery | Authenticated external SMTP first and opt-in direct-to-MX relay for self-hosted Haku; managed relay pool with sending controls for Haku Cloud | Decided ([ADR 0005](adr/0005-relay-pool-with-sending-controls.md), [ADR 0013](adr/0013-external-smtp-and-opt-in-direct-relay.md)) |
-| License | AGPL-3.0-only; Apache-2.0 for `packages/sdk` and `packages/contract` | Decided ([ADR 0003](adr/0003-agpl-with-apache-sdk.md), [ADR 0019](adr/0019-management-api-contract-package.md)) |
+| License | AGPL-3.0-only; Apache-2.0 for `packages/sdk`, `packages/contract`, `packages/id` and `crates/id` | Decided ([ADR 0003](adr/0003-agpl-with-apache-sdk.md), [ADR 0019](adr/0019-management-api-contract-package.md), [ADR 0020](adr/0020-prefixed-typeid-identifiers.md)) |
 
 ## Control plane
 
@@ -69,6 +69,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 Constraints:
 
 - The control plane pins Effect, its PostgreSQL adapter and the matching Drizzle ORM and Drizzle Kit releases exactly while their integration matures.
+- `better-auth`, `@better-auth/core` and `@better-auth/api-key` are pinned exactly, at one version, because Haku's fixed owners and closed routes depend on their hooks. Its Drizzle adapter awaits promises, which Drizzle's Effect client does not return, so it gets its own small pool through Bun's built-in PostgreSQL client. Keep its `experimental.joins` off: it needs Drizzle's older relations.
 - Zod is never imported by Haku code ([ADR 0001](adr/0001-effect-for-the-control-plane.md)).
 - The CLI is TypeScript so it shares the SDK, inferred from `packages/contract`, with the console instead of keeping a second API client.
 - A plain bun workspace is enough; no build orchestrator.
@@ -111,7 +112,7 @@ The protocol choices come from the [library research](research/mail-protocol-lib
 Constraints:
 
 - The IMAP libraries are pinned exactly, because their behavior is Haku's protocol behavior, and they stay behind Haku's own interfaces.
-- `crates/core` and `crates/protocol` take no dependency on Tokio, native networking, TLS or database drivers, and CI builds them for `wasm32-unknown-unknown` ([ADR 0004](adr/0004-portable-mail-engine-core.md)). WebAssembly support is checked by compiling only, not yet by running.
+- `crates/core`, `crates/protocol` and `crates/id` (`haku-id`, without its default `generate` feature) take no dependency on Tokio, native networking, TLS or database drivers, and CI builds them for `wasm32-unknown-unknown` ([ADR 0004](adr/0004-portable-mail-engine-core.md)). WebAssembly support is checked by compiling only, not yet by running.
 - Every dependency has a license compatible with AGPL-3.0 ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)).
 - Haku uses mature parsers and protocol libraries where they meet its needs, and writes the session and mailbox behavior around them.
 - Keep `mail-send` inside the shared native SMTP implementation. Haku controls the DATA terminator so Worker can record a possible handoff before the SMTP server can accept the Message. [Delivery adapters](architecture.md#delivery-adapters)

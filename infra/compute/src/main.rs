@@ -7,6 +7,7 @@ mod delivery;
 mod dkim;
 mod expiry;
 mod imap;
+mod instance_deletion;
 mod jmap;
 mod message_index;
 mod outbox;
@@ -17,6 +18,7 @@ mod storage_quotas;
 mod submission;
 mod test_send;
 
+use sqlx::types::Text;
 use std::{fmt::Display, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -34,9 +36,11 @@ use haku_contract::{
     CreateMailAccountRequest, CreateMailAccountResponse, DELIVER_MESSAGE_PATH, DKIM_PATH,
     JMAP_API_PATH, JMAP_DOWNLOAD_PATH, JMAP_EVENT_SOURCE_PATH, JMAP_SESSION_PATH, JMAP_UPLOAD_PATH,
     LIST_MAILBOXES_PATH, READ_MAILBOX_PATH, READ_MESSAGE_PATH, REMOVE_MAIL_ACCOUNT_PATH,
-    REQUEST_ID_HEADER, ROUTING_CHANGES_PATH, RemoveMailAccountRequest,
+    REQUEST_ID_HEADER, RESET_MAIL_ACCOUNT_PASSWORD_PATH, ROUTING_CHANGES_PATH,
+    RemoveMailAccountRequest, ResetMailAccountPasswordRequest,
 };
-use haku_storage::{InstanceDatabases, InstanceId, MessageStorage};
+use haku_id::{InstanceId, RequestId};
+use haku_storage::{ExistingPassword, InstanceDatabases, MessageStorage};
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgPoolOptions;
 use subtle::ConstantTimeEq;
@@ -148,17 +152,12 @@ async fn main() -> Result<()> {
         .context("Compute HTTP server failed")
 }
 
-/// Builds the HTTP routes: the control plane's, behind its secret, and Edge's, behind Edge's secret.
-fn router(
-    compute: Arc<Compute>,
-    dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
-    edge_hostname: String,
+/// Builds the control plane's HTTP routes, behind its secret.
+fn control_plane_routes(
+    record_checks: Router<Arc<Compute>>,
     control_plane_secret: SecretString,
-    edge_secret: SecretString,
-    worker_secret: SecretString,
-) -> Router {
-    let record_checks = required_records::routes(Arc::clone(&compute), dns_resolver, edge_hostname);
-    let control_plane = Router::new()
+) -> Router<Arc<Compute>> {
+    Router::new()
         .route(
             CREATE_MAIL_ACCOUNT_PATH,
             post(create_mail_account).layer(DefaultBodyLimit::max(CREATE_MAIL_ACCOUNT_BODY_LIMIT)),
@@ -166,6 +165,16 @@ fn router(
         .route(
             REMOVE_MAIL_ACCOUNT_PATH,
             post(remove_mail_account)
+                .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
+        )
+        .route(
+            RESET_MAIL_ACCOUNT_PASSWORD_PATH,
+            post(reset_mail_account_password)
+                .layer(DefaultBodyLimit::max(CREATE_MAIL_ACCOUNT_BODY_LIMIT)),
+        )
+        .route(
+            haku_contract::DELETE_INSTANCE_PATH,
+            post(instance_deletion::delete)
                 .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
         )
         .route(
@@ -182,10 +191,29 @@ fn router(
             post(storage_quotas::usage)
                 .layer(DefaultBodyLimit::max(delivery::CHECK_RECIPIENT_BODY_LIMIT)),
         )
+        .route(
+            haku_contract::MAIL_ACCOUNTS_STORAGE_USAGE_PATH,
+            post(storage_quotas::mail_accounts_usage).layer(DefaultBodyLimit::max(
+                storage_quotas::MAIL_ACCOUNTS_STORAGE_USAGE_BODY_LIMIT,
+            )),
+        )
         .route_layer(middleware::from_fn_with_state(
             control_plane_secret,
             authenticate_service,
-        ));
+        ))
+}
+
+/// Builds the HTTP routes: the control plane's, Edge's and Worker's, each behind its own secret.
+fn router(
+    compute: Arc<Compute>,
+    dns_resolver: impl haku_auth::dns::DnsResolver + 'static,
+    edge_hostname: String,
+    control_plane_secret: SecretString,
+    edge_secret: SecretString,
+    worker_secret: SecretString,
+) -> Router {
+    let record_checks = required_records::routes(Arc::clone(&compute), dns_resolver, edge_hostname);
+    let control_plane = control_plane_routes(record_checks, control_plane_secret);
     let edge = Router::new()
         .route(ROUTING_CHANGES_PATH, get(routing::changes))
         .route(
@@ -273,18 +301,20 @@ async fn authenticate_service(
 /// `request_id`.
 async fn request_span(request: Request, next: Next) -> Response {
     let request_id = request_id(request.headers());
-    let span = tracing::info_span!("request", request_id = request_id.as_deref());
+    let span = tracing::info_span!(
+        "request",
+        request_id = request_id.map(tracing::field::display)
+    );
     next.run(request).instrument(span).await
 }
 
-/// Reads Edge's request ID. A value that is not a UUID is dropped, so a client cannot write
+/// Reads Edge's request ID. Any other value is dropped, so a client cannot write
 /// arbitrary text into the logs.
-fn request_id(headers: &HeaderMap) -> Option<String> {
+fn request_id(headers: &HeaderMap) -> Option<RequestId> {
     headers
         .get(REQUEST_ID_HEADER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<uuid::Uuid>().ok())
-        .map(|id| id.to_string())
+        .and_then(|value| value.parse::<RequestId>().ok())
 }
 
 fn authorized(headers: &HeaderMap, secret: &SecretString) -> bool {
@@ -298,56 +328,84 @@ fn authorized(headers: &HeaderMap, secret: &SecretString) -> bool {
         && bool::from(token.ct_eq(secret.expose_secret().as_bytes()))
 }
 
+/// Refuses a Mail Account password that is empty or too long to hash.
+fn require_password_length(password: &SecretString) -> Result<(), StatusCode> {
+    if (1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password.expose_secret().len()) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNPROCESSABLE_ENTITY)
+    }
+}
+
+/// Hashes a Mail Account's new password with a fresh salt, off the async threads.
+async fn hash_new_password(password: SecretString) -> Result<String, StatusCode> {
+    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
+    getrandom::fill(&mut salt).map_err(|cause| {
+        internal_error_caused_by("cannot generate a mail credential salt", cause)
+    })?;
+    tokio::task::spawn_blocking(move || hash_password(&password, &salt))
+        .await
+        .map_err(|cause| internal_error_caused_by("mail credential hashing task failed", cause))?
+        .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))
+}
+
 async fn create_mail_account(
     State(compute): State<Arc<Compute>>,
     request: Result<Json<CreateMailAccountRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateMailAccountResponse>), StatusCode> {
     // JSON rejection details can contain rejected input, including a credential.
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let password_length = request.password.expose_secret().len();
-    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password_length) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    require_password_length(&request.password)?;
     let instance_id = compute
-        .route(request.address.domain())
+        .authorized_route(request.address.domain(), request.instance_id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let mut salt = [0; MAIL_PASSWORD_SALT_LENGTH];
-    getrandom::fill(&mut salt).map_err(|cause| {
-        internal_error_caused_by("cannot generate a mail credential salt", cause)
-    })?;
-    let password_hash =
-        tokio::task::spawn_blocking(move || hash_password(&request.password, &salt))
-            .await
-            .map_err(|cause| {
-                internal_error_caused_by("mail credential hashing task failed", cause)
-            })?
-            .map_err(|cause| internal_error_caused_by("cannot hash mail credential", cause))?;
-    let created = compute
+    let password_hash = hash_new_password(request.password).await?;
+    let outcome = compute
         .databases
-        .create_mail_account(instance_id, &request.address, &password_hash)
+        .provision_mail_account(
+            instance_id,
+            request.id,
+            &request.address,
+            &password_hash,
+            if request.replace_password {
+                ExistingPassword::Replace
+            } else {
+                ExistingPassword::Keep
+            },
+        )
         .await
         .map_err(|cause| internal_error_caused_by("cannot store mail account", cause))?;
-    let status = if created {
+    if outcome.created || request.replace_password {
         routing::account_changed(&compute).await;
+    }
+    let status = if outcome.created {
         StatusCode::CREATED
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(CreateMailAccountResponse { created })))
+    Ok((
+        status,
+        Json(CreateMailAccountResponse {
+            created: outcome.created,
+            id: outcome.id,
+        }),
+    ))
 }
 
 async fn remove_mail_account(
     State(compute): State<Arc<Compute>>,
     Json(request): Json<RemoveMailAccountRequest>,
 ) -> Result<StatusCode, StatusCode> {
-    let Some(instance_id) = compute.route(request.address.domain()).await? else {
-        return Ok(StatusCode::NO_CONTENT);
-    };
+    // An Instance deletion that failed halfway leaves mail accounts whose domains no longer route.
+    let instance_id = compute
+        .authorized_route(request.address.domain(), request.instance_id)
+        .await?
+        .unwrap_or(request.instance_id);
     let removed = compute
         .databases
-        .remove_mail_account(instance_id, &request.address)
+        .remove_mail_account(instance_id, request.id)
         .await
         .map_err(|cause| internal_error_caused_by("cannot remove mail account", cause))?;
     if removed {
@@ -356,17 +414,73 @@ async fn remove_mail_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn reset_mail_account_password(
+    State(compute): State<Arc<Compute>>,
+    request: Result<Json<ResetMailAccountPasswordRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, StatusCode> {
+    // JSON rejection details can contain rejected input, including a credential.
+    let Json(request) = request.map_err(|rejection| rejection.status())?;
+    require_password_length(&request.password)?;
+    let instance_id = compute
+        .authorized_route(request.address.domain(), request.instance_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let password_hash = hash_new_password(request.password).await?;
+    let updated = compute
+        .databases
+        .reset_mail_account_password(instance_id, request.id, &password_hash)
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot update mail account password", cause))?;
+    if !updated {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    routing::account_changed(&compute).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 impl Compute {
+    /// Answers `NOT_FOUND` for an Instance the platform registry does not have. An Instance that a
+    /// failed deletion left without routes still has its Mail Accounts, so routes do not matter.
+    async fn require_instance(&self, id: InstanceId) -> Result<(), StatusCode> {
+        sqlx::query_scalar::<_, Text<InstanceId>>("SELECT id FROM instances WHERE id = $1")
+            .bind(Text(id))
+            .fetch_optional(&self.registry)
+            .await
+            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?
+            .map(|_instance| ())
+            .ok_or(StatusCode::NOT_FOUND)
+    }
+
     /// Resolves the instance a domain is routed to in the platform registry.
     async fn route(&self, domain: &str) -> Result<Option<InstanceId>, StatusCode> {
-        sqlx::query_scalar::<_, uuid::Uuid>(
+        sqlx::query_scalar::<_, Text<InstanceId>>(
             "SELECT instance_id FROM domain_routes WHERE domain = $1",
         )
         .bind(domain)
         .fetch_optional(&self.registry)
         .await
-        .map(|instance| instance.map(InstanceId::from))
+        .map(|instance| instance.map(Text::into_inner))
         .map_err(|cause| internal_error_caused_by("cannot resolve a domain route", cause))
+    }
+
+    /// Resolves a domain's route like [`Self::route`], and refuses one that leads to an Instance
+    /// other than the one the control plane authorized.
+    async fn authorized_route(
+        &self,
+        domain: &str,
+        authorized: InstanceId,
+    ) -> Result<Option<InstanceId>, StatusCode> {
+        let routed = self.route(domain).await?;
+        if routed.is_some_and(|instance_id| instance_id != authorized) {
+            tracing::warn!(
+                event = "mail_account.instance_mismatch",
+                instance_id = %authorized,
+                "refused a Mail Account change outside the authorized Instance"
+            );
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        Ok(routed)
     }
 }
 
@@ -424,8 +538,9 @@ pub(crate) mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use haku_auth::dns::testing::FakeDns;
     use haku_contract::{
-        CHECK_RECORDS_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH, RELEASE_TEST_SEND_PATH,
-        REQUEST_ID_HEADER, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
+        CHECK_RECORDS_PATH, DELETE_INSTANCE_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH,
+        RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, RemoveMailAccountRequest,
+        SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -495,6 +610,12 @@ pub(crate) mod tests {
                 missing_json,
             ),
             (
+                DELETE_INSTANCE_PATH,
+                &control_plane,
+                [&edge, &worker],
+                missing_json,
+            ),
+            (
                 PREPARE_TEST_SEND_PATH,
                 &control_plane,
                 [&edge, &worker],
@@ -536,24 +657,79 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn removes_a_mail_account_whose_domain_no_longer_routes() -> anyhow::Result<()> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(());
+        };
+        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
+        // The empty temporary table is visible only to this endpoint's registry connection.
+        compute.registry = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::query("CREATE TEMP TABLE domain_routes (domain text, instance_id text)")
+            .execute(&compute.registry)
+            .await?;
+        let compute = std::sync::Arc::new(compute);
+        let instance_id = haku_id::InstanceId::generate();
+        let address: haku_core::email_address::EmailAddress = "mail@example.test".parse()?;
+        let id = compute
+            .databases
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
+            .await?
+            .id;
+
+        for _attempt in 0..2 {
+            let request = RemoveMailAccountRequest {
+                instance_id,
+                id,
+                address: address.clone(),
+            };
+            let removed = super::remove_mail_account(
+                axum::extract::State(std::sync::Arc::clone(&compute)),
+                axum::Json(request),
+            )
+            .await;
+            assert_eq!(removed, Ok(axum::http::StatusCode::NO_CONTENT));
+            assert!(
+                !compute
+                    .databases
+                    .mail_account_exists(instance_id, &address)
+                    .await?
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) const EDGE_HOSTNAME: &str = "mx.example.test";
 
     #[test]
-    fn request_id_keeps_a_uuid_and_drops_anything_else() {
+    fn request_id_keeps_a_request_id_and_drops_anything_else() {
         let mut headers = HeaderMap::new();
         headers.insert(
             REQUEST_ID_HEADER,
-            HeaderValue::from_static("0f8fad5b-d9cb-469f-a165-70867728950e"),
+            HeaderValue::from_static("req_01jcap8t00efzr8r4w2zj6m7qk"),
         );
         assert_eq!(
-            request_id(&headers).as_deref(),
-            Some("0f8fad5b-d9cb-469f-a165-70867728950e")
+            request_id(&headers).map(|id| id.to_string()).as_deref(),
+            Some("req_01jcap8t00efzr8r4w2zj6m7qk")
         );
-        headers.insert(
-            REQUEST_ID_HEADER,
-            HeaderValue::from_static("forged event=job.claimed"),
-        );
-        assert_eq!(request_id(&headers), None);
+        for other in [
+            "forged event=job.claimed",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "inst_01jcap8t00efzr8r4w2zj6m7qk",
+        ] {
+            headers.insert(REQUEST_ID_HEADER, HeaderValue::from_static(other));
+            assert_eq!(request_id(&headers), None, "{other}");
+        }
         assert_eq!(request_id(&HeaderMap::new()), None);
     }
 

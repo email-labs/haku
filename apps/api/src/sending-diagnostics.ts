@@ -1,4 +1,5 @@
 /** Redacted sending diagnostics from the Platform Registry. */
+import { JobId, SubmissionId } from "@haku/id";
 import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
 import { Registry } from "./database";
@@ -11,6 +12,8 @@ class DiagnosticsFailed extends Data.TaggedError("DiagnosticsFailed")<{
   message: string;
   cause: unknown;
 }> {}
+/** What identifies a sending Job: its own ID or its Submission's. */
+const sendingId = Schema.Union([SubmissionId.schema, JobId.schema]);
 const rows = Schema.Array(Schema.Struct({ diagnostic: Schema.String }));
 const failed = (cause: unknown) =>
   new DiagnosticsFailed({
@@ -107,13 +110,13 @@ export const inspectQueue = Effect.fn("inspectQueue")(function* (id: string | nu
     );
     result = [...active, ...recent];
   } else {
-    const valid = yield* Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(id).pipe(
+    const valid = yield* Schema.decodeUnknownEffect(sendingId)(id).pipe(
       Effect.mapError(
         () => new DiagnosticsNotFound({ message: "No sending Job found for that ID" }),
       ),
     );
     result = yield* query(
-      sql`(${jobs.submissionId} = ${valid} OR ${jobs.jobId} = ${valid}::uuid)`,
+      JobId.is(valid) ? eq(jobs.jobId, valid) : eq(jobs.submissionId, valid),
       QUEUE_LIMIT,
     );
   }

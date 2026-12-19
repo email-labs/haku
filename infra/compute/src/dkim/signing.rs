@@ -4,9 +4,10 @@ use haku_auth::dkim::{
     KeyBinding, SealedPrivateKey, SelectorName, open_private_key, signature_header,
 };
 use haku_core::submission::{PREPARED_MESSAGE_OVERHEAD, SubmissionRejection};
+use haku_id::InstanceId;
 use haku_jobs::activation::ConnectionKind;
 use haku_protocol::submission::PreparedMessage;
-use haku_storage::{ActiveSelector, DkimMode, InstanceId};
+use haku_storage::{ActiveSelector, DkimMode};
 
 use crate::Compute;
 

@@ -4,11 +4,11 @@ use haku_core::{
     delivery::{Outcome, RecipientDelivery},
     storage_quota::StorageLimits,
 };
+use haku_id::{InstanceId, SubmissionId};
 use haku_storage::{
-    InstanceDatabases, InstanceId, MessageStorage, NewSubmission, RecordSubmissionError,
-    SendingLimits, StatusChange,
+    InstanceDatabases, MessageStorage, NewSubmission, RecordSubmissionError, SendingLimits,
+    StatusChange,
 };
-use uuid::Uuid;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -17,10 +17,16 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_path_buf());
-    let instance = InstanceId::from(Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let sender = "sender@example.test".parse()?;
     databases
-        .create_mail_account(instance, &sender, "test-password-hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &sender,
+            "test-password-hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance, &sender)
@@ -30,7 +36,7 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
     let storage = MessageStorage::new(directory.path().join("messages"));
     let key = storage.put(instance, b"synthetic\r\n").await?;
     let first = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account.id,
         sender: &sender,
         recipients: &recipients,
@@ -49,7 +55,7 @@ async fn submission_storage_is_checked_atomically_and_a_retry_keeps_one_charge()
     };
     let other_key = storage.put(instance, b"other mail\n").await?;
     let second = NewSubmission {
-        id: Uuid::from_u128(2).into(),
+        id: SubmissionId::from_u128(2),
         message_object: &other_key,
         ..first
     };
@@ -116,7 +122,7 @@ struct Accepted {
     _directory: tempfile::TempDir,
     databases: InstanceDatabases,
     instance: InstanceId,
-    submission_id: Uuid,
+    submission_id: SubmissionId,
 }
 
 const SIZE: u64 = 11;
@@ -124,10 +130,16 @@ const SIZE: u64 = 11;
 async fn accepted_submission() -> Result<Accepted, Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_path_buf());
-    let instance = InstanceId::from(Uuid::from_u128(1));
+    let instance = InstanceId::from_u128(1);
     let sender = "sender@example.test".parse()?;
     databases
-        .create_mail_account(instance, &sender, "test-password-hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &sender,
+            "test-password-hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance, &sender)
@@ -138,7 +150,7 @@ async fn accepted_submission() -> Result<Accepted, Box<dyn std::error::Error>> {
         .put(instance, b"synthetic\r\n")
         .await?;
     let submission = NewSubmission {
-        id: Uuid::from_u128(1).into(),
+        id: SubmissionId::from_u128(1),
         mail_account_id: &account.id,
         sender: &sender,
         recipients: &recipients,
@@ -167,7 +179,7 @@ async fn accepted_submission() -> Result<Accepted, Box<dyn std::error::Error>> {
         _directory: directory,
         databases,
         instance,
-        submission_id: Uuid::from_u128(1),
+        submission_id: SubmissionId::from_u128(1),
     })
 }
 
@@ -202,7 +214,7 @@ impl Accepted {
         self.databases
             .apply_submission_status(
                 self.instance,
-                self.submission_id.into(),
+                self.submission_id,
                 &StatusChange {
                     version: 1,
                     applied_at: NOW,

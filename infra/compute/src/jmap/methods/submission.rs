@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use haku_core::{
     delivery::RecipientDelivery,
     email_address::EmailAddress,
-    message::MessageId,
-    submission::{MAX_SUBMISSION_RECIPIENTS, SubmissionId, SubmissionRejection},
+    submission::{MAX_SUBMISSION_RECIPIENTS, SubmissionRejection},
 };
+use haku_id::{MessageId, SubmissionId};
+
 use haku_protocol::jmap::{
     changes::{ChangesArguments, page},
     query::{GetArguments, utc_date},
@@ -69,7 +70,7 @@ impl Reader<'_> {
             .submission_mail_account(self.instance_id, self.mail_account_id)
             .await
             .map_err(|cause| server_fail_caused_by("cannot read Identity", cause))?;
-        let id = self.mail_account_id.as_str();
+        let id = self.mail_account_id.to_string();
         let identity = address.map(|address| {
             select(
                 &json!({
@@ -132,7 +133,7 @@ impl Reader<'_> {
         }
         let refuse = |raw: String| {
             let id = resolve_creation_id(&raw, created_ids);
-            let error = if id == self.mail_account_id.as_str() {
+            let error = if id == self.mail_account_id.to_string() {
                 "forbidden"
             } else {
                 "notFound"
@@ -212,7 +213,7 @@ impl Reader<'_> {
         });
         let ids = resolved
             .as_ref()
-            .map(|ids| super::parse_ids(ids, SubmissionId::from).0);
+            .map(|ids| super::parse_ids::<SubmissionId>(ids).0);
         let limit = self.limits.max_objects_in_get.saturating_add(1);
         let (state, rows) = self
             .databases
@@ -237,7 +238,7 @@ impl Reader<'_> {
             .iter()
             .map(|row| {
                 select(
-                    &submission_object(self.mail_account_id.as_str(), row),
+                    &submission_object(&self.mail_account_id.to_string(), row),
                     &properties,
                 )
             })
@@ -369,7 +370,7 @@ impl Reader<'_> {
         if ids.is_empty() {
             return Ok(HashSet::new());
         }
-        let ids = super::parse_ids(&ids, SubmissionId::from).0;
+        let ids = super::parse_ids::<SubmissionId>(&ids).0;
         let (_, rows) = self
             .databases
             .jmap_submissions(
@@ -451,7 +452,9 @@ impl Reader<'_> {
     ) -> Result<RequestedSubmission, ReadCreateError> {
         let request: SubmissionCreate = serde_json::from_value(create)
             .map_err(|_invalid| invalid_properties(&["identityId", "emailId", "envelope"]))?;
-        if resolve_creation_id(&request.identity_id, created_ids) != self.mail_account_id.as_str() {
+        if resolve_creation_id(&request.identity_id, created_ids)
+            != self.mail_account_id.to_string()
+        {
             return Err(invalid_properties(&["identityId"]));
         }
         let (source, bytes) = self
@@ -473,12 +476,9 @@ impl Reader<'_> {
         max_size: u64,
     ) -> Result<(SubmissionSource, Vec<u8>), ReadCreateError> {
         let id = resolve_creation_id(&request.email_id, created_ids);
-        let id = id
-            .parse::<uuid::Uuid>()
-            .ok()
-            .filter(|uuid| uuid.to_string() == id)
-            .map(MessageId::from)
-            .ok_or_else(|| invalid_properties(&["emailId"]))?;
+        let id: MessageId = id
+            .parse()
+            .map_err(|_not_a_message| invalid_properties(&["emailId"]))?;
         let row = self
             .databases
             .emails(self.instance_id, self.mail_account_id, &[id])
@@ -523,7 +523,7 @@ impl Reader<'_> {
             sources.insert(creation_id.clone(), create.row.source.email_id);
             response.created.insert(
                 creation_id,
-                created_object(self.mail_account_id.as_str(), &create),
+                created_object(&self.mail_account_id.to_string(), &create),
             );
         }
         sources

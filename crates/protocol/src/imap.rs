@@ -28,6 +28,7 @@ use haku_core::{
     message::Uid,
     storage_quota::StorageQuotaScope,
 };
+use haku_id::MailboxId;
 use imap_codec::{
     AuthenticateDataCodec, CommandCodec, IdleDoneCodec, ResponseCodec,
     decode::Decoder,
@@ -118,7 +119,7 @@ pub enum Authentication {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchRequest {
     /// The opaque mailbox ID from the selected [`MailboxContents`].
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// The messages to answer, in response order.
     pub messages: Vec<FetchTarget>,
     /// UIDs of unseen messages that must be marked `\Seen` because of a non-`.PEEK` fetch.
@@ -140,7 +141,7 @@ pub struct FetchTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreRequest {
     /// The selected mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// UIDs of the target messages.
     pub uids: Vec<Uid>,
     /// Update mode (`FLAGS`, `+FLAGS`, `-FLAGS`).
@@ -155,7 +156,7 @@ pub struct StoreRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TransferRequest {
     /// The selected source mailbox ID.
-    pub source_mailbox_id: String,
+    pub source_mailbox_id: MailboxId,
     /// The destination mailbox name.
     pub destination_name: String,
     /// UIDs to copy or move.
@@ -166,7 +167,7 @@ pub struct TransferRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpungeRequest {
     /// The selected mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// Optional UID filter (`UID EXPUNGE`).
     pub uids: Option<Vec<Uid>>,
 }
@@ -190,7 +191,7 @@ pub struct AppendRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchRequest {
     /// The selected mailbox ID.
-    pub mailbox_id: String,
+    pub mailbox_id: MailboxId,
     /// Search criteria to evaluate.
     pub criteria: MailboxSearch,
 }
@@ -1461,7 +1462,7 @@ impl Session {
             self.reply(format!("{tag} OK CLOSE completed"));
             return;
         }
-        let mailbox_id = selected.snapshot.id.clone();
+        let mailbox_id = selected.snapshot.id;
         self.state = State::AwaitingExpunge {
             tag: tag.to_owned(),
             silent_close: true,
@@ -1489,7 +1490,7 @@ impl Session {
                 .map(|target| target.message.uid)
                 .collect()
         });
-        let mailbox_id = selected.snapshot.id.clone();
+        let mailbox_id = selected.snapshot.id;
         self.state = State::AwaitingExpunge {
             tag: tag.to_owned(),
             silent_close: false,
@@ -1640,7 +1641,7 @@ impl Session {
             StoreType::Remove => FlagUpdateMode::Remove,
         };
         let silent = matches!(response, StoreResponse::Silent);
-        let mailbox_id = selected.snapshot.id.clone();
+        let mailbox_id = selected.snapshot.id;
         self.state = State::AwaitingStore {
             tag: tag.to_owned(),
             uid,
@@ -1682,7 +1683,7 @@ impl Session {
             .map(|target| target.message.uid)
             .collect();
         let request = TransferRequest {
-            source_mailbox_id: selected.snapshot.id.clone(),
+            source_mailbox_id: selected.snapshot.id,
             destination_name: destination_name.clone(),
             uids,
         };
@@ -1732,7 +1733,7 @@ impl Session {
             self.reply(format!("{tag} OK SEARCH completed"));
             return;
         }
-        let mailbox_id = selected.snapshot.id.clone();
+        let mailbox_id = selected.snapshot.id;
         self.state = State::AwaitingSearch {
             tag: tag.to_owned(),
             uid,
@@ -2004,7 +2005,7 @@ impl Session {
             Vec::new()
         };
         let request = FetchRequest {
-            mailbox_id: selected.snapshot.id.clone(),
+            mailbox_id: selected.snapshot.id,
             messages,
             mark_seen_uids: mark_seen_uids.clone(),
         };

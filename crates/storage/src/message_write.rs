@@ -7,15 +7,12 @@
 
 use std::collections::BTreeSet;
 
-use haku_core::{
-    message::{ImapMetadata, MessageId, ThreadId},
-    thread::base_subject,
-};
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-use uuid::Uuid;
+use haku_core::{message::ImapMetadata, thread::base_subject};
+use haku_id::{MailAccountId, MessageId, ThreadId};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction, types::Text};
 
 use crate::{
-    DataType, DeliveryFingerprint, MailAccountId, MessageObjectKey,
+    DataType, DeliveryFingerprint, MessageObjectKey,
     mail_account_write::{ChangeKind, MailAccountChange},
 };
 
@@ -91,24 +88,22 @@ pub(crate) async fn assign_thread(
 ) -> Result<ThreadId, sqlx::Error> {
     let subject = message.base_subject();
     for key in message.thread_keys() {
-        let thread = sqlx::query_scalar::<_, String>(
+        let thread = sqlx::query_scalar::<_, Text<ThreadId>>(
             "SELECT m.thread_id FROM message_thread_keys k
              JOIN messages m ON m.id = k.message_id
              WHERE k.mail_account_id = ? AND k.header_message_id = ? AND m.base_subject = ?
              ORDER BY m.rowid LIMIT 1",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(key)
         .bind(&subject)
         .fetch_optional(&mut *connection)
         .await?;
-        if let Some(thread) = thread {
-            let thread =
-                Uuid::parse_str(&thread).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-            return Ok(ThreadId::from(thread));
+        if let Some(Text(thread)) = thread {
+            return Ok(thread);
         }
     }
-    Ok(ThreadId::from(message.id))
+    Ok(ThreadId::for_first_message(message.id))
 }
 
 /// Takes the next `count` UIDs of the Mailbox, from `uid_next` as the caller read it.
@@ -143,7 +138,7 @@ pub(crate) async fn insert_message(
         transaction,
         &MessageRow {
             id: &message_id,
-            mail_account_id: change.mail_account_id().as_str(),
+            mail_account_id: change.mail_account_id(),
             thread_id: &thread_id,
             message_object: message.message_object.as_str(),
             size: i64::try_from(message.size)
@@ -173,7 +168,7 @@ pub(crate) async fn insert_message(
         change.record(DataType::Mailbox, placement.mailbox_id, ChangeKind::Counts);
     }
     change.record(DataType::Email, message_id, ChangeKind::Created);
-    let thread_kind = if insert.thread_id == ThreadId::from(message.id) {
+    let thread_kind = if insert.thread_id == ThreadId::for_first_message(message.id) {
         ChangeKind::Created
     } else {
         ChangeKind::Updated
@@ -196,7 +191,7 @@ pub(crate) async fn copy_message(
          FROM messages WHERE id = ? AND mail_account_id = ?",
     )
     .bind(source_id)
-    .bind(change.mail_account_id().as_str())
+    .bind(Text(change.mail_account_id()))
     .fetch_one(&mut **transaction)
     .await?;
     let thread_id: &str = source.try_get("thread_id")?;
@@ -204,7 +199,7 @@ pub(crate) async fn copy_message(
         transaction,
         &MessageRow {
             id: copy_id,
-            mail_account_id: change.mail_account_id().as_str(),
+            mail_account_id: change.mail_account_id(),
             thread_id,
             message_object: source.try_get("message_object")?,
             size: source.try_get("size")?,
@@ -338,7 +333,7 @@ pub(crate) async fn delete_messages(
         let remains = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE mail_account_id = ? AND thread_id = ?)",
         )
-        .bind(change.mail_account_id().as_str())
+        .bind(Text(change.mail_account_id()))
         .bind(thread_id)
         .fetch_one(&mut **transaction)
         .await?;
@@ -355,7 +350,7 @@ pub(crate) async fn delete_messages(
 /// The columns of one `messages` row.
 struct MessageRow<'a> {
     id: &'a str,
-    mail_account_id: &'a str,
+    mail_account_id: &'a MailAccountId,
     thread_id: &'a str,
     message_object: &'a str,
     size: i64,
@@ -381,7 +376,7 @@ async fn insert_message_row(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(row.id)
-    .bind(row.mail_account_id)
+    .bind(Text(row.mail_account_id))
     .bind(row.thread_id)
     .bind(row.message_object)
     .bind(row.size)
@@ -408,7 +403,7 @@ async fn insert_thread_keys(
             "INSERT INTO message_thread_keys (mail_account_id, header_message_id, message_id)
              VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(key)
         .bind(message_id)
         .execute(&mut **transaction)

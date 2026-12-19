@@ -183,7 +183,7 @@ services:
         condition: service_healthy
 
   # Runs the control plane's DKIM commands against Compute, for example:
-  #   docker compose --profile tools run --rm dkim status --instance <uuid> --domain <domain>
+  #   docker compose --profile tools run --rm dkim status --instance <instance-id> --domain <domain>
   dkim:
     image: ${COMPOSE_PROJECT_NAME:-haku}-api
     profiles: ["tools"]

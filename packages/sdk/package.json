@@ -5,8 +5,8 @@
   "type": "module",
   "exports": {
     "./errors": "./src/errors.ts",
-    "./storage-quotas": "./src/storage-quotas.ts",
-    "./storage-quotas-effect": "./src/storage-quotas-effect.ts",
+    "./management": "./src/management.ts",
+    "./management-effect": "./src/management-effect.ts",
     "./management-transport": "./src/management-transport.ts"
   },
   "scripts": {
@@ -20,6 +20,7 @@
     "effect": "4.2.0"
   },
   "devDependencies": {
+    "@haku/id": "workspace:*",
     "@types/node": "^24.0.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",

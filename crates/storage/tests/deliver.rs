@@ -4,13 +4,11 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use haku_core::email_address::EmailAddress;
 use haku_core::storage_quota::StorageLimits;
-use haku_core::{
-    email_address::EmailAddress,
-    message::{MessageId, ThreadId},
-};
+use haku_id::{InstanceId, MessageId, ThreadId};
 use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, InstanceId, MessageDelivery, MessageStorage, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, MessageDelivery, MessageStorage, NewMessage,
 };
 use support::{make_every_change_counter_guard_lose, open_instance_database};
 
@@ -21,7 +19,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const INSTANCE: u128 = 1;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address() -> EmailAddress {
@@ -31,7 +29,7 @@ fn address() -> EmailAddress {
 fn message(id: u128, subject: &str, message_id: &str, references: &[&str]) -> MessageDelivery {
     MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            id: MessageId::from_u128(id),
             message_object: "a".repeat(64).parse().expect("test key is valid"),
             imap_metadata: haku_core::message::ImapMetadata::default(),
             size: 100,
@@ -50,7 +48,13 @@ async fn seeded() -> Result<(tempfile::TempDir, InstanceDatabases), Box<dyn std:
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(INSTANCE), &address(), "hash")
+        .provision_mail_account(
+            instance(INSTANCE),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     Ok((directory, databases))
 }
@@ -78,7 +82,7 @@ async fn delivered_message_enters_the_inbox_with_increasing_uids() -> TestResult
         .ok_or("mail account exists")?;
     assert_eq!(first.uid.get(), 1);
     assert_eq!(second.uid.get(), 2);
-    assert_eq!(first.id, MessageId::from(uuid::Uuid::from_u128(1)));
+    assert_eq!(first.id, MessageId::from_u128(1));
     assert_eq!(first.change, 1);
     assert_eq!(second.change, 2);
     Ok(())
@@ -208,7 +212,7 @@ async fn a_reply_joins_the_thread_of_the_message_it_references() -> TestResult {
     let original = deliver(message(1, "Plan", "<1@x>", &[])).await?;
     assert_eq!(
         original,
-        Some(ThreadId::from(MessageId::from(uuid::Uuid::from_u128(1))))
+        Some(ThreadId::for_first_message(MessageId::from_u128(1)))
     );
     let reply = deliver(message(2, "Re: plan", "<2@x>", &["<1@x>"])).await?;
     let late_reply = deliver(message(3, "RE: Plan", "<3@x>", &["<1@x>", "<2@x>"])).await?;
@@ -275,7 +279,13 @@ async fn retried_delivery_stores_one_copy_per_recipient() -> TestResult {
             .is_none()
     );
     databases
-        .create_mail_account(instance(INSTANCE), &other, "hash")
+        .provision_mail_account(
+            instance(INSTANCE),
+            None,
+            &other,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let retry = attempt(2, 1_700_000_600);
     let again = databases
@@ -334,6 +344,19 @@ async fn same_message_after_the_retry_window_is_a_new_copy() -> TestResult {
     Ok(())
 }
 
+async fn remove_address(
+    databases: &InstanceDatabases,
+    instance: InstanceId,
+    address: &EmailAddress,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let id = databases
+        .mail_account_credential(instance, address)
+        .await?
+        .ok_or("mail account exists")?
+        .id;
+    Ok(databases.remove_mail_account(instance, id).await?)
+}
+
 #[tokio::test]
 async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() -> TestResult {
     let (directory, databases) = seeded().await?;
@@ -341,7 +364,13 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
     let removed = address();
     let remaining: EmailAddress = "remaining@example.test".parse()?;
     databases
-        .create_mail_account(instance_id, &remaining, "other hash")
+        .provision_mail_account(
+            instance_id,
+            None,
+            &remaining,
+            "other hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let storage = MessageStorage::new(directory.path().join("messages"));
     let bytes = b"Subject: Shared message\r\n\r\nShared body\r\n";
@@ -362,8 +391,16 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
         .await?
         .ok_or("removed account exists before deletion")?
         .id;
-    assert!(databases.remove_mail_account(instance_id, &removed).await?);
-    assert!(!databases.remove_mail_account(instance_id, &removed).await?);
+    assert!(
+        databases
+            .remove_mail_account(instance_id, removed_id)
+            .await?
+    );
+    assert!(
+        !databases
+            .remove_mail_account(instance_id, removed_id)
+            .await?
+    );
     assert!(
         databases
             .mail_account_credential(instance_id, &removed)
@@ -387,12 +424,7 @@ async fn removing_one_mail_account_keeps_the_other_delivery_and_shared_object() 
     );
     assert_eq!(
         databases
-            .mailbox_message(
-                instance_id,
-                &credential.id,
-                &inbox.id,
-                inbox.messages[0].uid
-            )
+            .mailbox_message(instance_id, &credential.id, inbox.id, inbox.messages[0].uid)
             .await?,
         Some(key.clone())
     );
@@ -433,7 +465,13 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
     let first = address();
     let second = "other@example.test".parse()?;
     databases
-        .create_mail_account(instance, &second, "hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &second,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let message = message(1, "a", "<1@x>", &[]);
     databases
@@ -461,7 +499,7 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
     );
     let refused = MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(2)),
+            id: MessageId::from_u128(2),
             ..message.message.clone()
         },
         fingerprint: DeliveryFingerprint::of(b"another delivery"),
@@ -500,9 +538,9 @@ async fn delivery_charges_each_mail_account_and_refuses_a_new_message_over_its_l
         Some(100)
     );
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 100);
-    assert!(databases.remove_mail_account(instance, &first).await?);
+    assert!(remove_address(&databases, instance, &first).await?);
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 100);
-    assert!(databases.remove_mail_account(instance, &second).await?);
+    assert!(remove_address(&databases, instance, &second).await?);
     assert_eq!(databases.instance_storage_usage(instance, NOW).await?, 0);
     Ok(())
 }
@@ -574,7 +612,13 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
     let alice = address();
     let bob = "bob@example.test".parse()?;
     databases
-        .create_mail_account(instance, &bob, "hash")
+        .provision_mail_account(
+            instance,
+            None,
+            &bob,
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let first = message(1, "first", "<1@x>", &[]);
     let second = {
@@ -632,7 +676,7 @@ async fn concurrent_mail_accounts_share_one_instance_storage_limit() -> TestResu
 
     let shared = MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(3)),
+            id: MessageId::from_u128(3),
             ..winning_message.message.clone()
         },
         fingerprint: winning_message.fingerprint.clone(),
@@ -727,7 +771,7 @@ async fn a_retry_of_a_stored_delivery_passes_the_check_even_when_it_filled_the_m
 
     let retry = MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(2)),
+            id: MessageId::from_u128(2),
             ..message.message.clone()
         },
         fingerprint: message.fingerprint.clone(),
@@ -741,7 +785,7 @@ async fn a_retry_of_a_stored_delivery_passes_the_check_even_when_it_filled_the_m
     );
     let different = MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(3)),
+            id: MessageId::from_u128(3),
             ..message.message
         },
         fingerprint: DeliveryFingerprint::of(b"another delivery"),

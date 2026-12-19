@@ -10,7 +10,6 @@ use haku_contract::{
     ReadMessageRequest,
 };
 use haku_core::email_address::EmailAddress;
-use haku_storage::{InstanceId, MailAccountId};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{Compute, MAX_MAIL_PASSWORD_LENGTH, internal_error_caused_by};
@@ -56,7 +55,10 @@ pub(crate) async fn list_mailboxes(
     request: JsonRequest<ListMailboxesRequest>,
 ) -> Result<Json<ListMailboxesResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let names = compute
         .databases
         .mailbox_names(instance_id, &mail_account_id)
@@ -70,7 +72,10 @@ pub(crate) async fn read_mailbox(
     request: JsonRequest<ReadMailboxRequest>,
 ) -> Result<Json<ReadMailboxResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     if let Some(after) = request.after_change {
         let mut hints = compute.mail_changes.subscribe();
         let log = compute
@@ -104,13 +109,16 @@ pub(crate) async fn read_message(
     request: JsonRequest<ReadMessageRequest>,
 ) -> Result<Vec<u8>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let key = compute
         .databases
         .mailbox_message(
             instance_id,
             &mail_account_id,
-            &request.mailbox_id,
+            request.mailbox_id,
             request.uid,
         )
         .await
@@ -141,28 +149,12 @@ impl Compute {
             (
                 credential.password_hash,
                 MailAccountAccess {
-                    instance_id: instance_id.to_string(),
-                    mail_account_id: credential.id.as_str().to_owned(),
+                    instance_id,
+                    mail_account_id: credential.id,
                 },
             )
         }))
     }
-}
-
-pub(crate) fn parse_access(
-    access: &MailAccountAccess,
-) -> Result<(InstanceId, MailAccountId), StatusCode> {
-    let instance_id = access
-        .instance_id
-        .parse::<uuid::Uuid>()
-        .map_err(|_uuid_error| StatusCode::BAD_REQUEST)?;
-    Ok((
-        InstanceId::from(instance_id),
-        access
-            .mail_account_id
-            .parse()
-            .map_err(|_invalid_id| StatusCode::BAD_REQUEST)?,
-    ))
 }
 
 /// Checks a password against a stored Argon2id hash; a malformed hash never matches.

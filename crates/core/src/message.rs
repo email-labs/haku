@@ -1,16 +1,6 @@
-//! Identifiers of stored messages and their place in threads and mailboxes.
+//! A stored message's IMAP numbers and metadata.
 
 use std::{fmt, num::NonZeroU32};
-
-use uuid::Uuid;
-
-/// The stable identity of a message in one mail account, kept across mailboxes.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct MessageId(Uuid);
-
-/// The identity of a thread, which is the ID of the first message stored in it.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ThreadId(Uuid);
 
 /// Encoded envelope and MIME body structure for a stored message.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -34,37 +24,6 @@ pub struct Uid(NonZeroU32);
 )]
 #[serde(transparent)]
 pub struct UidValidity(NonZeroU32);
-
-macro_rules! uuid_identifier {
-    ($name:ident) => {
-        impl From<Uuid> for $name {
-            fn from(id: Uuid) -> Self {
-                Self(id)
-            }
-        }
-
-        impl From<$name> for Uuid {
-            fn from(id: $name) -> Self {
-                id.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(formatter)
-            }
-        }
-    };
-}
-
-uuid_identifier!(MessageId);
-uuid_identifier!(ThreadId);
-
-impl From<MessageId> for ThreadId {
-    fn from(first_message: MessageId) -> Self {
-        Self(first_message.0)
-    }
-}
 
 macro_rules! nonzero_identifier {
     ($name:ident) => {

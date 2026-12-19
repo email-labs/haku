@@ -1,10 +1,10 @@
 //! Takes Jobs back from claims that expired, keeping what the interrupted attempt may have done.
 
+use haku_id::{AttemptId, InstanceId, JobId, SubmissionId};
 use std::time::Duration;
 
 use haku_telemetry::redact::ReplyStage;
-use sqlx::types::Json;
-use uuid::Uuid;
+use sqlx::types::{Json, Text};
 
 use super::{
     AttemptOutcome, Checkpointed, DeliveryQueue,
@@ -33,14 +33,16 @@ type ExpiredClaim = (
 /// A Job taken back from an expired claim.
 #[derive(Debug)]
 pub struct RecoveredJob {
-    /// Stable Job ID, also used as the Submission ID.
-    pub job_id: Uuid,
+    /// The Job that was delivering the Submission.
+    pub job_id: JobId,
+    /// The Submission the Job delivers.
+    pub submission_id: SubmissionId,
     /// Instance that owns the Submission.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// Generation of the claim that was interrupted.
     pub claim_generation: i64,
     /// The interrupted attempt, known only if it recorded a possible handoff.
-    pub attempt_id: Option<Uuid>,
+    pub attempt_id: Option<AttemptId>,
     /// Recipients the unresolved record leaves possibly delivered.
     pub unconfirmed_recipients: usize,
     /// Whether the Job was scheduled again or had to be completed.
@@ -59,8 +61,8 @@ impl DeliveryQueue<'_> {
     /// Returns a PostgreSQL error when a takeover cannot be confirmed.
     pub async fn recover(&self) -> Result<Vec<RecoveredJob>, JobRegistryError> {
         // Claims expire by the database clock, whatever time schedules the retries.
-        let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT job_id, instance_id FROM jobs
+        let candidates: Vec<(Text<JobId>, Text<SubmissionId>, Text<InstanceId>)> = sqlx::query_as(
+            "SELECT job_id, submission_id, instance_id FROM jobs
              WHERE submission_id IS NOT NULL AND format_version = 1
                AND completed_at IS NULL AND claim_expires_at <= clock_timestamp()
              ORDER BY claim_expires_at LIMIT $1",
@@ -69,8 +71,8 @@ impl DeliveryQueue<'_> {
         .fetch_all(self.registry)
         .await?;
         let mut recovered = Vec::new();
-        for (job_id, instance_id) in candidates {
-            if let Some(job) = self.take_over(job_id, instance_id).await? {
+        for (Text(job_id), Text(submission_id), Text(instance_id)) in candidates {
+            if let Some(job) = self.take_over(job_id, submission_id, instance_id).await? {
                 recovered.push(job);
             }
         }
@@ -79,8 +81,9 @@ impl DeliveryQueue<'_> {
 
     async fn take_over(
         &self,
-        job_id: Uuid,
-        instance_id: Uuid,
+        job_id: JobId,
+        submission_id: SubmissionId,
+        instance_id: InstanceId,
     ) -> Result<Option<RecoveredJob>, JobRegistryError> {
         let mut tx = self.registry.begin().await?;
         lock_publication(&mut tx, instance_id).await?;
@@ -97,7 +100,7 @@ impl DeliveryQueue<'_> {
              WHERE job_id = $1 AND completed_at IS NULL AND claim_expires_at <= clock_timestamp()
              FOR UPDATE SKIP LOCKED"
         ))
-        .bind(job_id)
+        .bind(Text(job_id))
         .bind(self.now)
         .bind(self.policy.window.as_secs_f64())
         .fetch_optional(&mut *tx)
@@ -169,6 +172,7 @@ impl DeliveryQueue<'_> {
         tx.commit().await?;
         Ok(Some(RecoveredJob {
             job_id,
+            submission_id,
             instance_id,
             claim_generation,
             attempt_id,

@@ -1,70 +1,51 @@
 /** Manages registry Storage Quota settings and reports usage from Compute. */
 
+import { mailAccountAddress } from "@haku/contract/mail-accounts";
+import { NotFound } from "@haku/contract/problems";
+import { managementApi } from "@haku/contract/management-api";
 import {
   BillingManaged,
   instanceStorageQuotaUpdate,
   storageBytes,
-  storageQuotaApi,
-  ServerError,
-  Unavailable,
 } from "@haku/contract/storage-quotas";
-import { and, eq } from "drizzle-orm";
+import type { InstanceId, MailAccountId } from "@haku/id";
+import { and, eq, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { controlPlaneConfig, emailAddress } from "./config";
+import { canonicalizeAddress } from "./addresses";
+import { ownedByCaller, readInstanceWhere } from "./caller";
+import { askCompute, type ComputeConfig, computeErrors, missingOnCompute } from "./compute";
 import { Registry } from "./database";
-import { instances, mailAccountStorageLimits } from "./schema";
+import { operationFailed } from "./failures";
+import { instances, mailAccounts, mailAccountStorageLimits } from "./schema";
 
-type ComputeConfig = Effect.Success<typeof controlPlaneConfig>;
+/** A refusal in the form the `ProblemDetails` middleware gives a request that fails decoding. */
+const invalidRequest = (path: readonly string[], message: string) =>
+  new HttpApiError.BadRequestProblem({
+    detail: "Request validation failed",
+    errors: [{ path, message }],
+  });
 
-const readUsage = Effect.fn("readStorageUsage")(function* (
-  config: ComputeConfig,
-  instanceId: string,
-  address?: string,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/storage-usage", config.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(config.secret),
-    HttpClientRequest.bodyJson({ instance_id: instanceId, address }),
-  );
-  const response = yield* client
-    .execute(request)
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.timeout("30 seconds"),
-    );
-  if (response.status === 404) {
-    return yield* new HttpApiError.NotFound();
-  }
-  if (response.status !== 200) {
-    yield* Effect.logWarning("Compute refused to report Storage Quota usage").pipe(
-      Effect.annotateLogs({
-        event: "storage_usage_unavailable",
-        status: response.status,
-      }),
-    );
-    return yield* new Unavailable();
-  }
-  const usage = yield* HttpClientResponse.schemaBodyJson(
+/** Reads current storage usage in bytes from Compute for an Instance or one Mail Account. */
+export const readStorageUsage = (config: ComputeConfig, instanceId: InstanceId, address?: string) =>
+  askCompute(
+    config,
+    { path: "/internal/storage-usage", body: { instance_id: instanceId, address } },
     Schema.Struct({ usage_bytes: storageBytes }),
-  )(response);
-  return usage.usage_bytes;
-});
+  ).pipe(
+    Effect.catchTag("ComputeRefused", missingOnCompute),
+    Effect.map(({ usage_bytes: usage }) => usage),
+  );
 
-const readSettings = Effect.fn("readStorageQuotaSettings")(function* (instanceId: string) {
-  const registry = yield* Registry;
-  const [settings] = yield* registry.select().from(instances).where(eq(instances.id, instanceId));
-  if (settings === undefined) {
-    return yield* new HttpApiError.NotFound();
-  }
-  return settings;
-});
-
-const instanceQuota = (settings: typeof instances.$inferSelect, usageBytes: string) => ({
+/** Combines an Instance's usage with its limits. */
+export const instanceQuota = (
+  settings: Pick<
+    typeof instances.$inferSelect,
+    "storageLimitBytes" | "mailAccountStorageDefaultBytes" | "storageLimitBillingManaged"
+  >,
+  usageBytes: string,
+) => ({
   limitBytes: settings.storageLimitBytes?.toString() ?? null,
   mailAccountDefaultBytes: settings.mailAccountStorageDefaultBytes?.toString() ?? null,
   billingManaged: settings.storageLimitBillingManaged,
@@ -73,29 +54,31 @@ const instanceQuota = (settings: typeof instances.$inferSelect, usageBytes: stri
 
 const readInstance = Effect.fn("readInstanceStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
+  ownership: SQL,
 ) {
-  const settings = yield* readSettings(instanceId);
-  const usageBytes = yield* readUsage(config, instanceId);
+  const settings = yield* readInstanceWhere(instanceId, ownership);
+  const usageBytes = yield* readStorageUsage(config, instanceId);
   return instanceQuota(settings, usageBytes);
 });
 
 const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
+  instanceId: InstanceId,
   settings: typeof instanceStorageQuotaUpdate.Type,
+  ownership: SQL,
 ) {
   const registry = yield* Registry;
   const { limitBytes, mailAccountDefaultBytes } = settings;
   if (limitBytes === undefined && mailAccountDefaultBytes === undefined) {
-    return yield* HttpApiError.BadRequest.singleton;
+    return yield* invalidRequest(["payload"], "Expected limitBytes or mailAccountDefaultBytes");
   }
-  const current = yield* readSettings(instanceId);
+  const current = yield* readInstanceWhere(instanceId, ownership);
   if (limitBytes !== undefined && current.storageLimitBillingManaged) {
-    return yield* billingManaged();
+    return yield* new BillingManaged();
   }
-  const usageBytes = yield* readUsage(config, instanceId);
-  const owner = eq(instances.id, instanceId);
+  const usageBytes = yield* readStorageUsage(config, instanceId);
+  const owner = and(eq(instances.id, instanceId), ownership);
   const writable =
     limitBytes === undefined ? owner : and(owner, eq(instances.storageLimitBillingManaged, false));
   const [updated] = yield* registry
@@ -114,49 +97,57 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
     .where(writable)
     .returning();
   if (updated === undefined) {
-    yield* readSettings(instanceId);
-    return yield* billingManaged();
+    yield* readInstanceWhere(instanceId, ownership);
+    return yield* new BillingManaged();
   }
   return instanceQuota(updated, usageBytes);
 });
 
-const billingManaged = () =>
-  new BillingManaged({ message: "The billing plan manages this Instance storage limit" });
-
 const mailAccountSettings = Effect.fn("mailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
-  requestedAddress: string,
+  mailAccountId: MailAccountId,
+  ownership: SQL,
 ) {
   const registry = yield* Registry;
-  const validated = yield* Schema.decodeUnknownEffect(emailAddress)(requestedAddress).pipe(
-    Effect.mapError(() => HttpApiError.BadRequest.singleton),
-  );
-  const separator = validated.lastIndexOf("@") + 1;
-  const address = validated.slice(0, separator) + validated.slice(separator).toLowerCase();
-  const usageBytes = yield* readUsage(config, instanceId, address);
-
   const [settings] = yield* registry
     .select({
+      instanceId: mailAccounts.instanceId,
+      address: mailAccounts.address,
       defaultBytes: instances.mailAccountStorageDefaultBytes,
       override: mailAccountStorageLimits.bytes,
     })
-    .from(instances)
-    .leftJoin(
-      mailAccountStorageLimits,
-      and(
-        eq(mailAccountStorageLimits.instanceId, instances.id),
-        eq(mailAccountStorageLimits.address, address),
-      ),
-    )
-    .where(eq(instances.id, instanceId));
+    .from(mailAccounts)
+    .innerJoin(instances, eq(mailAccounts.instanceId, instances.id))
+    .leftJoin(mailAccountStorageLimits, eq(mailAccountStorageLimits.mailAccountId, mailAccounts.id))
+    .where(and(eq(mailAccounts.id, mailAccountId), ownership));
   if (settings === undefined) {
-    return yield* new HttpApiError.NotFound();
+    return yield* new NotFound();
   }
-  return { address, usageBytes, settings };
+  const usageBytes = yield* readStorageUsage(config, settings.instanceId, settings.address);
+  return { usageBytes, settings };
 });
 
-const mailAccountQuota = (
+const mailAccountIdByAddress = Effect.fn("mailAccountIdByAddress")(function* (
+  instanceId: InstanceId,
+  requestedAddress: string,
+) {
+  const registry = yield* Registry;
+  const validated = yield* Schema.decodeUnknownEffect(mailAccountAddress)(requestedAddress).pipe(
+    Effect.mapError(() => invalidRequest(["params", "address"], "Expected an email address")),
+  );
+  const { address } = canonicalizeAddress(validated);
+  const [found] = yield* registry
+    .select({ id: mailAccounts.id })
+    .from(mailAccounts)
+    .where(and(eq(mailAccounts.instanceId, instanceId), eq(mailAccounts.address, address)));
+  if (found === undefined) {
+    return yield* new NotFound();
+  }
+  return found.id;
+});
+
+/** Combines a Mail Account's usage and override with its Instance's default. */
+export const mailAccountQuota = (
   usageBytes: string,
   defaultBytes: bigint | null,
   limitBytes: string | null,
@@ -168,105 +159,112 @@ const mailAccountQuota = (
 
 const readMailAccount = Effect.fn("readMailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
-  requestedAddress: string,
+  mailAccountId: MailAccountId,
+  ownership: SQL,
 ) {
-  const { usageBytes, settings } = yield* mailAccountSettings(config, instanceId, requestedAddress);
+  const { usageBytes, settings } = yield* mailAccountSettings(config, mailAccountId, ownership);
   return mailAccountQuota(usageBytes, settings.defaultBytes, settings.override?.toString() ?? null);
 });
 
 const updateMailAccount = Effect.fn("updateMailAccountStorageQuota")(function* (
   config: ComputeConfig,
-  instanceId: string,
-  requestedAddress: string,
+  mailAccountId: MailAccountId,
   limitBytes: string | null,
+  ownership: SQL,
 ) {
-  const { address, usageBytes, settings } = yield* mailAccountSettings(
-    config,
-    instanceId,
-    requestedAddress,
-  );
+  const { usageBytes, settings } = yield* mailAccountSettings(config, mailAccountId, ownership);
   const registry = yield* Registry;
   if (limitBytes === null) {
     yield* registry
       .delete(mailAccountStorageLimits)
-      .where(
-        and(
-          eq(mailAccountStorageLimits.instanceId, instanceId),
-          eq(mailAccountStorageLimits.address, address),
-        ),
-      );
+      .where(eq(mailAccountStorageLimits.mailAccountId, mailAccountId));
   } else {
     const bytes = BigInt(limitBytes);
     yield* registry
       .insert(mailAccountStorageLimits)
-      .values({ instanceId, address, bytes })
+      .values({ mailAccountId, bytes })
       .onConflictDoUpdate({
-        target: [mailAccountStorageLimits.instanceId, mailAccountStorageLimits.address],
+        target: mailAccountStorageLimits.mailAccountId,
         set: { bytes },
       });
   }
   return mailAccountQuota(usageBytes, settings.defaultBytes, limitBytes);
 });
 
-const managementErrors = {
-  EffectDrizzleQueryError: storageQuotaOperationFailed,
-  HttpClientError: computeUnavailable,
-  HttpBodyError: storageQuotaOperationFailed,
-  SchemaError: storageQuotaOperationFailed,
-  TimeoutError: computeUnavailable,
-};
+const managementErrors = { ...computeErrors, EffectDrizzleQueryError: operationFailed };
 
-/** Reads and updates Storage Quota settings using the Registry and Compute. */
+/**
+ * Reads and updates Storage Quota settings using the Registry and Compute. Every operation takes
+ * the condition an Instance's Organization must meet, and is `NotFound` where it does not hold.
+ */
 export function storageQuotas(config: ComputeConfig) {
   return {
     /** Reports Instance usage, its limit and the Mail Account default. */
-    readInstance: (id: string) => readInstance(config, id).pipe(Effect.catchTags(managementErrors)),
+    readInstance: (id: InstanceId, ownership: SQL) =>
+      readInstance(config, id, ownership).pipe(Effect.catchTags(managementErrors)),
     /** Updates only the supplied Instance settings. */
-    updateInstance: (id: string, settings: typeof instanceStorageQuotaUpdate.Type) =>
-      updateInstance(config, id, settings).pipe(Effect.catchTags(managementErrors)),
+    updateInstance: (
+      id: InstanceId,
+      settings: typeof instanceStorageQuotaUpdate.Type,
+      ownership: SQL,
+    ) => updateInstance(config, id, settings, ownership).pipe(Effect.catchTags(managementErrors)),
     /** Reports Mail Account usage, its override and its effective limit. */
-    readMailAccount: (id: string, address: string) =>
-      readMailAccount(config, id, address).pipe(Effect.catchTags(managementErrors)),
+    readMailAccount: (id: MailAccountId, ownership: SQL) =>
+      readMailAccount(config, id, ownership).pipe(Effect.catchTags(managementErrors)),
     /** Sets a Mail Account override. Null restores the Instance default. */
-    updateMailAccount: (id: string, address: string, limitBytes: string | null) =>
-      updateMailAccount(config, id, address, limitBytes).pipe(Effect.catchTags(managementErrors)),
+    updateMailAccount: (id: MailAccountId, limitBytes: string | null, ownership: SQL) =>
+      updateMailAccount(config, id, limitBytes, ownership).pipe(Effect.catchTags(managementErrors)),
+    /** Reports Mail Account usage and limits by Instance and address, for the Server Command. */
+    readMailAccountByAddress: (id: InstanceId, address: string, ownership: SQL) =>
+      mailAccountIdByAddress(id, address).pipe(
+        Effect.flatMap((mailAccountId) => readMailAccount(config, mailAccountId, ownership)),
+        Effect.catchTags(managementErrors),
+      ),
+    /** Updates a Mail Account override by Instance and address, for the Server Command. */
+    updateMailAccountByAddress: (
+      id: InstanceId,
+      address: string,
+      limitBytes: string | null,
+      ownership: SQL,
+    ) =>
+      mailAccountIdByAddress(id, address).pipe(
+        Effect.flatMap((mailAccountId) =>
+          updateMailAccount(config, mailAccountId, limitBytes, ownership),
+        ),
+        Effect.catchTags(managementErrors),
+      ),
   };
 }
 
 /** Implements the Storage Quota management endpoints. */
 export function storageQuotaHandlers(config: ComputeConfig) {
   const quotas = storageQuotas(config);
-  return HttpApiBuilder.group(storageQuotaApi, "storageQuotas", (handlers) =>
+  const owned = () => ownedByCaller(instances.organizationId);
+  return HttpApiBuilder.group(managementApi, "storageQuotas", (handlers) =>
     handlers
-      .handle("readInstance", ({ params }) => quotas.readInstance(params.instanceId))
+      .handle("readInstance", ({ params }) =>
+        owned().pipe(
+          Effect.flatMap((ownership) => quotas.readInstance(params.instanceId, ownership)),
+        ),
+      )
       .handle("updateInstance", ({ params, payload }) =>
-        quotas.updateInstance(params.instanceId, payload),
+        owned().pipe(
+          Effect.flatMap((ownership) =>
+            quotas.updateInstance(params.instanceId, payload, ownership),
+          ),
+        ),
       )
       .handle("readMailAccount", ({ params }) =>
-        quotas.readMailAccount(params.instanceId, params.address),
+        owned().pipe(
+          Effect.flatMap((ownership) => quotas.readMailAccount(params.mailAccountId, ownership)),
+        ),
       )
       .handle("updateMailAccount", ({ params, payload }) =>
-        quotas.updateMailAccount(params.instanceId, params.address, payload.limitBytes),
+        owned().pipe(
+          Effect.flatMap((ownership) =>
+            quotas.updateMailAccount(params.mailAccountId, payload.limitBytes, ownership),
+          ),
+        ),
       ),
-  );
-}
-
-/**
- * Logs and reports an unexpected Storage Quota failure without exposing its cause.
- * Only the failure's tag is logged: drizzle's messages carry query text and parameters.
- */
-export function storageQuotaOperationFailed(failure: { readonly _tag: string }) {
-  return Effect.logError("Storage Quota operation failed").pipe(
-    Effect.annotateLogs({ event: "storage_quota_operation_failed", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new ServerError())),
-  );
-}
-
-/** Logs that Compute could not report usage in time, and reports the API as unavailable. */
-function computeUnavailable(failure: { readonly _tag: string }) {
-  return Effect.logWarning("Compute did not report Storage Quota usage").pipe(
-    Effect.annotateLogs({ event: "storage_usage_unavailable", failure: failure._tag }),
-    Effect.andThen(Effect.fail(new Unavailable())),
   );
 }

@@ -3,10 +3,13 @@
 use std::{borrow::Cow, fmt, num::NonZeroU32};
 
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
+use haku_id::{AttemptId, InstanceId, JobId, TestSendId, WorkerId};
 use haku_telemetry::redact::ReplyStage;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Transaction, types::Json};
-use uuid::Uuid;
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    types::{Json, Text},
+};
 
 use crate::{claims::owns_domain, progress::Diagnostic};
 
@@ -25,11 +28,11 @@ const RECOVERY_BATCH: i64 = 32;
 #[derive(Debug)]
 pub struct RecoveredTest {
     /// Stable Job ID.
-    pub job_id: Uuid,
+    pub job_id: JobId,
     /// Stable Test Send ID.
-    pub test_id: Uuid,
+    pub test_id: TestSendId,
     /// Owning Instance when the test was queued.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// Generation of the claim that was interrupted.
     pub claim_generation: i64,
     /// Whether the interrupted attempt may have delivered the Message.
@@ -39,15 +42,17 @@ pub struct RecoveredTest {
 /// A Test Send Job and the generation that owns its attempt.
 pub struct TestClaim {
     /// Stable Job ID.
-    pub job_id: Uuid,
+    pub job_id: JobId,
     /// Stable Test Send ID.
-    pub test_id: Uuid,
+    pub test_id: TestSendId,
     /// Owning Instance when the test was queued.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// The Domain being tested.
     pub domain: String,
     /// The claim generation returned by PostgreSQL.
     pub generation: i64,
+    /// Names this claim's one delivery attempt.
+    pub attempt_id: AttemptId,
     /// Job age in milliseconds at claim time.
     pub queue_age_ms: i64,
     /// The candidate connection name.
@@ -199,14 +204,14 @@ impl JobRegistryError {
 #[derive(Debug)]
 pub struct TestQueue<'a> {
     registry: &'a PgPool,
-    worker: Uuid,
+    worker: WorkerId,
     instance_claim_limit: i64,
 }
 
 impl<'a> TestQueue<'a> {
     /// Binds registry operations to the Worker that must own each write.
     #[must_use]
-    pub fn new(registry: &'a PgPool, worker: Uuid, instance_claim_limit: NonZeroU32) -> Self {
+    pub fn new(registry: &'a PgPool, worker: WorkerId, instance_claim_limit: NonZeroU32) -> Self {
         Self {
             registry,
             worker,
@@ -240,10 +245,10 @@ impl<'a> TestQueue<'a> {
              WHERE t.test_id = $1 AND j.job_id = $4 AND t.state = 'queued'
                AND j.claim_expires_at > clock_timestamp() AND t.connection_settings = $5",
         )
-        .bind(claim.test_id)
+        .bind(Text(claim.test_id))
         .bind(&fingerprint.digest)
         .bind(&fingerprint.salt)
-        .bind(claim.job_id)
+        .bind(Text(claim.job_id))
         .bind(Json(&fingerprint.settings))
         .execute(&mut *tx)
         .await?
@@ -278,13 +283,14 @@ impl<'a> TestQueue<'a> {
         }
         let recorded = sqlx::query(
             "UPDATE jobs SET possible_handoff = jsonb_build_object(
-                'attempt_id', $2::uuid, 'recipients', $3::jsonb)
+                'attempt_id', $2::text, 'recipients', $3::jsonb)
              WHERE job_id = $1 AND claim_expires_at > clock_timestamp() AND possible_handoff IS NULL
-               AND EXISTS (SELECT 1 FROM test_send_results WHERE test_id = $2 AND state = 'running')",
+               AND EXISTS (SELECT 1 FROM test_send_results WHERE test_id = $4 AND state = 'running')",
         )
-        .bind(claim.job_id)
-        .bind(claim.test_id)
+        .bind(Text(claim.job_id))
+        .bind(Text(claim.attempt_id))
         .bind(Json(recipients))
+        .bind(Text(claim.test_id))
         .execute(&mut *tx)
         .await?
         .rows_affected() == 1;
@@ -315,7 +321,7 @@ impl<'a> TestQueue<'a> {
             let live: bool = sqlx::query_scalar(
                 "SELECT claim_expires_at > clock_timestamp() FROM jobs WHERE job_id = $1",
             )
-            .bind(claim.job_id)
+            .bind(Text(claim.job_id))
             .fetch_one(&mut *tx)
             .await?;
             if !live {
@@ -355,8 +361,8 @@ impl<'a> TestQueue<'a> {
                  envelope_sender = NULL, recipients = '[]'
              WHERE job_id = $1",
         )
-        .bind(claim.job_id)
-        .bind(claim.test_id)
+        .bind(Text(claim.job_id))
+        .bind(Text(claim.attempt_id))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -368,25 +374,27 @@ impl<'a> TestQueue<'a> {
     /// # Errors
     ///
     /// Returns a PostgreSQL error if cleanup candidates cannot be read.
-    pub async fn objects_to_release(&self) -> Result<Vec<Uuid>, JobRegistryError> {
-        Ok(sqlx::query_scalar(
+    pub async fn objects_to_release(&self) -> Result<Vec<TestSendId>, JobRegistryError> {
+        let tests: Vec<Text<TestSendId>> = sqlx::query_scalar(
             "SELECT test_id FROM jobs
              WHERE test_id IS NOT NULL AND completed_at IS NOT NULL AND message_object IS NOT NULL
              ORDER BY completed_at LIMIT $1",
         )
         .bind(RECOVERY_BATCH)
         .fetch_all(self.registry)
-        .await?)
+        .await?;
+        Ok(tests.into_iter().map(|Text(test_id)| test_id).collect())
     }
 
     async fn checkpointed(&self, claim: &TestClaim) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_id = $1 AND test_id = $2
-                             AND claim_generation = $3 AND checkpointed_attempt_id = $2)",
+                             AND claim_generation = $3 AND checkpointed_attempt_id = $4)",
         )
-        .bind(claim.job_id)
-        .bind(claim.test_id)
+        .bind(Text(claim.job_id))
+        .bind(Text(claim.test_id))
         .bind(claim.generation)
+        .bind(Text(claim.attempt_id))
         .fetch_one(self.registry)
         .await
     }
@@ -400,13 +408,14 @@ impl<'a> TestQueue<'a> {
         if !owns_domain(tx, &claim.domain, claim.instance_id).await? {
             return Ok(Some("domain_ownership_changed"));
         }
-        let current_catalog: Option<(Uuid, Option<Json<Value>>)> = sqlx::query_as(
+        let current_catalog: Option<(Text<WorkerId>, Option<Json<Value>>)> = sqlx::query_as(
             "SELECT worker_id, connections -> $1 FROM sending_catalog WHERE singleton FOR SHARE",
         )
         .bind(&claim.connection)
         .fetch_optional(&mut **tx)
         .await?;
         // A catalog from another Worker cannot attest to the same secret, even with equal settings.
+        let current_catalog = current_catalog.map(|(Text(worker), settings)| (worker, settings));
         if current_catalog != Some((self.worker, Some(Json(fingerprint.settings.clone())))) {
             return Ok(Some("candidate_changed"));
         }
@@ -415,7 +424,7 @@ impl<'a> TestQueue<'a> {
                        AND connection_settings = $4, starting_activation_generation
              FROM test_send_results WHERE test_id = $1 FOR UPDATE",
         )
-        .bind(claim.test_id)
+        .bind(Text(claim.test_id))
         .bind(&fingerprint.digest)
         .bind(&fingerprint.salt)
         .bind(Json(&fingerprint.settings))
@@ -432,14 +441,14 @@ async fn activate_generation(
     tx: &mut Transaction<'_, Postgres>,
     claim: &TestClaim,
     starting_generation: Option<i64>,
-    worker: Uuid,
+    worker: WorkerId,
 ) -> Result<Option<&'static str>, sqlx::Error> {
     let current_generation = sqlx::query_scalar(
         "SELECT activation_generation FROM sending_activations
          WHERE domain = $1 AND instance_id = $2 FOR UPDATE",
     )
     .bind(&claim.domain)
-    .bind(claim.instance_id)
+    .bind(Text(claim.instance_id))
     .fetch_optional(&mut **tx)
     .await?;
     if current_generation != starting_generation {
@@ -465,9 +474,9 @@ async fn activate_generation(
              verified_at = EXCLUDED.verified_at, verified_worker_id = EXCLUDED.verified_worker_id
          WHERE sending_activations.activation_generation = $2",
     )
-    .bind(claim.test_id)
+    .bind(Text(claim.test_id))
     .bind(starting_generation)
-    .bind(worker)
+    .bind(Text(worker))
     .execute(&mut **tx)
     .await?
     .rows_affected();
@@ -502,14 +511,18 @@ impl Checkpoint {
         }
     }
 
-    async fn save(&self, tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), sqlx::Error> {
+    async fn save(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: TestSendId,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE test_send_results SET state = $2::text::test_send_state, failed_stage = $3,
                  failure_reason = $4, smtp_code = $5, enhanced_status = $6, smtp_reply_summary = $7,
                  delivery_uncertain = $8, activation_failure_reason = $9, activated = $10,
                  completed_at = clock_timestamp() WHERE test_id = $1",
         )
-        .bind(id)
+        .bind(Text(id))
         .bind(self.state)
         .bind(self.stage)
         .bind(&self.reason)

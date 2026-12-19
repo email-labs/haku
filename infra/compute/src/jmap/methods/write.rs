@@ -4,7 +4,9 @@ mod draft;
 
 use std::{collections::HashMap, fmt::Display};
 
-use haku_core::{message::MessageId, storage_quota::StorageLimits};
+use haku_core::storage_quota::StorageLimits;
+use haku_id::{MailboxId, MessageId};
+
 use haku_protocol::jmap::{
     email::{part_content, split_blob_id},
     query::utc_date,
@@ -69,7 +71,7 @@ impl Reader<'_> {
 
         let mut not_created = Map::new();
         let (create_inputs, create_meta) =
-            prepare_mailbox_creates(arguments.create, created_ids, &mut not_created)?;
+            prepare_mailbox_creates(arguments.create, created_ids, &mut not_created);
 
         let mut not_updated = Map::new();
         let update_inputs =
@@ -368,7 +370,7 @@ impl Reader<'_> {
         };
 
         let message = index_message(
-            assigned_email_id()?,
+            MessageId::generate(),
             &raw_bytes,
             parsed.received_at.unwrap_or(now),
         );
@@ -434,7 +436,7 @@ impl Reader<'_> {
             parse_keywords_map(&draft.keywords).map_err(ImportPrepError::Item)?
         };
         let received_at = draft.received_at(now)?;
-        let assigned_id = assigned_email_id()?;
+        let assigned_id = MessageId::generate();
         let raw_bytes = Box::pin(draft.compose(self, assigned_id, now)).await?;
         let input = ImportEmailInput {
             message: index_message(assigned_id, &raw_bytes, received_at),
@@ -476,11 +478,12 @@ impl Reader<'_> {
                 .map_err(|cause| {
                     ImportPrepError::Method(server_fail_caused_by("cannot read mailboxes", cause))
                 })?;
-            if let Some(missing) = input
-                .mailbox_ids
-                .iter()
-                .find(|id| !mailboxes.mailboxes.iter().any(|mailbox| mailbox.id == **id))
-            {
+            if let Some(missing) = input.mailbox_ids.iter().find(|id| {
+                !mailboxes
+                    .mailboxes
+                    .iter()
+                    .any(|mailbox| mailbox.id.to_string() == **id)
+            }) {
                 return Err(ImportPrepError::Item(unknown_mailbox(missing)));
             }
             return Err(ImportPrepError::Item(crate::jmap::over_quota(scope)));
@@ -538,14 +541,6 @@ enum ImportPrepError {
     Item(SetError),
     Draft(Value),
     Method(MethodError),
-}
-
-fn assigned_email_id() -> Result<MessageId, ImportPrepError> {
-    crate::delivery::new_uuid()
-        .map(MessageId::from)
-        .map_err(|cause| {
-            ImportPrepError::Method(server_fail_caused_by("cannot assign message ID", cause))
-        })
 }
 
 fn collect_prepared(
@@ -609,11 +604,11 @@ fn prepare_mailbox_creates(
     raw_creates: Option<Map<String, Value>>,
     created_ids: &Map<String, Value>,
     not_created: &mut Map<String, Value>,
-) -> Result<(Vec<CreateMailboxInput>, HashMap<String, MailboxCreate>), MethodError> {
+) -> (Vec<CreateMailboxInput>, HashMap<String, MailboxCreate>) {
     let mut inputs = Vec::new();
     let mut meta = HashMap::new();
     let Some(raw_creates) = raw_creates else {
-        return Ok((inputs, meta));
+        return (inputs, meta);
     };
     for (creation_id, value) in raw_creates {
         match parse_mailbox_create(&value) {
@@ -621,9 +616,7 @@ fn prepare_mailbox_creates(
                 if let Some(Some(parent)) = &mut parsed.parent_id {
                     *parent = resolve_creation_id(parent, created_ids);
                 }
-                let assigned_id = crate::delivery::new_uuid()
-                    .map_err(|cause| server_fail_caused_by("cannot assign a mailbox ID", cause))?
-                    .to_string();
+                let assigned_id = MailboxId::generate();
                 inputs.push(CreateMailboxInput {
                     creation_id: creation_id.clone(),
                     assigned_id,
@@ -638,7 +631,7 @@ fn prepare_mailbox_creates(
             Err(error) => insert_set_error(not_created, creation_id, &error),
         }
     }
-    Ok((inputs, meta))
+    (inputs, meta)
 }
 
 fn prepare_mailbox_updates(
@@ -661,15 +654,15 @@ fn prepare_mailbox_updates(
 }
 
 fn collect_created_mailboxes(
-    created: Vec<(String, String)>,
+    created: Vec<(String, MailboxId)>,
     create_meta: &HashMap<String, MailboxCreate>,
     created_ids: &mut Map<String, Value>,
 ) -> Map<String, Value> {
     let mut map = Map::new();
     for (creation_id, assigned_id) in created {
-        created_ids.insert(creation_id.clone(), Value::String(assigned_id.clone()));
+        created_ids.insert(creation_id.clone(), assigned_id.to_string().into());
         if let Some(meta) = create_meta.get(&creation_id) {
-            map.insert(creation_id, created_mailbox_object(&assigned_id, meta));
+            map.insert(creation_id, created_mailbox_object(assigned_id, meta));
         }
     }
     map
@@ -736,10 +729,10 @@ fn to_storage_email_patch(patch: EmailPatch, created_ids: &Map<String, Value>) -
     }
 }
 
-fn created_mailbox_object(assigned_id: &str, meta: &MailboxCreate) -> Value {
+fn created_mailbox_object(assigned_id: MailboxId, meta: &MailboxCreate) -> Value {
     let is_inbox = meta.role.as_ref().and_then(Option::as_deref) == Some("inbox");
     let mut object = Map::new();
-    object.insert("id".into(), Value::String(assigned_id.to_owned()));
+    object.insert("id".into(), assigned_id.to_string().into());
     if meta.parent_id.is_none() {
         object.insert("parentId".into(), Value::Null);
     }

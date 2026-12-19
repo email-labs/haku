@@ -9,9 +9,13 @@ publish.workspace = true
 
 [dependencies]
 haku-core.workspace = true
+haku-id.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+haku-id = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

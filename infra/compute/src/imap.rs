@@ -15,27 +15,22 @@ use haku_contract::{
     CREATE_MAILBOX_PATH, CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest,
     EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, LIST_SUBSCRIBED_MAILBOXES_PATH,
     ListMailboxesRequest, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
-    MOVE_MESSAGES_PATH, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
-    MailboxMutationResponse, RENAME_MAILBOX_PATH, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
-    STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
-    StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
+    MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
+    MailAccountStorageQuotaResponse, MailboxMutationResponse, RENAME_MAILBOX_PATH,
+    RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
+    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest,
+    TransferMessagesRequest,
 };
-use haku_core::{
-    imap::{
-        AppendOutcome, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome, TransferOutcome,
-    },
-    message::MessageId,
+use haku_core::imap::{
+    AppendOutcome, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome, TransferOutcome,
 };
-use haku_storage::{self as storage, AppendMessage, InstanceDatabases, InstanceId, MailAccountId};
+use haku_id::{InstanceId, MailAccountId, MessageId};
+
+use haku_storage::{self as storage, AppendMessage, InstanceDatabases};
 
 use crate::{
-    Compute,
-    access::{ACCESS_BODY_LIMIT, parse_access},
-    changes,
-    delivery::{new_message_id, received_at},
-    internal_error, internal_error_caused_by,
-    message_index::index_message,
-    write_conflict_caused_by,
+    Compute, access::ACCESS_BODY_LIMIT, changes, delivery::received_at, internal_error,
+    internal_error_caused_by, message_index::index_message, write_conflict_caused_by,
 };
 
 /// Allows large UID lists and nested search criteria encoded as JSON.
@@ -100,7 +95,10 @@ async fn read_mail_account_storage_quota(
     request: JsonRequest<MailAccountStorageQuotaRequest>,
 ) -> Result<Json<MailAccountStorageQuotaResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let (address, usage_bytes) = compute
         .databases
         .mail_account_storage_usage_by_id(instance_id, &mail_account_id)
@@ -119,7 +117,10 @@ pub(crate) async fn list_subscribed_mailboxes(
     request: JsonRequest<ListMailboxesRequest>,
 ) -> Result<Json<ListSubscribedMailboxesResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let mailboxes = compute
         .databases
         .subscribed_mailboxes(instance_id, &mail_account_id)
@@ -133,7 +134,10 @@ pub(crate) async fn create_mailbox(
     request: JsonRequest<CreateMailboxRequest>,
 ) -> Result<Json<MailboxMutationResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let outcome = compute
         .databases
         .create_mailbox(instance_id, &mail_account_id, &request.name)
@@ -150,7 +154,10 @@ pub(crate) async fn delete_mailbox(
     request: JsonRequest<DeleteMailboxRequest>,
 ) -> Result<Json<MailboxMutationResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let outcome = compute
         .databases
         .delete_mailbox(instance_id, &mail_account_id, &request.name)
@@ -167,7 +174,10 @@ pub(crate) async fn rename_mailbox(
     request: JsonRequest<RenameMailboxRequest>,
 ) -> Result<Json<MailboxMutationResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let outcome = compute
         .databases
         .rename_mailbox(instance_id, &mail_account_id, &request.from, &request.to)
@@ -184,7 +194,10 @@ pub(crate) async fn subscribe_mailbox(
     request: JsonRequest<SubscribeMailboxRequest>,
 ) -> Result<Json<MailboxMutationResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let (outcome, changed) = compute
         .databases
         .set_subscription(
@@ -206,13 +219,16 @@ pub(crate) async fn store_flags(
     request: JsonRequest<StoreFlagsRequest>,
 ) -> Result<Json<StoreFlagsOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let (outcome, changed) = compute
         .databases
         .store_flags(
             instance_id,
             &mail_account_id,
-            &request.mailbox_id,
+            request.mailbox_id,
             &request.uids,
             request.mode,
             request.deleted,
@@ -231,8 +247,11 @@ pub(crate) async fn copy_messages(
     request: JsonRequest<TransferMessagesRequest>,
 ) -> Result<Json<TransferOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
-    let fallback_ids = fallback_message_ids(request.uids.len())?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
+    let fallback_ids = fallback_message_ids(request.uids.len());
     let storage_limits = compute
         .storage_quotas
         .limits_by_id(&compute.databases, instance_id, &mail_account_id)
@@ -244,7 +263,7 @@ pub(crate) async fn copy_messages(
         .copy_messages(
             instance_id,
             &mail_account_id,
-            &request.source_mailbox_id,
+            request.source_mailbox_id,
             &request.destination_name,
             &request.uids,
             &fallback_ids,
@@ -262,14 +281,17 @@ pub(crate) async fn move_messages(
     request: JsonRequest<TransferMessagesRequest>,
 ) -> Result<Json<TransferOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
-    let fallback_ids = fallback_message_ids(request.uids.len())?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
+    let fallback_ids = fallback_message_ids(request.uids.len());
     let outcome = compute
         .databases
         .move_messages(
             instance_id,
             &mail_account_id,
-            &request.source_mailbox_id,
+            request.source_mailbox_id,
             &request.destination_name,
             &request.uids,
             &fallback_ids,
@@ -289,8 +311,8 @@ async fn publish_transfer(compute: &Compute, instance_id: InstanceId, outcome: &
 }
 
 /// Fresh IDs for the Messages a transfer duplicates, one for each UID it names.
-fn fallback_message_ids(count: usize) -> Result<Vec<MessageId>, StatusCode> {
-    (0..count).map(|_| new_message_id()).collect()
+fn fallback_message_ids(count: usize) -> Vec<MessageId> {
+    (0..count).map(|_| MessageId::generate()).collect()
 }
 
 pub(crate) async fn expunge_mailbox(
@@ -298,13 +320,16 @@ pub(crate) async fn expunge_mailbox(
     request: JsonRequest<ExpungeMailboxRequest>,
 ) -> Result<Json<ExpungeOutcome>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let result = compute
         .databases
         .expunge_mailbox(
             instance_id,
             &mail_account_id,
-            &request.mailbox_id,
+            request.mailbox_id,
             request.uids.as_deref(),
         )
         .await
@@ -321,7 +346,10 @@ pub(crate) async fn append_message(
     body: Body,
 ) -> Result<Json<AppendOutcome>, StatusCode> {
     let request = parse_append_header(&headers)?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let limit = usize::try_from(compute.max_message_size).unwrap_or(usize::MAX);
     let Ok(bytes) = to_bytes(body, limit).await else {
         return Ok(Json(AppendOutcome::MessageTooLarge));
@@ -343,7 +371,7 @@ pub(crate) async fn append_message(
     let now =
         received_at().ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
     let received_at = request.received_at.unwrap_or(now);
-    let message = index_message(new_message_id()?, &bytes, received_at);
+    let message = index_message(MessageId::generate(), &bytes, received_at);
     if let Some(scope) = compute
         .databases
         .check_message_storage(instance_id, &mail_account_id, &message, storage_limits, now)
@@ -384,13 +412,16 @@ pub(crate) async fn search_mailbox(
     request: JsonRequest<SearchMailboxRequest>,
 ) -> Result<Json<SearchMailboxResponse>, StatusCode> {
     let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let (instance_id, mail_account_id) = parse_access(&request.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
     let result = compute
         .databases
         .search_mailbox(
             instance_id,
             &mail_account_id,
-            &request.mailbox_id,
+            request.mailbox_id,
             &request.criteria,
         )
         .await
@@ -403,7 +434,7 @@ pub(crate) async fn search_mailbox(
 
 async fn mailbox_exists(
     databases: &InstanceDatabases,
-    instance_id: storage::InstanceId,
+    instance_id: InstanceId,
     mail_account_id: &MailAccountId,
     raw_name: &str,
 ) -> Result<bool, StatusCode> {
@@ -461,7 +492,8 @@ mod tests {
         message::Uid,
         storage_quota::StorageLimits,
     };
-    use haku_storage::{DataType, InstanceDatabases, InstanceId, MailAccountId, MessageStorage};
+    use haku_id::{InstanceId, MailboxId};
+    use haku_storage::{DataType, InstanceDatabases, MessageStorage};
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::broadcast;
 
@@ -478,11 +510,9 @@ mod tests {
         access: &MailAccountAccess,
         limits: StorageLimits,
     ) -> anyhow::Result<()> {
-        compute.storage_quotas.set_limits(
-            InstanceId::from(uuid::Uuid::parse_str(&access.instance_id)?),
-            &ADDRESS.parse()?,
-            limits,
-        )
+        compute
+            .storage_quotas
+            .set_limits(access.instance_id, &ADDRESS.parse()?, limits)
     }
 
     async fn test_compute() -> anyhow::Result<(tempfile::TempDir, Arc<Compute>, MailAccountAccess)>
@@ -491,10 +521,16 @@ mod tests {
         let databases = InstanceDatabases::new(dir.path().join("instances"));
         tokio::fs::create_dir_all(dir.path().join("instances")).await?;
         let message_storage = MessageStorage::new(dir.path().join("messages"));
-        let instance_id = InstanceId::from(uuid::Uuid::from_u128(42));
+        let instance_id = InstanceId::from_u128(42);
         let address: EmailAddress = ADDRESS.parse()?;
         databases
-            .create_mail_account(instance_id, &address, "hash")
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let mail_account_id = databases
             .mail_account_credential(instance_id, &address)
@@ -524,8 +560,8 @@ mod tests {
             jmap_concurrency: crate::jmap::ConcurrencyLimits::new(&crate::jmap::LIMITS),
         });
         let access = MailAccountAccess {
-            instance_id: instance_id.to_string(),
-            mail_account_id: mail_account_id.as_str().to_owned(),
+            instance_id,
+            mail_account_id,
         };
         Ok((dir, compute, access))
     }
@@ -541,7 +577,7 @@ mod tests {
     async fn copy_with_limits(
         compute: &Arc<Compute>,
         access: &MailAccountAccess,
-        source_mailbox_id: &str,
+        source_mailbox_id: MailboxId,
         destination_name: &str,
         uid: Uid,
         limits: StorageLimits,
@@ -550,8 +586,8 @@ mod tests {
         let Json(outcome) = copy_messages(
             State(Arc::clone(compute)),
             Ok(Json(TransferMessagesRequest {
-                mail_account: access.clone(),
-                source_mailbox_id: source_mailbox_id.to_owned(),
+                mail_account: *access,
+                source_mailbox_id,
                 destination_name: destination_name.to_owned(),
                 uids: vec![uid],
             })),
@@ -567,7 +603,7 @@ mod tests {
         limits: haku_core::storage_quota::StorageLimits,
     ) -> anyhow::Result<AppendOutcome> {
         let meta = AppendMessageRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             mailbox_name: "INBOX".to_owned(),
             received_at: Some(1_796_378_400),
             deleted: false,
@@ -608,8 +644,8 @@ mod tests {
         };
         let expected = haku_protocol::imap::message_metadata(raw);
         assert_eq!(imap_metadata, expected);
-        let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
-        let account_id: MailAccountId = access.mail_account_id.parse()?;
+        let instance_id = access.instance_id;
+        let account_id = access.mail_account_id;
         let inbox = compute
             .databases
             .mailbox_contents(instance_id, &account_id, "INBOX")
@@ -650,7 +686,7 @@ mod tests {
             let outcome = append_with_limits(&compute, &access, limits).await?;
             assert_eq!(outcome, expected);
         }
-        let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
+        let instance_id = access.instance_id;
         let key = haku_storage::MessageObjectKey::of(SAMPLE_MESSAGE);
         assert!(
             !compute
@@ -658,7 +694,7 @@ mod tests {
                 .object_path(instance_id, &key)
                 .try_exists()?
         );
-        let account_id: MailAccountId = access.mail_account_id.parse()?;
+        let account_id = access.mail_account_id;
         let inbox = compute
             .databases
             .mailbox_contents(instance_id, &account_id, "INBOX")
@@ -696,8 +732,8 @@ mod tests {
     -> anyhow::Result<()> {
         let (_dir, compute, access) = test_compute().await?;
         let uid = append_sample(&compute, &access).await?;
-        let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
-        let account_id: MailAccountId = access.mail_account_id.parse()?;
+        let instance_id = access.instance_id;
+        let account_id = access.mail_account_id;
         let inbox = compute
             .databases
             .mailbox_contents(instance_id, &account_id, "INBOX")
@@ -722,7 +758,7 @@ mod tests {
         ] {
             // Copying into the same mailbox adds a second Message of the same size.
             let outcome =
-                copy_with_limits(&compute, &access, &inbox.id, "INBOX", uid, limits).await?;
+                copy_with_limits(&compute, &access, inbox.id, "INBOX", uid, limits).await?;
             assert_eq!(outcome, expected);
         }
         Ok(())
@@ -735,7 +771,7 @@ mod tests {
         let Json(created) = create_mailbox(
             State(Arc::clone(&compute)),
             Ok(Json(CreateMailboxRequest {
-                mail_account: access.clone(),
+                mail_account: access,
                 name: "Archive".to_owned(),
             })),
         )
@@ -746,8 +782,8 @@ mod tests {
         let uid = append_sample(&compute, &access).await?;
         assert_eq!(uid, test_uid(1));
 
-        let instance_id = InstanceId::from(access.instance_id.parse::<uuid::Uuid>()?);
-        let account_id: MailAccountId = access.mail_account_id.parse()?;
+        let instance_id = access.instance_id;
+        let account_id = access.mail_account_id;
         let inbox = compute
             .databases
             .mailbox_contents(instance_id, &account_id, "INBOX")
@@ -757,8 +793,8 @@ mod tests {
         let Json(searched) = search_mailbox(
             State(Arc::clone(&compute)),
             Ok(Json(SearchMailboxRequest {
-                mail_account: access.clone(),
-                mailbox_id: inbox.id.clone(),
+                mail_account: access,
+                mailbox_id: inbox.id,
                 criteria: MailboxSearch::And(vec![
                     MailboxSearch::Header {
                         name: "From".to_owned(),
@@ -775,8 +811,8 @@ mod tests {
         let Json(stored) = store_flags(
             State(Arc::clone(&compute)),
             Ok(Json(StoreFlagsRequest {
-                mail_account: access.clone(),
-                mailbox_id: inbox.id.clone(),
+                mail_account: access,
+                mailbox_id: inbox.id,
                 uids: vec![test_uid(1)],
                 mode: FlagUpdateMode::Add,
                 deleted: true,
@@ -791,7 +827,7 @@ mod tests {
         let copied = copy_with_limits(
             &compute,
             &access,
-            &inbox.id,
+            inbox.id,
             "Archive",
             test_uid(1),
             StorageLimits::default(),
@@ -802,8 +838,8 @@ mod tests {
         let Json(expunged) = expunge_mailbox(
             State(Arc::clone(&compute)),
             Ok(Json(ExpungeMailboxRequest {
-                mail_account: access.clone(),
-                mailbox_id: inbox.id.clone(),
+                mail_account: access,
+                mailbox_id: inbox.id,
                 uids: None,
             })),
         )

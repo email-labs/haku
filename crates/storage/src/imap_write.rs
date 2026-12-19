@@ -10,13 +10,14 @@ use haku_core::{
         AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxMutationOutcome, MailboxSearch,
         StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     },
-    message::{MessageId, ThreadId, Uid},
+    message::Uid,
     storage_quota::StorageLimits,
 };
-use sqlx::{Connection, SqliteConnection, Transaction};
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
+use sqlx::{Connection, SqliteConnection, Transaction, types::Text};
 
 use crate::{
-    DataType, InstanceDatabases, InstanceId, MailAccountId, NewMessage, ReadMailboxError,
+    DataType, InstanceDatabases, NewMessage, ReadMailboxError,
     mail_account_write::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
         write_mail_account,
@@ -152,8 +153,8 @@ impl InstanceDatabases {
              )
              ORDER BY name != 'INBOX', name",
         )
-        .bind(mail_account_id.as_str())
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
+        .bind(Text(mail_account_id))
         .fetch_all(&mut connection)
         .await?;
         Ok(rows
@@ -347,13 +348,14 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        mailbox_id: &str,
+        mailbox_id: MailboxId,
         uids: &[Uid],
         mode: FlagUpdateMode,
         deleted: bool,
         keywords: &[String],
     ) -> Result<(StoreFlagsOutcome, bool), WriteMailError> {
         let target_keywords = canonicalize_keywords(keywords);
+        let mailbox_id = &mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -415,7 +417,7 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: &str,
+        source_mailbox_id: MailboxId,
         destination_name: &str,
         uids: &[Uid],
         fallback_message_ids: &[MessageId],
@@ -451,7 +453,7 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: &str,
+        source_mailbox_id: MailboxId,
         destination_name: &str,
         uids: &[Uid],
         fallback_message_ids: &[MessageId],
@@ -476,7 +478,7 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: &str,
+        source_mailbox_id: MailboxId,
         destination_name: &str,
         uids: &[Uid],
         fallback_message_ids: &[MessageId],
@@ -485,6 +487,7 @@ impl InstanceDatabases {
         let Some(destination_name) = normalize_mailbox_name(destination_name) else {
             return Ok(TransferOutcome::DestinationNotFound);
         };
+        let source_mailbox_id = &source_mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -527,9 +530,10 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        mailbox_id: &str,
+        mailbox_id: MailboxId,
         uids: Option<&[Uid]>,
     ) -> Result<ExpungeOutcome, WriteMailError> {
+        let mailbox_id = &mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -614,9 +618,10 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        mailbox_id: &str,
+        mailbox_id: MailboxId,
         criteria: &MailboxSearch,
     ) -> Result<SearchResult, ReadMailboxError> {
+        let mailbox_id = &mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin().await?;
         let Some(_mailbox) =
@@ -634,7 +639,7 @@ impl InstanceDatabases {
         );
         let mut binds = vec![
             SqlBind::Text(mailbox_id.to_owned()),
-            SqlBind::Text(mail_account_id.as_str().to_owned()),
+            SqlBind::Text(mail_account_id.to_string()),
         ];
         push_search(criteria, &mut sql, &mut binds);
         sql.push_str(" ORDER BY mm.uid");
@@ -685,7 +690,7 @@ async fn read_account_state(
     };
     let last_uid_validity =
         sqlx::query_scalar::<_, i64>("SELECT last_uid_validity FROM mail_accounts WHERE id = ?")
-            .bind(counter.mail_account_id().as_str())
+            .bind(Text(counter.mail_account_id()))
             .fetch_optional(connection)
             .await?;
     Ok(last_uid_validity.map(|last_uid_validity| AccountState {
@@ -731,7 +736,7 @@ async fn read_mailbox(
     key: &str,
 ) -> Result<Option<MailboxRowInfo>, sqlx::Error> {
     let row = sqlx::query_as::<_, (String, String, Option<String>, i64, i64, bool)>(sql)
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(key)
         .fetch_optional(connection)
         .await?;
@@ -753,7 +758,7 @@ async fn existing_mailbox_names(
 ) -> Result<HashSet<String>, sqlx::Error> {
     let names =
         sqlx::query_scalar::<_, String>("SELECT name FROM mailboxes WHERE mail_account_id = ?")
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .fetch_all(connection)
             .await?;
     Ok(names.into_iter().collect())
@@ -807,22 +812,23 @@ async fn insert_mailbox(
     name: &str,
     last_uid_validity: &mut i64,
 ) -> Result<Option<String>, sqlx::Error> {
-    let uid_validity =
-        next_uid_validity(transaction, mail_account_id.as_str(), last_uid_validity).await?;
+    let uid_validity = next_uid_validity(transaction, mail_account_id, last_uid_validity).await?;
     let Some(uid_validity) = uid_validity else {
         return Ok(None);
     };
     let subscribed = is_name_subscribed(transaction, mail_account_id, name).await?;
-    let mailbox_id = sqlx::query_scalar::<_, String>(
-        "INSERT INTO mailboxes (mail_account_id, name, role, is_subscribed, uid_validity, uid_next)
-         VALUES (?, ?, NULL, ?, ?, 1)
-         RETURNING id",
+    let mailbox_id = MailboxId::generate().to_string();
+    sqlx::query(
+        "INSERT INTO mailboxes
+             (id, mail_account_id, name, role, is_subscribed, uid_validity, uid_next)
+         VALUES (?, ?, ?, NULL, ?, ?, 1)",
     )
-    .bind(mail_account_id.as_str())
+    .bind(&mailbox_id)
+    .bind(Text(mail_account_id))
     .bind(name)
     .bind(i64::from(subscribed))
     .bind(uid_validity)
-    .fetch_one(&mut **transaction)
+    .execute(&mut **transaction)
     .await?;
     Ok(Some(mailbox_id))
 }
@@ -837,7 +843,7 @@ async fn is_name_subscribed(
              SELECT 1 FROM subscriptions WHERE mail_account_id = ? AND name = ?
          )",
     )
-    .bind(mail_account_id.as_str())
+    .bind(Text(mail_account_id))
     .bind(name)
     .fetch_one(&mut **transaction)
     .await
@@ -879,7 +885,7 @@ async fn delete_mailbox_rows(
         .await?;
     let deleted = sqlx::query("DELETE FROM mailboxes WHERE id = ? AND mail_account_id = ?")
         .bind(&mailbox.id)
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .execute(&mut **transaction)
         .await?;
     if deleted.rows_affected() != 1 {
@@ -1094,7 +1100,7 @@ async fn read_child_mailboxes(
     let rows = sqlx::query_as::<_, (String, String, bool)>(
         "SELECT id, name, is_subscribed != 0 FROM mailboxes WHERE mail_account_id = ? ORDER BY name",
     )
-    .bind(mail_account_id.as_str())
+    .bind(Text(mail_account_id))
     .fetch_all(&mut **transaction)
     .await?;
     Ok(rows
@@ -1114,13 +1120,13 @@ async fn set_subscription_row(
             "INSERT INTO subscriptions (mail_account_id, name) VALUES (?, ?)
              ON CONFLICT DO NOTHING",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .bind(name)
         .execute(&mut **transaction)
         .await?;
     } else {
         sqlx::query("DELETE FROM subscriptions WHERE mail_account_id = ? AND name = ?")
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .bind(name)
             .execute(&mut **transaction)
             .await?;
@@ -1144,7 +1150,7 @@ async fn try_set_subscription(
                     "SELECT id, is_subscribed != 0 FROM mailboxes
                      WHERE mail_account_id = ? AND parent_id IS NULL AND name = ?",
                 )
-                .bind(mail_account_id.as_str())
+                .bind(Text(mail_account_id))
                 .bind(name)
                 .fetch_optional(&mut **transaction)
                 .await?;
@@ -1429,7 +1435,7 @@ async fn try_transfer_messages(
                         transaction,
                         storage_limits,
                         now,
-                        mail_account_id.as_str(),
+                        mail_account_id,
                         StorageAddition::Copies { sizes: &duplicated },
                     )
                     .await?
@@ -1756,7 +1762,7 @@ async fn try_append_message(
                 transaction,
                 storage_limits,
                 now,
-                mail_account_id.as_str(),
+                mail_account_id,
                 StorageAddition::Message {
                     object: &message.message.message_object,
                     size: message.message.size,

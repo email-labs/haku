@@ -2,8 +2,8 @@
 
 import { timingSafeEqual } from "node:crypto";
 
+import { Unauthorized } from "@haku/contract/problems";
 import { Effect, Option, Redacted } from "effect";
-import { HttpApiError } from "effect/http-api";
 
 /** Compares two secrets without leaking where they differ. */
 export const constantTimeEqual = (supplied: string, expected: string) => {
@@ -27,4 +27,4 @@ export const bearerCheck =
     Option.isSome(expected) &&
     constantTimeEqual(Redacted.value(credential), Redacted.value(expected.value))
       ? response
-      : Effect.fail(new HttpApiError.Unauthorized());
+      : Effect.fail(new Unauthorized());

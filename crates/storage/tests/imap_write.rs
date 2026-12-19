@@ -9,11 +9,11 @@ use haku_core::{
         AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxMutationOutcome, MailboxSearch,
         StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     },
-    message::{MessageId, ThreadId, Uid},
+    message::Uid,
 };
+use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
 use haku_storage::{
-    AppendMessage, DataType, DeliveryFingerprint, InstanceDatabases, InstanceId, MailAccountId,
-    MessageDelivery, NewMessage,
+    AppendMessage, DataType, DeliveryFingerprint, InstanceDatabases, MessageDelivery, NewMessage,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -22,7 +22,7 @@ const NOW: i64 = 1_800_000_000;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn instance(id: u128) -> InstanceId {
-    InstanceId::from(uuid::Uuid::from_u128(id))
+    InstanceId::from_u128(id)
 }
 
 fn address() -> EmailAddress {
@@ -36,7 +36,7 @@ fn uid(value: u32) -> Uid {
 fn message(id: u128, subject: &str, received_at: i64) -> MessageDelivery {
     MessageDelivery {
         message: NewMessage {
-            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            id: MessageId::from_u128(id),
             message_object: format!("{id:064x}").parse().expect("test key is valid"),
             imap_metadata: haku_core::message::ImapMetadata::default(),
             size: u64::try_from(id).expect("small id") * 100,
@@ -61,7 +61,13 @@ async fn setup()
     let directory = tempfile::tempdir()?;
     let databases = InstanceDatabases::new(directory.path().to_owned());
     databases
-        .create_mail_account(instance(1), &address(), "hash")
+        .provision_mail_account(
+            instance(1),
+            None,
+            &address(),
+            "hash",
+            haku_storage::ExistingPassword::Keep,
+        )
         .await?;
     let account = databases
         .mail_account_credential(instance(1), &address())
@@ -255,7 +261,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .store_flags(
             instance(1),
             &account,
-            &inbox.id,
+            inbox.id,
             &[m1.uid],
             FlagUpdateMode::Add,
             false,
@@ -280,7 +286,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .copy_messages(
             instance(1),
             &account,
-            &inbox.id,
+            inbox.id,
             "Archive",
             &[m1.uid, m2.uid],
             &[],
@@ -300,7 +306,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
     db.store_flags(
         instance(1),
         &account,
-        &inbox.id,
+        inbox.id,
         &[m1.uid],
         FlagUpdateMode::Add,
         true,
@@ -308,7 +314,7 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
     )
     .await?;
     let expunged = db
-        .expunge_mailbox(instance(1), &account, &inbox.id, None)
+        .expunge_mailbox(instance(1), &account, inbox.id, None)
         .await?;
     assert_eq!(
         expunged,
@@ -383,10 +389,10 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .move_messages(
             instance(1),
             &account,
-            &inbox.id,
+            inbox.id,
             "Trash",
             &[m2.uid],
-            &[MessageId::from(uuid::Uuid::from_u128(99))],
+            &[MessageId::from_u128(99)],
         )
         .await?;
     assert!(matches!(
@@ -413,14 +419,14 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
     db.store_flags(
         instance(1),
         &account,
-        &inbox.id,
+        inbox.id,
         &[m1.uid],
         FlagUpdateMode::Replace,
         true,
         &[],
     )
     .await?;
-    db.expunge_mailbox(instance(1), &account, &inbox.id, Some(&[m1.uid]))
+    db.expunge_mailbox(instance(1), &account, inbox.id, Some(&[m1.uid]))
         .await?;
     let emails = db.emails(instance(1), &account, &[m1.id, m2.id]).await?;
     assert_eq!(emails.emails.len(), 1);
@@ -438,7 +444,7 @@ fn append_sample(id: u128) -> AppendMessage {
     AppendMessage {
         message: NewMessage {
             imap_metadata: haku_core::message::ImapMetadata::default(),
-            id: MessageId::from(uuid::Uuid::from_u128(id)),
+            id: MessageId::from_u128(id),
             message_object: format!("{id:064x}").parse().expect("test key is valid"),
             size: 512,
             received_at: 1_796_500_000,
@@ -483,7 +489,11 @@ async fn append_threads_with_existing_conversation() -> TestResult {
         .await?;
     assert!(matches!(appended, AppendOutcome::Appended { uid: u, .. } if u == uid(2)));
     let thread = db
-        .threads(instance(1), &account, &[ThreadId::from(first.id)])
+        .threads(
+            instance(1),
+            &account,
+            &[ThreadId::for_first_message(first.id)],
+        )
         .await?;
     assert_eq!(thread.threads[0].1, [first.id, appended_sample.message.id]);
     Ok(())
@@ -516,7 +526,7 @@ async fn plain_sql_search_covers_metadata_and_headers() -> TestResult {
     let search = |criteria: MailboxSearch| {
         let db = &db;
         let account = &account;
-        let inbox_id = &inbox.id;
+        let inbox_id = inbox.id;
         async move {
             db.search_mailbox(instance(1), account, inbox_id, &criteria)
                 .await
@@ -597,7 +607,14 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
     )
     .await?;
     let other: EmailAddress = "other@example.test".parse()?;
-    db.create_mail_account(instance(1), &other, "hash").await?;
+    db.provision_mail_account(
+        instance(1),
+        None,
+        &other,
+        "hash",
+        haku_storage::ExistingPassword::Keep,
+    )
+    .await?;
     let intruder = db
         .mail_account_credential(instance(1), &other)
         .await?
@@ -612,7 +629,7 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
         !db.store_flags(
             instance(1),
             &intruder,
-            &owner_inbox.id,
+            owner_inbox.id,
             &[uid(1)],
             FlagUpdateMode::Add,
             false,
@@ -623,7 +640,7 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
         .found
     );
     assert!(
-        !db.search_mailbox(instance(1), &intruder, &owner_inbox.id, &MailboxSearch::All)
+        !db.search_mailbox(instance(1), &intruder, owner_inbox.id, &MailboxSearch::All)
             .await?
             .found
     );
@@ -631,7 +648,7 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
         db.copy_messages(
             instance(1),
             &intruder,
-            &owner_inbox.id,
+            owner_inbox.id,
             "INBOX",
             &[uid(1)],
             &[],
@@ -736,7 +753,7 @@ async fn inbox_holding_300_octets() -> Result<
         tempfile::TempDir,
         InstanceDatabases,
         MailAccountId,
-        String,
+        MailboxId,
         Vec<Uid>,
     ),
     Box<dyn std::error::Error>,
@@ -763,7 +780,7 @@ async fn inbox_holding_300_octets() -> Result<
 }
 
 fn spare_message_id() -> Vec<MessageId> {
-    vec![MessageId::from(uuid::Uuid::from_u128(99))]
+    vec![MessageId::from_u128(99)]
 }
 
 #[tokio::test]
@@ -793,7 +810,7 @@ async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_
             .copy_messages(
                 instance(1),
                 &account,
-                &inbox,
+                inbox,
                 "INBOX",
                 &uids[..1],
                 &spare_message_id(),
@@ -818,7 +835,7 @@ async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_
         .copy_messages(
             instance(1),
             &account,
-            &inbox,
+            inbox,
             "INBOX",
             &uids[..1],
             &spare_message_id(),
@@ -855,7 +872,7 @@ async fn a_copy_into_another_mailbox_shares_the_message_so_a_full_mail_account_a
         .copy_messages(
             instance(1),
             &account,
-            &inbox,
+            inbox,
             "Archive",
             &uids,
             &[],
@@ -889,7 +906,7 @@ async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_fu
     db.copy_messages(
         instance(1),
         &account,
-        &inbox,
+        inbox,
         "Archive",
         &uids[..1],
         &[],
@@ -902,7 +919,7 @@ async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_fu
         .copy_messages(
             instance(1),
             &account,
-            &inbox,
+            inbox,
             "Archive",
             &uids[..1],
             &spare_message_id(),
@@ -927,7 +944,7 @@ async fn a_move_is_never_refused_for_storage() -> TestResult {
     db.create_mailbox(instance(1), &account, "Archive").await?;
 
     let outcome = db
-        .move_messages(instance(1), &account, &inbox, "Archive", &uids, &[])
+        .move_messages(instance(1), &account, inbox, "Archive", &uids, &[])
         .await?;
 
     assert!(matches!(
@@ -978,11 +995,11 @@ async fn a_copied_message_stores_what_its_source_stores() -> TestResult {
             .mailbox_contents(instance(1), &account, "INBOX")
             .await?
             .ok_or("INBOX exists")?;
-        let copy = MessageId::from(uuid::Uuid::from_u128(2));
+        let copy = MessageId::from_u128(2);
         db.copy_messages(
             instance(1),
             &account,
-            &inbox.id,
+            inbox.id,
             "INBOX",
             &[uid(1)],
             &[copy],

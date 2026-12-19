@@ -35,6 +35,7 @@ use haku_core::{
     message::Uid,
     storage_quota::StorageQuotaScope,
 };
+use haku_id::{MailboxId, RequestId};
 use haku_protocol::{
     imap::{
         AppendRequest, Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead,
@@ -212,7 +213,7 @@ impl Compute {
         access: &MailAccountAccess,
     ) -> Option<MailAccountStorageQuota> {
         let request = MailAccountStorageQuotaRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
         };
         let response = self
             .call::<_, MailAccountStorageQuotaResponse>(MAIL_ACCOUNT_STORAGE_QUOTA_PATH, &request)
@@ -227,7 +228,7 @@ impl Compute {
     /// Lists the mail account's mailbox names; `None` when Compute could not answer.
     pub(crate) async fn list_mailboxes(&self, access: &MailAccountAccess) -> Option<Vec<String>> {
         let request = ListMailboxesRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
         };
         self.call::<_, ListMailboxesResponse>(LIST_MAILBOXES_PATH, &request)
             .await
@@ -241,7 +242,7 @@ impl Compute {
         access: &MailAccountAccess,
     ) -> Option<Vec<SubscribedMailbox>> {
         let request = ListMailboxesRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
         };
         self.call::<_, ListSubscribedMailboxesResponse>(LIST_SUBSCRIBED_MAILBOXES_PATH, &request)
             .await
@@ -256,7 +257,7 @@ impl Compute {
         name: String,
     ) -> Option<MailboxMutationOutcome> {
         let request = CreateMailboxRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             name,
         };
         self.mutate_mailbox(CREATE_MAILBOX_PATH, &request).await
@@ -269,7 +270,7 @@ impl Compute {
         name: String,
     ) -> Option<MailboxMutationOutcome> {
         let request = DeleteMailboxRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             name,
         };
         self.mutate_mailbox(DELETE_MAILBOX_PATH, &request).await
@@ -283,7 +284,7 @@ impl Compute {
         to: String,
     ) -> Option<MailboxMutationOutcome> {
         let request = RenameMailboxRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             from,
             to,
         };
@@ -298,7 +299,7 @@ impl Compute {
         subscribed: bool,
     ) -> Option<MailboxMutationOutcome> {
         let request = SubscribeMailboxRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             name,
             subscribed,
         };
@@ -324,7 +325,7 @@ impl Compute {
         after_change: Option<u64>,
     ) -> MailboxRead {
         let request = ReadMailboxRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             name,
             after_change,
         };
@@ -344,12 +345,12 @@ impl Compute {
     pub(crate) async fn read_message(
         &self,
         access: &MailAccountAccess,
-        mailbox_id: &str,
+        mailbox_id: MailboxId,
         uid: Uid,
     ) -> Option<Vec<u8>> {
         let request = ReadMessageRequest {
-            mail_account: access.clone(),
-            mailbox_id: mailbox_id.to_owned(),
+            mail_account: *access,
+            mailbox_id,
             uid,
         };
         let response = self.post(READ_MESSAGE_PATH, &request).await.ok()?;
@@ -369,8 +370,8 @@ impl Compute {
         request: &StoreRequest,
     ) -> Option<StoreFlagsOutcome> {
         let body = StoreFlagsRequest {
-            mail_account: access.clone(),
-            mailbox_id: request.mailbox_id.clone(),
+            mail_account: *access,
+            mailbox_id: request.mailbox_id,
             uids: request.uids.clone(),
             mode: request.mode,
             deleted: request.deleted,
@@ -406,8 +407,8 @@ impl Compute {
         request: &TransferRequest,
     ) -> Option<TransferOutcome> {
         let body = TransferMessagesRequest {
-            mail_account: access.clone(),
-            source_mailbox_id: request.source_mailbox_id.clone(),
+            mail_account: *access,
+            source_mailbox_id: request.source_mailbox_id,
             destination_name: request.destination_name.clone(),
             uids: request.uids.clone(),
         };
@@ -421,8 +422,8 @@ impl Compute {
         request: &ExpungeRequest,
     ) -> Option<ExpungeOutcome> {
         let body = ExpungeMailboxRequest {
-            mail_account: access.clone(),
-            mailbox_id: request.mailbox_id.clone(),
+            mail_account: *access,
+            mailbox_id: request.mailbox_id,
             uids: request.uids.clone(),
         };
         self.call(EXPUNGE_MAILBOX_PATH, &body).await.ok()
@@ -435,7 +436,7 @@ impl Compute {
         request: AppendRequest,
     ) -> Option<AppendOutcome> {
         let metadata = AppendMessageRequest {
-            mail_account: access.clone(),
+            mail_account: *access,
             mailbox_name: request.mailbox_name,
             received_at: request.received_at,
             deleted: request.deleted,
@@ -492,8 +493,8 @@ impl Compute {
         request: &SearchRequest,
     ) -> SearchResult {
         let body = SearchMailboxRequest {
-            mail_account: access.clone(),
-            mailbox_id: request.mailbox_id.clone(),
+            mail_account: *access,
+            mailbox_id: request.mailbox_id,
             criteria: request.criteria.clone(),
         };
         let Ok(response) = self
@@ -626,7 +627,7 @@ impl Upload {
 
 /// A fresh ID for one request to Compute, so Compute's logs for it can be found.
 fn new_request_id() -> String {
-    uuid::Uuid::new_v4().to_string()
+    RequestId::generate().to_string()
 }
 
 /// Result of an inbound SMTP delivery to Compute.
@@ -717,7 +718,8 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2, "{requests:?}");
         assert!(
-            ids.iter().all(|id| id.parse::<uuid::Uuid>().is_ok()),
+            ids.iter()
+                .all(|id| id.parse::<haku_id::RequestId>().is_ok()),
             "{ids:?}"
         );
         assert_ne!(ids[0], ids[1]);

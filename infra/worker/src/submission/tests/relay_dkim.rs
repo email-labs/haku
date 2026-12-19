@@ -1,12 +1,12 @@
 //! Checks that Worker defers an unsigned Submission once its Domain sends through the Haku relay.
 
 use anyhow::{Context, Result};
+use haku_id::WorkerId;
 use haku_jobs::{
     activation::ActivationVerifier, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use serde_json::json;
-use sqlx::types::Json;
-use uuid::Uuid;
+use sqlx::types::{Json, Text};
 
 use super::{
     super::{DeliveryQueue, Instant, SendingConfig, SubmissionDelivery},
@@ -20,11 +20,11 @@ async fn an_unsigned_submission_is_deferred_when_its_domain_switches_to_the_rela
         let instance = setup_job(&registry, &["one@example.net"]).await?;
         let unsigned: bool =
             sqlx::query_scalar("SELECT NOT haku_dkim_signed FROM jobs WHERE instance_id = $1")
-                .bind(instance)
+                .bind(Text(instance))
                 .fetch_one(&registry)
                 .await?;
         assert!(unsigned, "the queued Submission carries no Haku signature");
-        let worker = Uuid::new_v4();
+        let worker = WorkerId::generate();
         let queue = DeliveryQueue::new(
             &registry,
             worker,
@@ -41,7 +41,7 @@ async fn an_unsigned_submission_is_deferred_when_its_domain_switches_to_the_rela
              VALUES ($1, $2, 'relay', 'haku_relay', $3, '', '', 1)",
         )
         .bind(SENDER_DOMAIN)
-        .bind(instance)
+        .bind(Text(instance))
         .bind(Json(json!({"kind": "haku_relay"})))
         .execute(&registry)
         .await?;
@@ -69,7 +69,7 @@ async fn an_unsigned_submission_is_deferred_when_its_domain_switches_to_the_rela
                  FROM jobs WHERE instance_id = $2",
             )
             .bind(OBJECT)
-            .bind(instance)
+            .bind(Text(instance))
             .fetch_one(&registry)
             .await?;
         let attempt = attempt.context("the attempt recorded no progress")?;

@@ -3,42 +3,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { billingStorageQuotaClient } from "../src/billing-storage-quotas-client";
+import { InstanceId, MailAccountId } from "@haku/id";
 import { BillingManagedError } from "@haku/sdk/errors";
-import { storageQuotaClient } from "@haku/sdk/storage-quotas";
+import { managementClient } from "@haku/sdk/management";
+
+import { billingStorageQuotaClient } from "../src/billing-storage-quotas-client";
 
 const {
   HAKU_STORAGE_API_URL,
+  HAKU_MANAGEMENT_API_KEY,
   HAKU_CONTROL_PLANE_SECRET,
   HAKU_BILLING_SECRET,
   HAKU_SEED_INSTANCE_ID,
-  HAKU_SEED_MAIL_ADDRESS,
+  HAKU_SEED_MAIL_ACCOUNT_ID,
   HAKU_TEST_STORAGE_USAGE = "0",
 } = process.env;
 
 const skip =
   !HAKU_STORAGE_API_URL ||
+  !HAKU_MANAGEMENT_API_KEY ||
   !HAKU_CONTROL_PLANE_SECRET ||
   !HAKU_BILLING_SECRET ||
   !HAKU_SEED_INSTANCE_ID ||
-  !HAKU_SEED_MAIL_ADDRESS;
+  !HAKU_SEED_MAIL_ACCOUNT_ID;
 
 const clients = () => {
   assert.ok(
     HAKU_STORAGE_API_URL &&
+      HAKU_MANAGEMENT_API_KEY &&
       HAKU_CONTROL_PLANE_SECRET &&
       HAKU_BILLING_SECRET &&
-      HAKU_SEED_INSTANCE_ID &&
-      HAKU_SEED_MAIL_ADDRESS,
+      InstanceId.is(HAKU_SEED_INSTANCE_ID) &&
+      MailAccountId.is(HAKU_SEED_MAIL_ACCOUNT_ID),
   );
   const origin = new URL(HAKU_STORAGE_API_URL);
   return {
-    users: storageQuotaClient(origin, HAKU_CONTROL_PLANE_SECRET).storageQuotas,
+    users: managementClient(origin, HAKU_MANAGEMENT_API_KEY).storageQuotas,
     billing: billingStorageQuotaClient(origin, HAKU_BILLING_SECRET),
     wrongBilling: billingStorageQuotaClient(origin, HAKU_CONTROL_PLANE_SECRET),
-    wrongUsers: storageQuotaClient(origin, HAKU_BILLING_SECRET).storageQuotas,
+    wrongUsersBilling: managementClient(origin, HAKU_BILLING_SECRET).storageQuotas,
+    wrongUsersControlPlane: managementClient(origin, HAKU_CONTROL_PLANE_SECRET).storageQuotas,
     instance: HAKU_SEED_INSTANCE_ID,
-    address: HAKU_SEED_MAIL_ADDRESS,
+    mailAccountId: HAKU_SEED_MAIL_ACCOUNT_ID,
   };
 };
 
@@ -46,7 +52,7 @@ await test(
   "the billing plan sets the Instance limit, which Users can no longer change",
   { skip },
   async () => {
-    const { users, billing, instance, address } = clients();
+    const { users, billing, instance, mailAccountId } = clients();
     try {
       await billing.setPlanLimit(instance, "5000");
       assert.deepEqual(await users.readInstance({ params: { instanceId: instance } }), {
@@ -79,17 +85,14 @@ await test(
         payload: { mailAccountDefaultBytes: "1000" },
       });
       await users.updateMailAccount({
-        params: { instanceId: instance, address },
+        params: { mailAccountId },
         payload: { limitBytes: "200" },
       });
       assert.equal(
         (await users.readInstance({ params: { instanceId: instance } })).mailAccountDefaultBytes,
         "1000",
       );
-      assert.equal(
-        (await users.readMailAccount({ params: { instanceId: instance, address } })).limitBytes,
-        "200",
-      );
+      assert.equal((await users.readMailAccount({ params: { mailAccountId } })).limitBytes, "200");
 
       await billing.setPlanLimit(instance, "8000");
       assert.equal(
@@ -99,7 +102,7 @@ await test(
     } finally {
       await billing.releasePlanLimit(instance);
       await users.updateMailAccount({
-        params: { instanceId: instance, address },
+        params: { mailAccountId },
         payload: { limitBytes: null },
       });
       await users.updateInstance({
@@ -165,22 +168,27 @@ await test("releasing the plan returns the Instance limit to Users", { skip }, a
 
 await test("billing refuses unknown Instances and invalid limits", { skip }, async () => {
   const { billing } = clients();
-  await assert.rejects(
-    billing.setPlanLimit("00000000-0000-4000-8000-000000000000", "5000"),
-    /NotFound/,
-  );
-  await assert.rejects(
-    billing.releasePlanLimit("00000000-0000-4000-8000-000000000000"),
-    /NotFound/,
-  );
+  await assert.rejects(billing.setPlanLimit(InstanceId.make(), "5000"), /NotFound/);
+  await assert.rejects(billing.releasePlanLimit(InstanceId.make()), /NotFound/);
   await assert.rejects(billing.setPlanLimit(clients().instance, "-1"));
 });
 
-await test("each interface accepts only its own secret", { skip }, async () => {
-  const { users, billing, wrongBilling, wrongUsers, instance } = clients();
+await test("each interface accepts only its own credential", { skip }, async () => {
+  const { users, billing, wrongBilling, wrongUsersBilling, wrongUsersControlPlane, instance } =
+    clients();
   await assert.rejects(wrongBilling.setPlanLimit(instance, "1"), /Unauthorized/);
   await assert.rejects(
-    wrongUsers.updateInstance({ params: { instanceId: instance }, payload: { limitBytes: "1" } }),
+    wrongUsersBilling.updateInstance({
+      params: { instanceId: instance },
+      payload: { limitBytes: "1" },
+    }),
+    /Unauthorized/,
+  );
+  await assert.rejects(
+    wrongUsersControlPlane.updateInstance({
+      params: { instanceId: instance },
+      payload: { limitBytes: "1" },
+    }),
     /Unauthorized/,
   );
   const settings = await users.readInstance({ params: { instanceId: instance } });

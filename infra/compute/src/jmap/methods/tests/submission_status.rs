@@ -3,11 +3,10 @@
 
 use anyhow::{Context, Result, anyhow};
 use haku_contract::{RecipientStatus, SubmissionStatusUpdate};
-use haku_core::{
-    delivery::{Outcome, RecipientDelivery},
-    submission::SubmissionId,
-};
-use haku_storage::{MailAccountId, SendingLimits};
+use haku_core::delivery::{Outcome, RecipientDelivery};
+use haku_id::{MailAccountId, SubmissionId};
+
+use haku_storage::SendingLimits;
 use serde_json::{Value, json};
 
 use super::submission::{draft, request};
@@ -40,7 +39,7 @@ impl Client {
 
     /// Calls one method and returns its response arguments.
     async fn call(&self, method: &str, mut arguments: Value) -> Result<Value> {
-        arguments["accountId"] = self.account.as_str().into();
+        arguments["accountId"] = json!(self.account);
         let mut responses = request(
             &self.fixture,
             &self.account,
@@ -66,7 +65,7 @@ impl Client {
             .call(
                 "EmailSubmission/set",
                 json!({"create": {"a": {
-                    "identityId": self.account.as_str(), "emailId": self.email,
+                    "identityId": self.account, "emailId": self.email,
                     "envelope": {"mailFrom": {"email": ADDRESS}, "rcptTo": recipients},
                 }}}),
             )
@@ -80,8 +79,8 @@ impl Client {
     /// Applies a status the way Worker reports it.
     async fn report(&self, id: &str, version: u64, outcomes: &[RecipientDelivery]) -> Result<()> {
         let update = SubmissionStatusUpdate {
-            instance_id: self.fixture.instance.into(),
-            submission_id: SubmissionId::from(id.parse::<uuid::Uuid>()?),
+            instance_id: self.fixture.instance,
+            submission_id: id.parse::<SubmissionId>()?,
             version,
             recipients: (0..)
                 .zip(outcomes)
@@ -355,13 +354,13 @@ async fn a_jmap_submission_expires_after_its_mail_account_is_removed() -> Result
     assert!(
         compute
             .databases
-            .remove_mail_account(instance, &ADDRESS.parse()?)
+            .remove_mail_account(instance, client.account)
             .await?
     );
     client
         .report(&id, 1, &[delivery(Outcome::AcceptedByRemote)])
         .await?;
-    let submission = SubmissionId::from(id.parse::<uuid::Uuid>()?);
+    let submission = id.parse::<SubmissionId>()?;
     assert!(
         compute
             .databases

@@ -1,12 +1,12 @@
 //! Per-mail-account JMAP concurrency limits using RAII semaphore permits.
 
+use haku_id::{InstanceId, MailAccountId};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
 };
 
 use haku_protocol::jmap::Limits;
-use haku_storage::{InstanceId, MailAccountId};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Number of keys a pool holds before an insert drops entries no permit still references.
@@ -78,7 +78,7 @@ impl LimitPool {
         if self.limit == 0 {
             return None;
         }
-        let key = (instance_id, mail_account_id.clone());
+        let key = (instance_id, *mail_account_id);
         let mut entries = self
             .entries
             .lock()
@@ -99,20 +99,17 @@ impl LimitPool {
 
 #[cfg(test)]
 mod tests {
+    use haku_id::{InstanceId, MailAccountId};
     use haku_protocol::jmap::Limits;
-    use haku_storage::{InstanceId, MailAccountId};
 
     use super::{ConcurrencyLimits, PRUNE_THRESHOLD};
 
     fn instance(id: u128) -> InstanceId {
-        InstanceId::from(uuid::Uuid::from_u128(id))
+        InstanceId::from_u128(id)
     }
 
-    fn mail_account(hex_byte: &str) -> MailAccountId {
-        hex_byte
-            .repeat(16)
-            .parse()
-            .expect("32 lowercase hex digits form a valid MailAccountId")
+    fn mail_account(id: u128) -> MailAccountId {
+        MailAccountId::from_u128(id)
     }
 
     #[test]
@@ -124,8 +121,8 @@ mod tests {
         };
         let concurrency = ConcurrencyLimits::new(&limits);
         let inst = instance(1);
-        let mail_account_1 = mail_account("aa");
-        let mail_account_2 = mail_account("bb");
+        let mail_account_1 = mail_account(0xaa);
+        let mail_account_2 = mail_account(0xbb);
 
         let req1 = concurrency.acquire_request(inst, &mail_account_1);
         let req2 = concurrency.acquire_request(inst, &mail_account_1);
@@ -164,7 +161,7 @@ mod tests {
         };
         let concurrency = ConcurrencyLimits::new(&limits);
         let inst = instance(1);
-        let mail_account = mail_account("cc");
+        let mail_account = mail_account(0xcc);
         assert!(concurrency.acquire_request(inst, &mail_account).is_none());
         assert!(concurrency.acquire_upload(inst, &mail_account).is_none());
     }
@@ -177,14 +174,12 @@ mod tests {
         };
         let concurrency = ConcurrencyLimits::new(&limits);
         let inst = instance(1);
-        let busy = mail_account("dd");
+        let busy = mail_account(0xdd);
         let held = concurrency.acquire_request(inst, &busy);
         assert!(held.is_some());
 
         for index in 0..=PRUNE_THRESHOLD {
-            let idle: MailAccountId = format!("{index:032x}")
-                .parse()
-                .expect("32 hex digits form a valid MailAccountId");
+            let idle = mail_account(0x100 + u128::try_from(index).expect("a small index"));
             assert!(concurrency.acquire_request(inst, &idle).is_some());
         }
 

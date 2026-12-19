@@ -8,14 +8,16 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use haku_contract::{PrepareTestSendRequest, TestSendErrorResponse, TestSendId};
+use haku_contract::{
+    PrepareTestSendRequest, PrepareTestSendResponse, ReleaseTestSendRequest, TestSendErrorResponse,
+};
 use haku_core::submission::SubmissionRejection;
+use haku_id::TestSendId;
 use haku_jobs::test_send::{
     JobRegistryError,
     producer::{self, AvailableSlot, TestSendSlot},
 };
 use haku_protocol::submission::prepare_submission;
-use uuid::Uuid;
 
 use crate::{Compute, internal_error_caused_by};
 
@@ -74,10 +76,16 @@ pub(crate) async fn prepare(
     }
     let test_id = request.test_id;
     match queue(&compute, request).await {
-        Ok(None) => Ok((StatusCode::ACCEPTED, Json(TestSendId { test_id })).into_response()),
-        Ok(Some(test_id)) => {
-            Ok((StatusCode::CONFLICT, Json(TestSendId { test_id })).into_response())
-        }
+        Ok(None) => Ok((
+            StatusCode::ACCEPTED,
+            Json(PrepareTestSendResponse { test_id }),
+        )
+            .into_response()),
+        Ok(Some(test_id)) => Ok((
+            StatusCode::CONFLICT,
+            Json(PrepareTestSendResponse { test_id }),
+        )
+            .into_response()),
         Err(refusal) => Err(refusal),
     }
 }
@@ -86,7 +94,7 @@ pub(crate) async fn prepare(
 async fn queue(
     compute: &Compute,
     request: PrepareTestSendRequest,
-) -> Result<Option<Uuid>, Refusal> {
+) -> Result<Option<TestSendId>, Refusal> {
     let slot = match producer::lock_slot(&compute.registry, &request)
         .await
         .map_err(|error| registry_error(&error))?
@@ -115,7 +123,7 @@ async fn store_job(
     let owner = request.expected_instance_id;
     let credential = compute
         .databases
-        .mail_account_credential(owner.into(), &request.from)
+        .mail_account_credential(owner, &request.from)
         .await
         .map_err(|error| internal_error_caused_by("cannot read the sending Mail Account", error))?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -129,7 +137,7 @@ async fn store_job(
         prepare_submission(&request.from, source.as_bytes(), b"").map_err(Refusal::Preparation)?;
     let bytes = compute
         .prepare_outbound_message(
-            owner.into(),
+            owner,
             request.from.domain(),
             source.len(),
             prepared,
@@ -142,11 +150,11 @@ async fn store_job(
         .map_err(|error| internal_error_caused_by("cannot encode Test Send size", error))?;
     let key = compute
         .test_message_storage
-        .put(owner.into(), &bytes)
+        .put(owner, &bytes)
         .await
         .map_err(|error| internal_error_caused_by("cannot store the Test Send Message", error))?;
     reservation
-        .enqueue(credential.id.as_str(), key.as_str(), size)
+        .enqueue(credential.id, key.as_str(), size)
         .await
         .map_err(|error| registry_error(&error))?;
     Ok(())
@@ -168,7 +176,7 @@ fn message(request: &PrepareTestSendRequest, timestamp: i64) -> String {
 
 pub(crate) async fn release(
     State(compute): State<Arc<Compute>>,
-    Json(TestSendId { test_id }): Json<TestSendId>,
+    Json(ReleaseTestSendRequest { test_id }): Json<ReleaseTestSendRequest>,
 ) -> Result<StatusCode, StatusCode> {
     let object = producer::completed_object(&compute.registry, test_id)
         .await
@@ -179,7 +187,7 @@ pub(crate) async fn release(
             .map_err(|error| internal_error_caused_by("invalid Test Send object key", error))?;
         compute
             .test_message_storage
-            .remove(instance.into(), &key)
+            .remove(instance, &key)
             .await
             .map_err(|error| internal_error_caused_by("cannot release Test Send object", error))?;
         producer::clear_object(&compute.registry, test_id, instance)
@@ -209,9 +217,9 @@ mod tests {
         response::{IntoResponse, Response},
     };
     use haku_contract::PrepareTestSendRequest;
-    use haku_storage::{DkimMode, InstanceId, NewSelector, SendingLimits};
-    use sqlx::postgres::PgPoolOptions;
-    use uuid::Uuid;
+    use haku_id::{InstanceId, TestSendId, WorkerId};
+    use haku_storage::{DkimMode, NewSelector, SendingLimits};
+    use sqlx::{postgres::PgPoolOptions, types::Text};
 
     use super::{prepare, queue};
     use crate::submission::tests::Fixture;
@@ -237,17 +245,25 @@ mod tests {
         sqlx::raw_sql(
             r#"CREATE TEMP TABLE sending_catalog (LIKE public.sending_catalog INCLUDING ALL);
                INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
-               VALUES ('{"provider":{"kind":"external_smtp"}}', '{}', now(), gen_random_uuid());"#,
+               VALUES ('{"provider":{"kind":"external_smtp"}}', '{}', now(), 'wkr_00000000000000000000000001');"#,
         )
         .execute(&compute.registry)
         .await?;
-        let owner = Uuid::new_v4();
-        let instance = InstanceId::from(owner);
-        let domain = format!("dkim-{}.example.test", owner.simple());
+        let instance = InstanceId::generate();
+        let domain = format!(
+            "dkim-{}.example.test",
+            instance.to_string().replace('_', "-")
+        );
         let from: haku_core::email_address::EmailAddress = format!("sender@{domain}").parse()?;
         compute
             .databases
-            .create_mail_account(instance, &from, "hash")
+            .provision_mail_account(
+                instance,
+                None,
+                &from,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
             .await?;
         let selector = NewSelector {
             name: "mail".to_owned(),
@@ -268,20 +284,30 @@ mod tests {
             .databases
             .dkim_set_mode(instance, &domain, DkimMode::HakuManaged, "kek", 3, 0)
             .await?;
-        sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-            .bind(owner)
+        sqlx::query(
+            "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+        )
+        .execute(&compute.registry)
+        .await?;
+        sqlx::query(
+            "WITH claim AS (INSERT INTO domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
+         INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', $2)",
+    )
+    .bind(Text(instance))
+    .bind(Text(haku_id::DomainId::generate()))
+    .bind(&domain)
             .execute(&compute.registry)
             .await?;
         sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
             .bind(&domain)
-            .bind(owner)
+            .bind(Text(instance))
             .execute(&compute.registry)
             .await?;
         let registry = compute.registry.clone();
 
         let request = PrepareTestSendRequest {
-            test_id: Uuid::new_v4(),
-            expected_instance_id: owner,
+            test_id: TestSendId::generate(),
+            expected_instance_id: instance,
             domain: domain.clone(),
             from,
             to: "recipient@example.net".parse()?,
@@ -297,7 +323,7 @@ mod tests {
             .execute(&registry)
             .await?;
         sqlx::query("DELETE FROM instances WHERE id = $1")
-            .bind(owner)
+            .bind(Text(instance))
             .execute(&registry)
             .await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -333,41 +359,63 @@ mod tests {
         let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
             return Ok(());
         };
-        let instance = Uuid::from(fixture.instance);
-        let domain = format!("test-{}.example.test", instance.simple());
+        let instance = fixture.instance;
+        let domain = format!(
+            "test-{}.example.test",
+            instance.to_string().replace('_', "-")
+        );
         let sender = format!("sender@{domain}").parse()?;
         fixture.mail_account(&sender).await?;
         let registry = &fixture.compute.registry;
         let mut ownership = registry.begin().await?;
-        sqlx::query("INSERT INTO public.instances (id, storage_limit) VALUES ($1, 0)")
-            .bind(instance)
+        sqlx::query(
+            "INSERT INTO public.organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+        )
+        .execute(&mut *ownership)
+        .await?;
+        sqlx::query(
+            "WITH claim AS (INSERT INTO public.domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
+         INSERT INTO public.instances (id, organization_id, primary_domain_id, storage_limit) VALUES ($1, 'org_00000000000000000000000000', $2, 0)",
+        )
+            .bind(Text(instance))
+            .bind(Text(haku_id::DomainId::generate()))
+            .bind(&domain)
             .execute(&mut *ownership)
             .await?;
         sqlx::query("INSERT INTO public.domains (name, instance_id) VALUES ($1, $2)")
             .bind(&domain)
-            .bind(instance)
+            .bind(Text(instance))
             .execute(&mut *ownership)
             .await?;
         ownership.commit().await?;
         sqlx::query("UPDATE instances SET storage_limit = 0")
             .execute(registry)
             .await?;
+        let account_id = haku_id::MailAccountId::generate();
         sqlx::query(
-            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes) VALUES ($1, $2, 0)",
+            "INSERT INTO mail_accounts (id, instance_id, address, domain) VALUES ($1, $2, $3, $4)",
         )
-        .bind(instance)
+        .bind(Text(account_id))
+        .bind(Text(instance))
         .bind(sender.as_str())
+        .bind(&domain)
+        .execute(registry)
+        .await?;
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (mail_account_id, bytes) VALUES ($1, 0)",
+        )
+        .bind(Text(account_id))
         .execute(registry)
         .await?;
         sqlx::query(
             "INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
              VALUES ('{\"test\":{\"kind\":\"external_smtp\"}}', '{}', now(), $1)",
         )
-        .bind(instance)
+        .bind(Text(WorkerId::generate()))
         .execute(registry)
         .await?;
         let request = PrepareTestSendRequest {
-            test_id: instance,
+            test_id: TestSendId::generate(),
             expected_instance_id: instance,
             domain: domain.clone(),
             from: sender.clone(),
@@ -381,7 +429,7 @@ mod tests {
             .execute(registry)
             .await?;
         sqlx::query("DELETE FROM public.instances WHERE id = $1")
-            .bind(instance)
+            .bind(Text(instance))
             .execute(registry)
             .await?;
         assert!(matches!(result, Ok(None)));

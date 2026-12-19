@@ -16,7 +16,7 @@ async fn create(fixture: &Fixture, mut draft: Value) -> Result<Value> {
         .remove(0)
         .id;
     let mut mailboxes = Map::new();
-    mailboxes.insert(mailbox, Value::Bool(true));
+    mailboxes.insert(mailbox.to_string(), Value::Bool(true));
     draft["mailboxIds"] = Value::Object(mailboxes);
     let mut responses = fixture
         .request(json!([

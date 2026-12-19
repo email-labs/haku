@@ -13,21 +13,21 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
 };
-use haku_contract::{RECEIVED_WITH_HEADER, SUBMISSION_ENVELOPE_HEADER, SmtpSubmission};
+use haku_contract::{
+    MailAccountAccess, RECEIVED_WITH_HEADER, SUBMISSION_ENVELOPE_HEADER, SmtpSubmission,
+};
 use haku_core::{
     email_address::EmailAddress,
     storage_quota::StorageLimits,
-    submission::{
-        SubmissionId, SubmissionOutcome, SubmissionRejection, add_recipient, validate_sender,
-    },
+    submission::{SubmissionOutcome, SubmissionRejection, add_recipient, validate_sender},
 };
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId};
 use haku_protocol::{
     smtp::{TransmissionProtocol, received_header},
     submission::prepare_submission,
 };
 use haku_storage::{
-    InstanceId, MailAccountId, MessageObjectKey, NewSubmission, RecordSubmissionError,
-    SubmissionQuota, SubmissionStorageCheck,
+    MessageObjectKey, NewSubmission, RecordSubmissionError, SubmissionQuota, SubmissionStorageCheck,
 };
 use tracing::Instrument as _;
 
@@ -36,8 +36,7 @@ pub(crate) use batch::{
 };
 
 use crate::{
-    Compute, access::parse_access, delivery::received_at, dkim::signing::PreparedOutbound,
-    message_index::MessageHeaders,
+    Compute, delivery::received_at, dkim::signing::PreparedOutbound, message_index::MessageHeaders,
 };
 
 /// How often acceptance can retry after flag closure or a lost commit reply with no stored ID.
@@ -112,9 +111,9 @@ impl AcceptanceLog<'_> {
         tracing::info!(
             event = "submission.accepted",
             instance_id = %self.instance_id,
-            mail_account_id = self.mail_account_id.as_str(),
+            mail_account_id = %self.mail_account_id,
             submission_id = %id,
-            job_id = %id,
+            job_id = %JobId::for_submission(id),
             "accepted Submission"
         );
     }
@@ -123,9 +122,9 @@ impl AcceptanceLog<'_> {
         tracing::info!(
             event = "submission.rejected",
             instance_id = %self.instance_id,
-            mail_account_id = self.mail_account_id.as_str(),
+            mail_account_id = %self.mail_account_id,
             submission_id = %id,
-            job_id = %id,
+            job_id = %JobId::for_submission(id),
             reason,
             "refused Submission"
         );
@@ -135,7 +134,7 @@ impl AcceptanceLog<'_> {
         tracing::warn!(
             event = "submission.commit_unknown",
             instance_id = %self.instance_id,
-            mail_account_id = self.mail_account_id.as_str(),
+            mail_account_id = %self.mail_account_id,
             "Submission commit could not be determined"
         );
     }
@@ -155,14 +154,17 @@ pub(crate) async fn submit_smtp(
         .get(RECEIVED_WITH_HEADER)
         .and_then(|value| value.to_str().ok()?.parse().ok())
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let (instance_id, mail_account_id) = parse_access(&envelope.mail_account)?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = envelope.mail_account;
     let submission_id = envelope.submission_id;
     let span = tracing::info_span!(
         "submission",
         %instance_id,
-        mail_account_id = mail_account_id.as_str(),
+        %mail_account_id,
         %submission_id,
-        job_id = %submission_id,
+        job_id = %JobId::for_submission(submission_id),
     );
     let outcome = async {
         let outcome = accept_smtp(

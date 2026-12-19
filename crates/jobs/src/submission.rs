@@ -4,8 +4,11 @@ use std::{fmt, num::NonZeroU32, time::SystemTime};
 
 use haku_core::email_address::EmailAddress;
 use haku_delivery::relay::MAX_RECIPIENTS;
-use sqlx::{PgPool, Postgres, Row, Transaction, types::Json};
-use uuid::Uuid;
+use haku_id::{AttemptId, InstanceId, JobId, SubmissionId, WorkerId};
+use sqlx::{
+    PgPool, Postgres, Row, Transaction,
+    types::{Json, Text},
+};
 
 use crate::{
     claims::{
@@ -40,10 +43,10 @@ const PUBLICATION_LOCK_NAMESPACE: i64 = 151;
 /// Returns a PostgreSQL error when the transaction cannot acquire the lock.
 pub async fn lock_publication(
     tx: &mut Transaction<'_, Postgres>,
-    instance_id: Uuid,
+    instance_id: InstanceId,
 ) -> Result<(), JobRegistryError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2))")
-        .bind(instance_id)
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+        .bind(Text(instance_id))
         .bind(PUBLICATION_LOCK_NAMESPACE)
         .execute(&mut **tx)
         .await?;
@@ -53,10 +56,12 @@ pub async fn lock_publication(
 /// A claimed Submission and the envelope and object reference needed to send it.
 #[derive(Clone)]
 pub struct DeliveryClaim {
-    /// Stable Job ID, also used as the Submission ID.
-    pub job_id: Uuid,
+    /// The Job that delivers the Submission.
+    pub job_id: JobId,
+    /// The Submission.
+    pub submission_id: SubmissionId,
     /// Instance that owns the Submission.
-    pub instance_id: Uuid,
+    pub instance_id: InstanceId,
     /// Sender Domain whose activation selects the connection.
     pub domain: String,
     /// Generation allocated by this claim.
@@ -75,7 +80,7 @@ pub struct DeliveryClaim {
     pub recipients: Vec<String>,
     /// Age of the Submission at claim time.
     pub queue_age_ms: i64,
-    attempt_id: Uuid,
+    attempt_id: AttemptId,
     state: DeliveryState,
     /// The envelope position of each entry in `recipients`.
     positions: Vec<usize>,
@@ -85,7 +90,7 @@ pub struct DeliveryClaim {
 impl DeliveryClaim {
     /// Names this claim's one delivery attempt, in the registry and in diagnostics.
     #[must_use]
-    pub fn attempt_id(&self) -> Uuid {
+    pub fn attempt_id(&self) -> AttemptId {
         self.attempt_id
     }
 
@@ -156,7 +161,7 @@ pub enum HandoffRecord {
 #[derive(Debug)]
 pub struct DeliveryQueue<'a> {
     registry: &'a PgPool,
-    worker: Uuid,
+    worker: WorkerId,
     instance_claim_limit: i64,
     policy: RetryPolicy,
     now: Option<i64>,
@@ -167,7 +172,7 @@ impl<'a> DeliveryQueue<'a> {
     #[must_use]
     pub fn new(
         registry: &'a PgPool,
-        worker: Uuid,
+        worker: WorkerId,
         instance_claim_limit: NonZeroU32,
         policy: RetryPolicy,
     ) -> Self {
@@ -233,8 +238,8 @@ impl<'a> DeliveryQueue<'a> {
     async fn allocate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        job_id: Uuid,
-        instance_id: Uuid,
+        job_id: JobId,
+        instance_id: InstanceId,
     ) -> Result<Option<DeliveryClaim>, sqlx::Error> {
         sqlx::query(concat!(
             "UPDATE jobs AS j SET claim_generation = claim_generation + 1, claimed_by = $2,
@@ -242,18 +247,17 @@ impl<'a> DeliveryQueue<'a> {
              WHERE j.job_id = $1 AND ", window_end_sql!("$7"), " > ", now_sql!("$6"), "
                AND (SELECT count(*) FROM jobs AS live WHERE live.instance_id = $4
                      AND live.completed_at IS NULL AND live.claim_expires_at > clock_timestamp()) < $5
-             RETURNING domain, claim_generation, message_object, message_size, requires_8bit_mime,
+             RETURNING submission_id, domain, claim_generation, message_object, message_size, requires_8bit_mime,
                        haku_dkim_signed, envelope_sender, recipients,
                        GREATEST(0, (extract(epoch FROM coalesce(
                            'epoch'::timestamptz + $6::bigint * interval '1 microsecond',
                            clock_timestamp()) - created_at) * 1000)::bigint) AS queue_age_ms,
-                       gen_random_uuid() AS attempt_id,
                        (extract(epoch FROM ", now_sql!("$6"), ") * 1000000)::bigint AS claimed_at"
         ))
-        .bind(job_id)
-        .bind(self.worker)
+        .bind(Text(job_id))
+        .bind(Text(self.worker))
         .bind(claim_seconds())
-        .bind(instance_id)
+        .bind(Text(instance_id))
         .bind(self.instance_claim_limit)
         .bind(self.now)
         .bind(self.policy.window.as_secs_f64())
@@ -263,6 +267,7 @@ impl<'a> DeliveryQueue<'a> {
             let positions = state.due(row.try_get("claimed_at")?);
             Ok(DeliveryClaim {
                 job_id,
+                submission_id: row.try_get::<Text<_>, _>("submission_id")?.0,
                 instance_id,
                 domain: row.try_get("domain")?,
                 generation: row.try_get("claim_generation")?,
@@ -276,7 +281,7 @@ impl<'a> DeliveryQueue<'a> {
                     .map(|&position| state.addresses[position].clone())
                     .collect(),
                 queue_age_ms: row.try_get("queue_age_ms")?,
-                attempt_id: row.try_get("attempt_id")?,
+                attempt_id: AttemptId::generate(),
                 state,
                 positions,
                 relay_batch: false,
@@ -301,7 +306,7 @@ impl<'a> DeliveryQueue<'a> {
             "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
              WHERE job_id = $1 AND claim_expires_at > clock_timestamp()",
         )
-        .bind(claim.job_id)
+        .bind(Text(claim.job_id))
         .bind(claim_seconds())
         .execute(&mut *tx)
         .await?
@@ -323,9 +328,9 @@ impl<'a> DeliveryQueue<'a> {
              WHERE job_id = $1 AND claim_generation = $2 AND claimed_by = $3
                AND completed_at IS NULL FOR UPDATE",
         )
-        .bind(claim.job_id)
+        .bind(Text(claim.job_id))
         .bind(claim.generation)
-        .bind(self.worker)
+        .bind(Text(self.worker))
         .fetch_optional(&mut **tx)
         .await?
         .is_some())
@@ -341,7 +346,7 @@ impl<'a> DeliveryQueue<'a> {
             "SELECT EXISTS (SELECT 1 FROM domain_routes WHERE domain = $1 AND instance_id = $2)",
         )
         .bind(&claim.domain)
-        .bind(claim.instance_id)
+        .bind(Text(claim.instance_id))
         .fetch_one(self.registry)
         .await?)
     }
@@ -377,7 +382,7 @@ impl<'a> DeliveryQueue<'a> {
                 "SELECT claim_expires_at > clock_timestamp() AND possible_handoff IS NULL
                  FROM jobs WHERE job_id = $1",
             )
-            .bind(claim.job_id)
+            .bind(Text(claim.job_id))
             .fetch_one(&mut *tx)
             .await?;
             return Ok(if live {
@@ -388,12 +393,12 @@ impl<'a> DeliveryQueue<'a> {
         }
         let recorded = sqlx::query(
             "UPDATE jobs SET possible_handoff = jsonb_build_object(
-                 'attempt_id', $2::uuid, 'recipients', $3::jsonb, 'relay_batch', $4::bool)
+                 'attempt_id', $2::text, 'recipients', $3::jsonb, 'relay_batch', $4::bool)
              WHERE job_id = $1 AND claim_expires_at > clock_timestamp()
                AND possible_handoff IS NULL",
         )
-        .bind(claim.job_id)
-        .bind(claim.attempt_id)
+        .bind(Text(claim.job_id))
+        .bind(Text(claim.attempt_id))
         .bind(Json(positions))
         .bind(claim.relay_batch)
         .execute(&mut *tx)
@@ -416,7 +421,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use uuid::Uuid;
+    use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 
     use super::DeliveryQueue;
     use crate::{
@@ -430,8 +435,9 @@ mod tests {
         use crate::outbox::{OutboxJob, publish};
 
         with_private_jobs(|registry| async move {
-            let instance = Uuid::new_v4();
-            let job_id = Uuid::new_v4();
+            let instance = InstanceId::generate();
+            let submission_id = SubmissionId::generate();
+            let job_id = JobId::for_submission(submission_id);
             let sender = "from@jobs.example.test".parse()?;
             let recipients = ["one@example.net".to_owned(), "two@example.org".to_owned()];
             let accepted_at =
@@ -440,7 +446,8 @@ mod tests {
                     .await?;
             let jobs = [OutboxJob {
                 job_id,
-                mail_account_id: "synthetic",
+                submission_id,
+                mail_account_id: MailAccountId::generate(),
                 sender,
                 recipients: &recipients,
                 message_object: "object",
@@ -453,12 +460,13 @@ mod tests {
             publish(&registry, instance, &jobs, i64::from(WINDOW_SECONDS)).await?;
             let queue = DeliveryQueue::new(
                 &registry,
-                Uuid::new_v4(),
+                WorkerId::generate(),
                 NonZeroU32::MIN,
                 RetryPolicy::default(),
             );
             let claim = queue.claim().await?.expect("the published Job is due");
             assert_eq!(claim.job_id, job_id);
+            assert_eq!(claim.submission_id, submission_id);
             assert_eq!(claim.instance_id, instance);
             assert_eq!(claim.domain, "jobs.example.test");
             assert_eq!(claim.envelope_sender, "from@jobs.example.test");
@@ -481,7 +489,7 @@ mod tests {
                 ..RetryPolicy::default()
             };
             let queue_at = |seconds: u32| {
-                DeliveryQueue::new(&registry, Uuid::new_v4(), NonZeroU32::MIN, policy)
+                DeliveryQueue::new(&registry, WorkerId::generate(), NonZeroU32::MIN, policy)
                     .at(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(seconds)))
             };
             let open = queue_at(WINDOW_SECONDS - 1);

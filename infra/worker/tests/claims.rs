@@ -4,8 +4,12 @@ use std::{env, fs, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
+use haku_id::{AttemptId, InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json};
+use sqlx::{
+    PgPool,
+    types::{Json, Text},
+};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, BufReader, Lines},
@@ -30,14 +34,14 @@ async fn worker_takes_over_an_expired_claim_and_stops_a_delivery_it_lost() -> Re
         return Ok(());
     };
     let registry = PgPool::connect(&registry_url).await?;
-    let instance = Uuid::new_v4();
+    let instance = InstanceId::generate();
     let result = tokio::spawn(exercise_worker(registry.clone(), worker_url, instance)).await;
     let cleanup = delete_instance(&registry, instance).await;
     result??;
     cleanup
 }
 
-async fn exercise_worker(registry: PgPool, worker_url: String, instance: Uuid) -> Result<()> {
+async fn exercise_worker(registry: PgPool, worker_url: String, instance: InstanceId) -> Result<()> {
     // Accepts the connection and then says nothing, so the delivery waits before any handoff.
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let port = server.local_addr()?.port();
@@ -84,9 +88,9 @@ async fn exercise_worker(registry: PgPool, worker_url: String, instance: Uuid) -
 
 async fn check_worker(
     registry: &PgPool,
-    instance: Uuid,
-    interrupted: Uuid,
-    stalled: Uuid,
+    instance: InstanceId,
+    interrupted: JobId,
+    stalled: JobId,
     stdout: ChildStdout,
 ) -> Result<()> {
     let mut log = BufReader::new(stdout).lines();
@@ -98,7 +102,7 @@ async fn check_worker(
     next_event(&mut log, "job.claimed", stalled).await?;
     // Another Worker takes the Job, which only the next renewal can tell this one.
     sqlx::query("UPDATE jobs SET claim_generation = claim_generation + 1 WHERE job_id = $1")
-        .bind(stalled)
+        .bind(Text(stalled))
         .execute(registry)
         .await?;
     let lost = next_event(&mut log, "job.claim_lost", stalled).await?;
@@ -112,7 +116,7 @@ async fn check_worker(
                 AND completed_at IS NULL
          FROM jobs WHERE job_id = $1",
     )
-    .bind(stalled)
+    .bind(Text(stalled))
     .fetch_one(registry)
     .await?;
     assert!(untouched);
@@ -122,7 +126,7 @@ async fn check_worker(
 async fn next_event(
     log: &mut Lines<BufReader<ChildStdout>>,
     name: &str,
-    job: Uuid,
+    job: JobId,
 ) -> Result<Value> {
     let found = async {
         while let Some(line) = log.next_line().await? {
@@ -140,21 +144,23 @@ async fn next_event(
 }
 
 /// Leaves the Job as a Worker that stopped while the Message might have been leaving.
-async fn interrupt_after_handoff_record(registry: &PgPool, job_id: Uuid) -> Result<()> {
+async fn interrupt_after_handoff_record(registry: &PgPool, job_id: JobId) -> Result<()> {
     sqlx::query(
-        "UPDATE jobs SET claim_generation = 1, claimed_by = gen_random_uuid(),
+        "UPDATE jobs SET claim_generation = 1, claimed_by = $2,
              claim_expires_at = clock_timestamp(),
-             possible_handoff = jsonb_build_object('attempt_id', gen_random_uuid(),
+             possible_handoff = jsonb_build_object('attempt_id', $3::text,
                                                    'recipients', '[0]'::jsonb)
          WHERE job_id = $1",
     )
-    .bind(job_id)
+    .bind(Text(job_id))
+    .bind(Text(WorkerId::generate()))
+    .bind(Text(AttemptId::generate()))
     .execute(registry)
     .await?;
     Ok(())
 }
 
-async fn delete_instance(registry: &PgPool, instance: Uuid) -> Result<()> {
+async fn delete_instance(registry: &PgPool, instance: InstanceId) -> Result<()> {
     for statement in [
         "DELETE FROM jobs WHERE instance_id = $1",
         "DELETE FROM completed_jobs WHERE instance_id = $1",
@@ -163,7 +169,7 @@ async fn delete_instance(registry: &PgPool, instance: Uuid) -> Result<()> {
         "DELETE FROM instances WHERE id = $1",
     ] {
         sqlx::query(statement)
-            .bind(instance)
+            .bind(Text(instance))
             .execute(registry)
             .await?;
     }
@@ -192,7 +198,7 @@ fn write_configuration(directory: &TempDir, port: u16) -> Result<()> {
 async fn insert_activation(
     registry: &PgPool,
     domain: &str,
-    instance: Uuid,
+    instance: InstanceId,
     port: u16,
 ) -> Result<()> {
     let salt = Uuid::new_v4();
@@ -200,13 +206,23 @@ async fn insert_activation(
         .hash_password_with_salt(PASSWORD.as_bytes(), salt.as_bytes())
         .map_err(|_hash_error| anyhow::anyhow!("cannot hash the fixture secret"))?
         .to_string();
-    sqlx::query("INSERT INTO instances (id) VALUES ($1)")
-        .bind(instance)
-        .execute(registry)
-        .await?;
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+    )
+    .execute(registry)
+    .await?;
+    sqlx::query(
+        "WITH claim AS (INSERT INTO domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
+         INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', $2)",
+    )
+    .bind(Text(instance))
+    .bind(Text(haku_id::DomainId::generate()))
+    .bind(domain)
+    .execute(registry)
+    .await?;
     sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
         .bind(domain)
-        .bind(instance)
+        .bind(Text(instance))
         .execute(registry)
         .await?;
     sqlx::query(
@@ -215,7 +231,7 @@ async fn insert_activation(
          VALUES ($1, $2, 'provider', 'external_smtp', $3, $4, $5, 1)",
     )
     .bind(domain)
-    .bind(instance)
+    .bind(Text(instance))
     .bind(Json(settings(port)))
     .bind(digest)
     .bind(salt.simple().to_string())
@@ -224,21 +240,24 @@ async fn insert_activation(
     Ok(())
 }
 
-async fn queue_submission(registry: &PgPool, domain: &str, instance: Uuid) -> Result<Uuid> {
-    let job_id = Uuid::new_v4();
+async fn queue_submission(registry: &PgPool, domain: &str, instance: InstanceId) -> Result<JobId> {
+    let submission = SubmissionId::generate();
+    let job_id = JobId::for_submission(submission);
     sqlx::query(
         "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                            outbox_version, message_object, message_size, envelope_sender,
                            recipients, expires_at)
-         VALUES ($1, $2, $3, 'synthetic', $1::uuid::text, 1, $4, $5, 'from@example.test',
+         VALUES ($1, $2, $3, $6, $7, 1, $4, $5, 'from@example.test',
                  jsonb_build_object('addresses', jsonb_build_array('one@example.net')),
                  clock_timestamp() + interval '1 day')",
     )
-    .bind(job_id)
-    .bind(instance)
+    .bind(Text(job_id))
+    .bind(Text(instance))
     .bind(domain)
     .bind(OBJECT)
     .bind(i64::try_from(MESSAGE.len())?)
+    .bind(Text(MailAccountId::generate()))
+    .bind(Text(submission))
     .execute(registry)
     .await?;
     Ok(job_id)

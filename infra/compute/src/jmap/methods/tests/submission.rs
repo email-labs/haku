@@ -1,11 +1,12 @@
 //! `EmailSubmission` calls against a real Platform Registry. Without one they return early.
 
 use anyhow::{Context, Result};
-use haku_core::{email_address::EmailAddress, message::MessageId, storage_quota::StorageLimits};
+use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+use haku_id::{JobId, MailAccountId, MailboxId, MessageId, SubmissionId, ThreadId};
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
-    MailAccountId, NewJmapSubmission, NewSubmission, RecordSubmissionError, SendingLimits,
-    SubmissionGuard, SubmissionSource,
+    NewJmapSubmission, NewSubmission, RecordSubmissionError, SendingLimits, SubmissionGuard,
+    SubmissionSource,
 };
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -54,7 +55,7 @@ pub(super) async fn draft(
     fixture: &Fixture,
     account: &MailAccountId,
     from: &str,
-) -> Result<(String, String)> {
+) -> Result<(String, MailboxId)> {
     let mailbox = fixture
         .compute
         .databases
@@ -64,11 +65,11 @@ pub(super) async fn draft(
         .remove(0)
         .id;
     let mut mailboxes = serde_json::Map::new();
-    mailboxes.insert(mailbox.clone(), Value::Bool(true));
+    mailboxes.insert(mailbox.to_string(), Value::Bool(true));
     let responses = request(
         fixture,
         account,
-        json!([["Email/set", {"accountId": account.as_str(), "create": {"draft": {
+        json!([["Email/set", {"accountId": account, "create": {"draft": {
             "mailboxIds": mailboxes,
             "from": [{"email": from}],
             "to": [{"email": "someone@example.net"}],
@@ -91,14 +92,14 @@ async fn send(
     let create: serde_json::Map<_, _> = creation_ids
         .iter()
         .map(|key| {
-            let create = json!({"identityId": account.as_str(), "emailId": email});
+            let create = json!({"identityId": account, "emailId": email});
             ((*key).to_owned(), create)
         })
         .collect();
     let mut responses = request(
         fixture,
         account,
-        json!([["EmailSubmission/set", {"accountId": account.as_str(), "create": create}, "s"]]),
+        json!([["EmailSubmission/set", {"accountId": account, "create": create}, "s"]]),
     )
     .await?;
     Ok(responses.remove(0))
@@ -143,8 +144,8 @@ async fn each_refused_create_names_its_reason() -> Result<()> {
     let responses = request(
         &fixture,
         &account,
-        json!([["EmailSubmission/set", {"accountId": account.as_str(), "create": {"a": {
-            "identityId": account.as_str(), "emailId": email,
+        json!([["EmailSubmission/set", {"accountId": account, "create": {"a": {
+            "identityId": account, "emailId": email,
             "envelope": {"mailFrom": {"email": ADDRESS}, "rcptTo": recipients},
         }}}, "s"]]),
     )
@@ -185,9 +186,9 @@ async fn refused_creates_are_logged_by_reason_without_addresses() -> Result<()> 
         .flatten_event(true)
         .with_writer(std::fs::File::create(&log_file)?)
         .finish();
-    let create = json!({"identityId": account.as_str(), "emailId": email});
+    let create = json!({"identityId": account, "emailId": email});
     let invalid = json!({
-        "identityId": account.as_str(), "emailId": email,
+        "identityId": account, "emailId": email,
         "envelope": {
             "mailFrom": {"email": ADDRESS},
             "rcptTo": [{"email": "private.person@[192.0.2.9]"}],
@@ -198,7 +199,7 @@ async fn refused_creates_are_logged_by_reason_without_addresses() -> Result<()> 
     let responses = request(
         &fixture,
         &account,
-        json!([["EmailSubmission/set", {"accountId": account.as_str(), "create": {
+        json!([["EmailSubmission/set", {"accountId": account, "create": {
             "a": create, "b": create, "c": invalid,
         }}, "s"]]),
     )
@@ -217,9 +218,13 @@ async fn refused_creates_are_logged_by_reason_without_addresses() -> Result<()> 
         let event: Value = serde_json::from_str(line)?;
         if event["event"] == "submission.rejected" {
             assert_eq!(event["instance_id"], fixture.instance.to_string());
-            assert_eq!(event["mail_account_id"], account.as_str());
-            assert_eq!(event["submission_id"], event["job_id"]);
-            assert!(event["submission_id"].is_string(), "{event}");
+            assert_eq!(event["mail_account_id"], account.to_string());
+            let submission: SubmissionId = event["submission_id"]
+                .as_str()
+                .context("no submission ID")?
+                .parse()?;
+            let job = JobId::for_submission(submission);
+            assert_eq!(event["job_id"], job.to_string());
             reasons.push(event["reason"].as_str().unwrap_or_default().to_owned());
         }
     }
@@ -269,8 +274,8 @@ async fn an_imported_email_with_a_bare_line_ending_is_refused_and_nothing_is_que
     let responses = request(
         &fixture,
         &account,
-        json!([["Email/import", {"accountId": account.as_str(), "emails": {"i": {
-            "blobId": blob.as_str(), "mailboxIds": {mailbox: true},
+        json!([["Email/import", {"accountId": account, "emails": {"i": {
+            "blobId": blob.as_str(), "mailboxIds": {mailbox.to_string(): true},
         }}}, "i"]]),
     )
     .await?;
@@ -389,7 +394,7 @@ async fn the_guarded_batch_write_fails_only_when_a_concurrent_send_changes_what_
         .await?;
     let recipients = ["someone@example.net".parse()?];
     let submission = |id| NewSubmission {
-        id: uuid::Uuid::from_u128(id).into(),
+        id: SubmissionId::from_u128(id),
         mail_account_id: &account,
         sender: &sender,
         recipients: &recipients,
@@ -407,8 +412,8 @@ async fn the_guarded_batch_write_fails_only_when_a_concurrent_send_changes_what_
         [NewJmapSubmission {
             submission: submission(id),
             source: SubmissionSource {
-                email_id: MessageId::from(uuid::Uuid::from_u128(100)),
-                thread_id: uuid::Uuid::from_u128(101).into(),
+                email_id: MessageId::from_u128(100),
+                thread_id: ThreadId::for_first_message(MessageId::from_u128(101)),
             },
         }]
     };
@@ -449,7 +454,7 @@ async fn created_reports_the_server_set_properties() -> Result<()> {
     fixture.activate().await?;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
     let (email, _) = draft(&fixture, &account, ADDRESS).await?;
-    let id = account.as_str();
+    let id = account.to_string();
     let envelope = json!({
         "mailFrom": {"email": ADDRESS},
         "rcptTo": [{"email": "chosen@example.net"}],
@@ -507,7 +512,7 @@ async fn no_implicit_email_set_when_there_is_nothing_to_change() -> Result<()> {
     fixture.activate().await?;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
     let (email, _) = draft(&fixture, &account, ADDRESS).await?;
-    let id = account.as_str();
+    let id = account.to_string();
 
     for (create, update, destroy) in [
         // The only create is refused.
@@ -543,7 +548,7 @@ async fn a_send_changes_nothing_the_client_did_not_ask_for() -> Result<()> {
     fixture.activate().await?;
     let account = fixture.mail_account(&ADDRESS.parse()?).await?;
     let (email, mailbox) = draft(&fixture, &account, ADDRESS).await?;
-    let id = account.as_str();
+    let id = account.to_string();
 
     let responses = request(
         &fixture,
@@ -568,7 +573,10 @@ async fn a_send_changes_nothing_the_client_did_not_ask_for() -> Result<()> {
     )
     .await?;
     assert_eq!(responses.len(), 2, "{responses:?}");
-    assert_eq!(responses[1][1]["list"][0]["mailboxIds"][&mailbox], true);
+    assert_eq!(
+        responses[1][1]["list"][0]["mailboxIds"][mailbox.to_string()],
+        true
+    );
 
     let submission = responses[0][1]["created"]["a"]["id"]
         .as_str()
@@ -660,8 +668,8 @@ async fn a_jmap_send_keeps_what_a_failure_notice_names_the_email_by() -> Result<
     let responses = request(
         &fixture,
         &account,
-        json!([["Email/set", {"accountId": account.as_str(), "create": {"draft": {
-            "mailboxIds": {mailbox: true},
+        json!([["Email/set", {"accountId": account, "create": {"draft": {
+            "mailboxIds": {mailbox.to_string(): true},
             "from": [{"email": ADDRESS}],
             "to": [{"email": "someone@example.net"}],
             "subject": "Quarterly plan",

@@ -1,8 +1,12 @@
 //! Storage counters maintained alongside Message Object references.
 
+use std::collections::BTreeMap;
+
 use haku_core::email_address::EmailAddress;
 
-use crate::{InstanceDatabases, InstanceId, MailAccountId, mail_account_write::counter_u64};
+use crate::{InstanceDatabases, mail_account_write::counter_u64};
+use haku_id::{InstanceId, MailAccountId};
+use sqlx::{QueryBuilder, Sqlite, types::Text};
 
 /// A Mail Account's storage usage and the Change Counter at which it was read.
 #[derive(Debug)]
@@ -33,7 +37,7 @@ impl InstanceDatabases {
     ) -> Result<EmailAddress, ReadStorageUsageError> {
         let mut connection = self.open(instance_id).await?;
         let address: String = sqlx::query_scalar("SELECT address FROM mail_accounts WHERE id = ?")
-            .bind(mail_account_id.as_str())
+            .bind(Text(mail_account_id))
             .fetch_one(&mut connection)
             .await?;
         Ok(address
@@ -55,7 +59,7 @@ impl InstanceDatabases {
         let (address, used, change_counter): (String, i64, i64) = sqlx::query_as(
             "SELECT address, storage_usage, change_counter FROM mail_accounts WHERE id = ?",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_one(&mut connection)
         .await?;
         Ok(MailAccountStorageSnapshot {
@@ -88,6 +92,36 @@ impl InstanceDatabases {
         )
     }
 
+    /// Returns stored Message bytes for each requested Mail Account present in the Instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or read.
+    pub async fn mail_accounts_storage_usage(
+        &self,
+        instance_id: InstanceId,
+        addresses: &[EmailAddress],
+    ) -> Result<BTreeMap<String, u64>, ReadStorageUsageError> {
+        if addresses.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut connection = self.open(instance_id).await?;
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT address, storage_usage FROM mail_accounts WHERE address IN (",
+        );
+        let mut separated = query.separated(", ");
+        for address in addresses {
+            separated.push_bind(address.as_str());
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, i64)> = query.build_query_as().fetch_all(&mut connection).await?;
+        let mut usage = BTreeMap::new();
+        for (address, bytes) in rows {
+            usage.insert(address, counter_u64(bytes)?);
+        }
+        Ok(usage)
+    }
+
     /// Returns the address and stored Message bytes of the authenticated Mail Account.
     ///
     /// # Errors
@@ -102,7 +136,7 @@ impl InstanceDatabases {
         Ok(sqlx::query_as::<_, (String, i64)>(
             "SELECT address, storage_usage FROM mail_accounts WHERE id = ?",
         )
-        .bind(mail_account_id.as_str())
+        .bind(Text(mail_account_id))
         .fetch_optional(&mut connection)
         .await?
         .map(|(address, bytes)| {

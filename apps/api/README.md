@@ -40,9 +40,17 @@ additional variables before running the seed.
 | --- | --- |
 | `HAKU_COMPUTE_URL` | Private HTTP origin or HTTPS origin terminating TLS for Compute |
 | `HAKU_CONTROL_PLANE_SECRET` | Same token as Compute |
-| `HAKU_SEED_INSTANCE_ID` | UUID for the instance, reused on retries |
+| `HAKU_SEED_INSTANCE_ID` | Instance ID, reused on retries |
 | `HAKU_SEED_MAIL_ADDRESS` | Mail account address on a domain the operator controls |
 | `HAKU_SEED_MAIL_PASSWORD` | Initial mail password, up to 1024 UTF-8 bytes |
+
+Generate the Instance ID once, from `packages/id`:
+
+```sh
+bun -e 'import { InstanceId } from "./src/index.ts"; console.log(InstanceId.make())'
+```
+
+Then run the seed:
 
 ```sh
 bun run --filter @haku/api seed
@@ -65,6 +73,14 @@ never created unlimited by accident; pass `unlimited` to choose no limit. A reru
 an instance that already exists never asks and needs no limits. A flag always applies,
 including on a rerun. Change the limits later with
 [`storage-quota set`](#manage-storage-quotas).
+
+The seed also saves the limits as the deployment's default Storage Quotas, which
+every new Instance starts with. A rerun without limits leaves the saved defaults
+alone, and a rerun with one limit changes only that default. Until both have been
+saved, creating an Instance through the API is refused.
+
+The Administrator becomes an owner of the seed Instance's Organization. If no User
+exists yet, rerun the seed once the Administrator does.
 
 The operator admits the seed domain to routing. Compute creates the local
 instance database on first use. If Compute is unavailable after the registry
@@ -146,8 +162,8 @@ instance named with `--instance`.
 | `HAKU_CONTROL_PLANE_SECRET` | Same token as Compute |
 
 ```sh
-bun run --filter @haku/api dkim stage --instance <uuid> --domain example.com
-bun run --filter @haku/api dkim activate --instance <uuid> --domain example.com --selector <name>
+bun run --filter @haku/api dkim stage --instance <instance-id> --domain example.com
+bun run --filter @haku/api dkim activate --instance <instance-id> --domain example.com --selector <name>
 ```
 
 Actions are `status`, `stage` (optionally with `--selector` for your own name),
@@ -164,7 +180,11 @@ Apply the registry migrations and refresh the Compute grants in
 API on a private listener. It uses `HAKU_REGISTRY_URL` with a role that can
 read and update Instance settings and Mail Account overrides,
 `HAKU_COMPUTE_URL` for current usage, and the same
-`HAKU_CONTROL_PLANE_SECRET` as Compute.
+`HAKU_CONTROL_PLANE_SECRET` as Compute. It also needs `HAKU_AUTH_SECRET`, the
+64 hexadecimal digits that sign sessions, different from the other secrets, and a
+role that can read and write the tables of Users, sessions, API Keys and
+Organizations. Set `HAKU_PUBLIC_URL` to the origin browsers use when a reverse
+proxy terminates TLS: a session can change something only from that origin.
 
 ```sh
 HAKU_STORAGE_API_BIND=http://127.0.0.1:8082 bun run --filter @haku/api serve
@@ -174,34 +194,64 @@ The `storage-quota` Server Command uses `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`
 and `HAKU_CONTROL_PLANE_SECRET`. It can run with the management API listener down.
 
 ```sh
-bun run --filter @haku/api storage-quota read --instance <uuid>
-bun run --filter @haku/api storage-quota set --instance <uuid> --limit 10737418240 --mail-account-default 1073741824
-bun run --filter @haku/api storage-quota read --instance <uuid> --address mail@example.com
-bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit 2147483648
-bun run --filter @haku/api storage-quota set --instance <uuid> --address mail@example.com --limit unlimited
+bun run --filter @haku/api storage-quota read --instance <instance-id>
+bun run --filter @haku/api storage-quota set --instance <instance-id> --limit 10737418240 --mail-account-default 1073741824
+bun run --filter @haku/api storage-quota read --instance <instance-id> --address mail@example.com
+bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit 2147483648
+bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit unlimited
 ```
 
 `unlimited` clears an Instance limit or default. Clearing a Mail Account
 override restores its Instance default. A billing-managed Instance still
 allows users to set its Mail Account default and overrides.
 
-The `@haku/sdk/storage-quotas` client exposes these methods under `client.storageQuotas`.
+The `managementClient` of `@haku/sdk/management` exposes these methods under
+`client.storageQuotas`, using an [API Key](#call-the-management-api-as-a-user)
+(`HAKU_CONTROL_PLANE_SECRET` is never accepted on the management API).
+The HTTP routes are `GET` and `PATCH` at `/v1/instances/{instanceId}/storage-quota`
+and `/v1/mail-accounts/{mailAccountId}/storage-quota`.
 
-| Method | Result |
-| --- | --- |
-| `readInstance` | Instance usage, its limit and the Mail Account default |
-| `updateInstance` | Instance quota after applying the supplied settings |
-| `readMailAccount` | Mail Account usage, its override and its effective limit |
-| `updateMailAccount` | Mail Account quota after setting or clearing the override |
+| Method | Path | Result |
+| --- | --- | --- |
+| `readInstance` | `GET /v1/instances/{instanceId}/storage-quota` | Instance usage, its limit and the Mail Account default |
+| `updateInstance` | `PATCH /v1/instances/{instanceId}/storage-quota` | Instance quota after applying the supplied settings |
+| `readMailAccount` | `GET /v1/mail-accounts/{mailAccountId}/storage-quota` | Mail Account usage, its override and its effective limit |
+| `updateMailAccount` | `PATCH /v1/mail-accounts/{mailAccountId}/storage-quota` | Mail Account quota after setting or clearing the override |
 
 Each method takes a request with `params` and, for updates, a `payload`.
 For example, `client.storageQuotas.readInstance({ params: { instanceId } })`
-reads an Instance quota. Limits and usage are decimal byte
+reads an Instance quota, and
+`client.storageQuotas.readMailAccount({ params: { mailAccountId } })`
+reads a Mail Account quota. Limits and usage are decimal byte
 strings, and `null` clears a limit. Its methods return Promises and reject with
 the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
-`UnauthorizedError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
+`UnauthorizedError`, `ForbiddenError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
 and `ServerError`), which callers check with `instanceof`. The Effect client is
-`@haku/sdk/storage-quotas-effect`.
+`@haku/sdk/management-effect`.
+
+Every error is an `application/problem+json` body, and callers tell errors apart
+by its `type`. A malformed request answers `400` with each invalid field under
+`errors`. Every response has an `X-Request-Id` header, which the API's log lines
+repeat as `request_id`.
+
+### Call the management API as a User
+
+A User calls the management API with the console's session cookie or with an API
+Key, as `Authorization: Bearer <key>`, and reaches only the Organizations they own.
+`GET /v1/organizations` lists them, 50 to a page, and `limit` asks for up to 100.
+Pass a page's `nextCursor` as `cursor` to read the next one.
+`GET /v1/organizations/{organizationId}` reads one.
+
+A signed-in User manages API Keys through Better Auth, never with a key:
+
+| Route | Body |
+| --- | --- |
+| `POST /api/auth/api-key/create` | `name`, `expiresIn` in seconds, and `configId`: `user-full` for a key that can change things. Any other key is `read` |
+| `GET /api/auth/api-key/list` | None. Each key carries its `configId` |
+| `POST /api/auth/api-key/delete` | `keyId`, and `configId` for a `user-full` key |
+
+Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
+served. There is no way to sign up or sign in yet.
 
 ### Billing-managed Instance limits
 
@@ -222,5 +272,5 @@ token. Its schema is at `/billing/openapi.json`.
 | `releasePlanLimit` with `instanceId` | Clears the marker and keeps the limit, so Users can change it |
 
 While the marker is set, `updateInstance` with a `limitBytes`, even beside a
-Mail Account default, fails with `BillingManaged` (HTTP 403), which the SDK rejects as `BillingManagedError`. Registry triggers
+Mail Account default, fails with the `billing-managed` problem (HTTP 403), which the SDK rejects as `BillingManagedError`. Registry triggers
 on `instances` tell Edge about the new limit.

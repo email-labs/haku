@@ -11,6 +11,7 @@ use std::{
 
 use haku_core::email_address::EmailAddress;
 use haku_core::storage_quota::StorageLimits;
+use haku_id::InstanceId;
 use rustix::process::{Signal, getpid, kill_process};
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -57,7 +58,7 @@ async fn receive_routing_change(compute: &Compute, previous: Option<Uuid>) -> Re
 pub(crate) enum Route {
     /// A mail account in this instance.
     Accepted {
-        instance_id: Uuid,
+        instance_id: InstanceId,
         storage_limits: StorageLimits,
     },
     /// The domain is routed but has no such mail account.
@@ -198,14 +199,13 @@ impl Cache {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use uuid::Uuid;
-
     use haku_core::storage_quota::StorageLimits;
+    use haku_id::InstanceId;
 
     use super::{Cache, FRESH_FOR, MAX_ENTRIES, Route, STALE_LIMIT};
 
     const ROUTE: Route = Route::Accepted {
-        instance_id: Uuid::from_u128(1),
+        instance_id: InstanceId::from_u128(1),
         storage_limits: StorageLimits {
             mail_account: None,
             instance: None,

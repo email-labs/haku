@@ -28,6 +28,10 @@ _Avoid_: Public API, REST API, email API
 A revocable credential for the **Management API**, belonging either to one **Organization**, for an application, or to a **User**, for the **CLI** and their own scripts.
 _Avoid_: Access token, service account
 
+**Caller**:
+Who makes a **Management API** request: a **User**, through a session or their own **API Key**, or an **Organization**, through its **API Key**.
+_Avoid_: Principal, actor
+
 **Platform Registry**:
 The PostgreSQL database that holds **Organizations**, **Instances**, their routing and the job queue.
 _Avoid_: Platform metadata, control database
@@ -227,7 +231,7 @@ The hosts that make the final outbound SMTP connections for **Worker**.
 _Avoid_: Mail transfer agent, smart host
 
 **Request ID**:
-The ID **Edge** gives each call it makes to **Compute**, which **Compute** logs so one request can be followed across both services.
+The ID of one HTTP request, logged so the request can be followed. **Edge** gives one to each call it makes to **Compute**, and the **Management API** gives one to each request it receives and returns it in `X-Request-Id`.
 
 **Event name**:
 The stable dot-delimited name in the `event` field of an operational log line, such as `job.claimed`.

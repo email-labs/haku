@@ -9,19 +9,14 @@ use axum::{
     http::StatusCode,
 };
 use haku_contract::SubmissionStatusUpdate;
-use haku_core::{
-    delivery::RecipientDelivery, email_address::EmailAddress, message::MessageId,
-    submission::SubmissionId,
-};
+use haku_core::{delivery::RecipientDelivery, email_address::EmailAddress};
+use haku_id::{InstanceId, JobId, MessageId, SubmissionId};
+
 use haku_protocol::notice::{FailureNotice, failure_notice};
-use haku_storage::{
-    DeliveryFingerprint, InstanceId, MessageDelivery, StatusChange, SubmissionStatus,
-};
+use haku_storage::{DeliveryFingerprint, MessageDelivery, StatusChange, SubmissionStatus};
 
 use crate::{
-    Compute,
-    delivery::{new_message_id, received_at},
-    internal_error, internal_error_caused_by,
+    Compute, delivery::received_at, internal_error, internal_error_caused_by,
     message_index::index_message,
 };
 
@@ -43,7 +38,7 @@ impl Compute {
         &self,
         update: SubmissionStatusUpdate,
     ) -> Result<(), StatusCode> {
-        let instance_id = InstanceId::from(update.instance_id);
+        let instance_id = update.instance_id;
         let Some(submission) = self
             .databases
             .submission_status(instance_id, update.submission_id)
@@ -95,7 +90,7 @@ impl Compute {
                 event = "submission.status_applied",
                 %instance_id,
                 submission_id = %update.submission_id,
-                job_id = %update.submission_id,
+                job_id = %JobId::for_submission(update.submission_id),
                 version = update.version,
                 notice_count = applied.notice_count,
                 "applied the Submission status"
@@ -152,12 +147,11 @@ impl Compute {
                 .map_err(|cause| {
                     internal_error_caused_by("cannot store a failure notice", cause)
                 })?;
-            let id: MessageId = new_message_id()?;
             let fingerprint = DeliveryFingerprint::of(&bytes);
             notices.push((
                 *position,
                 MessageDelivery {
-                    message: index_message(id, &bytes, now),
+                    message: index_message(MessageId::generate(), &bytes, now),
                     fingerprint,
                 },
             ));
@@ -171,9 +165,10 @@ mod tests {
     use anyhow::{Context, Result};
     use haku_contract::RecipientStatus;
     use haku_core::delivery::{Outcome, TerminalReason};
-    use haku_storage::{MailAccountId, NewSubmission, SendingLimits};
+    use haku_id::MailAccountId;
+    use haku_storage::{NewSubmission, SendingLimits};
+    use sqlx::types::Text;
     use sqlx::{Connection, SqliteConnection};
-    use uuid::Uuid;
 
     use super::*;
 
@@ -194,7 +189,13 @@ mod tests {
             let address: EmailAddress = ADDRESS.parse()?;
             compute
                 .databases
-                .create_mail_account(instance, &address, "hash")
+                .provision_mail_account(
+                    instance,
+                    None,
+                    &address,
+                    "hash",
+                    haku_storage::ExistingPassword::Keep,
+                )
                 .await?;
             let mail_account = compute
                 .databases
@@ -206,7 +207,7 @@ mod tests {
                 .iter()
                 .map(|recipient| recipient.parse())
                 .collect::<Result<Vec<EmailAddress>, _>>()?;
-            let submission: SubmissionId = Uuid::from_u128(7).into();
+            let submission: SubmissionId = SubmissionId::from_u128(7);
             let key = compute.message_storage.put(instance, SOURCE).await?;
             compute
                 .databases
@@ -241,7 +242,7 @@ mod tests {
 
         async fn send(&self, version: u64, outcomes: &[Outcome]) -> Result<StatusCode, StatusCode> {
             let update = SubmissionStatusUpdate {
-                instance_id: instance().into(),
+                instance_id: instance(),
                 submission_id: self.submission,
                 version,
                 recipients: (0..)
@@ -301,7 +302,7 @@ mod tests {
     }
 
     fn instance() -> InstanceId {
-        InstanceId::from(Uuid::from_u128(5))
+        InstanceId::from_u128(5)
     }
 
     fn delivery(outcome: Outcome) -> RecipientDelivery {
@@ -420,7 +421,7 @@ mod tests {
         fixture
             .compute
             .databases
-            .remove_mail_account(instance(), &ADDRESS.parse()?)
+            .remove_mail_account(instance(), fixture.mail_account)
             .await?;
         assert_eq!(
             fixture.send(1, &[Outcome::ConfirmedFailed]).await,
@@ -431,12 +432,12 @@ mod tests {
             "SELECT count(*) FROM submissions
              WHERE mail_account_id = ? AND original_subject IS NULL",
         )
-        .bind(fixture.mail_account.as_str())
+        .bind(Text(fixture.mail_account))
         .fetch_one(&mut fixture.sqlite().await?)
         .await?;
         assert_eq!(kept, 1);
 
-        fixture.submission = Uuid::from_u128(8).into();
+        fixture.submission = SubmissionId::from_u128(8);
         assert_eq!(
             fixture.send(1, &[Outcome::ConfirmedFailed]).await,
             Ok(StatusCode::NO_CONTENT)

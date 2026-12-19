@@ -1,12 +1,16 @@
 //! Registry Storage Quota limits and private usage reporting.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{Json, extract::State, http::StatusCode};
-use haku_contract::{StorageUsageRequest, StorageUsageResponse};
+use haku_contract::{
+    MAX_STORAGE_USAGE_BATCH, MailAccountsStorageUsageRequest, MailAccountsStorageUsageResponse,
+    StorageUsageRequest, StorageUsageResponse,
+};
 use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
-use haku_storage::{InstanceDatabases, InstanceId, MailAccountId};
-use uuid::Uuid;
+use haku_id::{InstanceId, MailAccountId};
+use haku_storage::InstanceDatabases;
+use sqlx::types::Text;
 
 use crate::{Compute, internal_error, internal_error_caused_by};
 
@@ -93,11 +97,13 @@ async fn registry_limits(
         "SELECT COALESCE(overrides.bytes, instances.mail_account_storage_default_bytes),
                 instances.storage_limit
          FROM instances
+         LEFT JOIN mail_accounts
+           ON mail_accounts.instance_id = instances.id AND mail_accounts.address = $2
          LEFT JOIN mail_account_storage_limits overrides
-           ON overrides.instance_id = instances.id AND overrides.address = $2
+           ON overrides.mail_account_id = mail_accounts.id
          WHERE instances.id = $1",
     )
-    .bind(Uuid::from(instance_id))
+    .bind(Text(instance_id))
     .bind(address.as_str())
     .fetch_one(registry)
     .await?;
@@ -118,11 +124,9 @@ pub(crate) async fn usage(
     State(compute): State<Arc<Compute>>,
     Json(request): Json<StorageUsageRequest>,
 ) -> Result<Json<StorageUsageResponse>, StatusCode> {
-    let instance_id = InstanceId::from(request.instance_id);
+    let instance_id = request.instance_id;
+    compute.require_instance(instance_id).await?;
     let bytes = if let Some(address) = request.address {
-        if compute.route(address.domain()).await? != Some(instance_id) {
-            return Err(StatusCode::NOT_FOUND);
-        }
         compute
             .databases
             .mail_account_storage_usage(instance_id, &address)
@@ -132,14 +136,6 @@ pub(crate) async fn usage(
             })?
             .ok_or(StatusCode::NOT_FOUND)?
     } else {
-        let exists = sqlx::query_scalar::<_, Uuid>("SELECT id FROM instances WHERE id = $1")
-            .bind(request.instance_id)
-            .fetch_optional(&compute.registry)
-            .await
-            .map_err(|cause| internal_error_caused_by("cannot look up instance", cause))?;
-        if exists.is_none() {
-            return Err(StatusCode::NOT_FOUND);
-        }
         let now = crate::delivery::received_at()
             .ok_or_else(|| internal_error("system clock is before the Unix epoch"))?;
         compute
@@ -155,14 +151,40 @@ pub(crate) async fn usage(
     }))
 }
 
+/// Maximum JSON body size for a batch Mail Account usage request (100 addresses).
+pub(crate) const MAIL_ACCOUNTS_STORAGE_USAGE_BODY_LIMIT: usize = 64 * 1024;
+
+pub(crate) async fn mail_accounts_usage(
+    State(compute): State<Arc<Compute>>,
+    Json(request): Json<MailAccountsStorageUsageRequest>,
+) -> Result<Json<MailAccountsStorageUsageResponse>, StatusCode> {
+    if request.addresses.len() > MAX_STORAGE_USAGE_BATCH {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let instance_id = request.instance_id;
+    compute.require_instance(instance_id).await?;
+    let usage = compute
+        .databases
+        .mail_accounts_storage_usage(instance_id, &request.addresses)
+        .await
+        .map_err(|cause| {
+            internal_error_caused_by("cannot read mail account storage usage", cause)
+        })?;
+    let usage_bytes = usage
+        .into_iter()
+        .map(|(address, bytes)| (address, bytes.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    Ok(Json(MailAccountsStorageUsageResponse { usage_bytes }))
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use axum::http::StatusCode;
+    use axum::{Json, extract::State, http::StatusCode};
+    use haku_contract::{MailAccountsStorageUsageRequest, StorageUsageRequest};
     use haku_core::email_address::EmailAddress;
-    use haku_storage::InstanceId;
-    use sqlx::postgres::PgPoolOptions;
-    use uuid::Uuid;
+    use haku_id::{InstanceId, MailAccountId};
+    use sqlx::{postgres::PgPoolOptions, types::Text};
 
     use super::StorageQuotaLookup;
 
@@ -178,28 +200,44 @@ mod tests {
         sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
             .execute(&registry)
             .await?;
+        sqlx::query("CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL)")
+            .execute(&registry)
+            .await?;
         sqlx::query(
             "CREATE TEMP TABLE mail_account_storage_limits
              (LIKE public.mail_account_storage_limits INCLUDING ALL)",
         )
         .execute(&registry)
         .await?;
-        let instance = Uuid::from_u128(7);
+        let instance_id = InstanceId::from_u128(7);
+        let zero_id = MailAccountId::from_u128(1);
+        let large_id = MailAccountId::from_u128(2);
         sqlx::query(
-            "INSERT INTO instances (id, storage_limit, mail_account_storage_default_bytes)
-             VALUES ($1, 9000, 500)",
+            "INSERT INTO instances (id, organization_id, primary_domain_id, storage_limit,
+                                    mail_account_storage_default_bytes)
+             VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000', 9000, 500)",
         )
-        .bind(instance)
+        .bind(Text(instance_id))
         .execute(&registry)
         .await?;
         sqlx::query(
-            "INSERT INTO mail_account_storage_limits (instance_id, address, bytes)
-             VALUES ($1, 'zero@example.test', 0), ($1, 'large@example.test', 4000)",
+            "INSERT INTO mail_accounts (id, instance_id, address, domain)
+             VALUES ($1, $3, 'zero@example.test', 'example.test'),
+                    ($2, $3, 'large@example.test', 'example.test')",
         )
-        .bind(instance)
+        .bind(Text(zero_id))
+        .bind(Text(large_id))
+        .bind(Text(instance_id))
         .execute(&registry)
         .await?;
-        let instance_id = InstanceId::from(instance);
+        sqlx::query(
+            "INSERT INTO mail_account_storage_limits (mail_account_id, bytes)
+             VALUES ($1, 0), ($2, 4000)",
+        )
+        .bind(Text(zero_id))
+        .bind(Text(large_id))
+        .execute(&registry)
+        .await?;
         let lookup = StorageQuotaLookup::Registry(registry.clone());
         let resolve = |address: &str| {
             let lookup = &lookup;
@@ -231,12 +269,70 @@ mod tests {
         assert_eq!((unlimited.mail_account, unlimited.instance), (None, None));
 
         let missing = lookup
-            .limits(
-                InstanceId::from(Uuid::from_u128(8)),
-                &"plain@example.test".parse()?,
-            )
+            .limits(InstanceId::from_u128(8), &"plain@example.test".parse()?)
             .await;
         assert_eq!(missing, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reads_a_listed_mail_account_whose_domain_no_longer_routes() -> Result<()> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(());
+        };
+        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
+        // The temporary tables are visible only to this endpoint's registry connection.
+        compute.registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE instances (id text);
+             CREATE TEMP TABLE domain_routes (domain text, instance_id text)",
+        )
+        .execute(&compute.registry)
+        .await?;
+        let instance_id = InstanceId::generate();
+        sqlx::query("INSERT INTO instances VALUES ($1)")
+            .bind(Text(instance_id))
+            .execute(&compute.registry)
+            .await?;
+        let address: EmailAddress = "mail@example.test".parse()?;
+        compute
+            .databases
+            .provision_mail_account(
+                instance_id,
+                None,
+                &address,
+                "hash",
+                haku_storage::ExistingPassword::Keep,
+            )
+            .await?;
+        let compute = std::sync::Arc::new(compute);
+
+        let listed = super::mail_accounts_usage(
+            State(std::sync::Arc::clone(&compute)),
+            Json(MailAccountsStorageUsageRequest {
+                instance_id,
+                addresses: vec![address.clone()],
+            }),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("listing failed: {status}"))?;
+        let read = super::usage(
+            State(compute),
+            Json(StorageUsageRequest {
+                instance_id,
+                address: Some(address.clone()),
+            }),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("reading failed: {status}"))?;
+        assert_eq!(
+            listed.usage_bytes.get(address.as_str()),
+            Some(&read.usage_bytes)
+        );
         Ok(())
     }
 }

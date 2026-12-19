@@ -7,6 +7,7 @@ use std::{
 
 use haku_core::delivery::{Outcome, TerminalReason};
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
+use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, TestSendId, WorkerId};
 use haku_jobs::{
     progress::RecipientProgress,
     retry::RetryPolicy,
@@ -20,7 +21,7 @@ use haku_telemetry::redact::ReplyStage;
 use sqlx::{
     AssertSqlSafe, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
-    types::Json,
+    types::{Json, Text},
 };
 use uuid::Uuid;
 
@@ -39,13 +40,17 @@ async fn a_takeover_before_the_handoff_record_adds_no_uncertainty() -> Result<()
         return Ok(());
     };
     let job = fixture.submission(&["one@example.net"]).await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let old = fixture.claim(worker).await?;
     let old_queue = fixture.queue(worker);
     fixture.expire_claim(job).await?;
 
     let now = SystemTime::now();
-    let recovered = fixture.queue(Uuid::new_v4()).at(now).recover().await?;
+    let recovered = fixture
+        .queue(WorkerId::generate())
+        .at(now)
+        .recover()
+        .await?;
     let [takeover] = recovered.as_slice() else {
         return Err(format!("the expired claim was not taken over: {recovered:?}").into());
     };
@@ -87,7 +92,7 @@ async fn a_takeover_marks_only_the_recorded_recipients_unconfirmed_and_backs_off
             "accepted@example.net",
         ])
         .await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let start = SystemTime::now();
     let first_queue = fixture.queue(worker).at(start);
     let first = first_queue.claim().await?.ok_or("the Job is not due")?;
@@ -130,7 +135,7 @@ async fn a_takeover_marks_only_the_recorded_recipients_unconfirmed_and_backs_off
     );
     fixture.expire_claim(job).await?;
 
-    let recovering = fixture.queue(Uuid::new_v4()).at(now);
+    let recovering = fixture.queue(WorkerId::generate()).at(now);
     let recovered = recovering.recover().await?;
     let [takeover] = recovered.as_slice() else {
         return Err(format!("the expired claim was not taken over: {recovered:?}").into());
@@ -148,7 +153,7 @@ async fn a_takeover_marks_only_the_recorded_recipients_unconfirmed_and_backs_off
     let [update] = updates.as_slice() else {
         return Err(format!("takeover did not queue a status update: {updates:?}").into());
     };
-    assert_eq!(update.submission_id, job.into());
+    assert_eq!(JobId::for_submission(update.submission_id), job);
     assert!(update.version > first_update.version);
     assert_eq!(
         update
@@ -191,7 +196,7 @@ async fn a_takeover_after_the_retry_window_ends_the_job_unconfirmed() -> Result<
     let job = fixture
         .submission(&["sent@example.net", "unsent@example.net"])
         .await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let old = fixture.claim(worker).await?;
     assert_eq!(
         fixture.queue(worker).record_handoff(&old, &[0]).await?,
@@ -200,7 +205,7 @@ async fn a_takeover_after_the_retry_window_ends_the_job_unconfirmed() -> Result<
     fixture.expire_claim(job).await?;
 
     let past_window = SystemTime::now() + RetryPolicy::default().window + MINUTE;
-    let queue = fixture.queue(Uuid::new_v4()).at(past_window);
+    let queue = fixture.queue(WorkerId::generate()).at(past_window);
     // Expiry leaves a claimed Job to the takeover, which knows about the record.
     assert!(queue.expire().await?.is_empty());
     let recovered = queue.recover().await?;
@@ -214,7 +219,7 @@ async fn a_takeover_after_the_retry_window_ends_the_job_unconfirmed() -> Result<
     let [update] = updates.as_slice() else {
         return Err(format!("completion did not queue a status update: {updates:?}").into());
     };
-    assert_eq!(update.submission_id, job.into());
+    assert_eq!(JobId::for_submission(update.submission_id), job);
     assert_eq!(update.recipients[0].delivery.outcome, Outcome::Unconfirmed);
     assert_eq!(
         update.recipients[1].delivery.outcome,
@@ -234,7 +239,7 @@ async fn a_takeover_after_the_retry_window_ends_the_job_unconfirmed() -> Result<
                 AND EXISTS (SELECT 1 FROM completed_jobs WHERE job_id = $1)
          FROM jobs WHERE job_id = $1",
     )
-    .bind(job)
+    .bind(Text(job))
     .fetch_one(&fixture.registry)
     .await?;
     assert!(released);
@@ -247,7 +252,7 @@ async fn a_takeover_without_handoff_after_the_retry_window_exhausts_retries() ->
         return Ok(());
     };
     let job = fixture.submission(&["one@example.net"]).await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let claim = fixture.claim(worker).await?;
     fixture.expire_claim(job).await?;
 
@@ -263,13 +268,13 @@ async fn a_takeover_without_handoff_after_the_retry_window_exhausts_retries() ->
     let [update] = updates.as_slice() else {
         return Err(format!("completion did not queue a status update: {updates:?}").into());
     };
-    assert_eq!(update.submission_id, job.into());
+    assert_eq!(JobId::for_submission(update.submission_id), job);
     assert_eq!(
         update.recipients[0].delivery.outcome,
         Outcome::RetryExhausted
     );
     let generation: i64 = sqlx::query_scalar("SELECT claim_generation FROM jobs WHERE job_id = $1")
-        .bind(job)
+        .bind(Text(job))
         .fetch_one(&fixture.registry)
         .await?;
     assert_eq!(generation, claim.generation + 1);
@@ -282,21 +287,27 @@ async fn a_live_claim_is_not_taken_over_and_a_renewal_keeps_it_live() -> Result<
         return Ok(());
     };
     let job = fixture.submission(&["one@example.net"]).await?;
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let claim = fixture.claim(worker).await?;
     // Close to expiry, as after several lost renewals.
     fixture.expire_claim_in(job, Duration::from_secs(5)).await?;
-    assert!(!fixture.queue(Uuid::new_v4()).renew(&claim).await?);
+    assert!(!fixture.queue(WorkerId::generate()).renew(&claim).await?);
     assert!(fixture.queue(worker).renew(&claim).await?);
     let remaining: f64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM claim_expires_at - clock_timestamp())::double precision
          FROM jobs WHERE job_id = $1",
     )
-    .bind(job)
+    .bind(Text(job))
     .fetch_one(&fixture.registry)
     .await?;
     assert!(remaining > 100.0, "{remaining}");
-    assert!(fixture.queue(Uuid::new_v4()).recover().await?.is_empty());
+    assert!(
+        fixture
+            .queue(WorkerId::generate())
+            .recover()
+            .await?
+            .is_empty()
+    );
 
     // A final reply is still saved after expiry, while nobody has taken over.
     assert_eq!(
@@ -337,7 +348,7 @@ async fn expiry_during_a_row_lock_wait_rejects_submission_writes() -> Result<()>
     let Some(fixture) = Fixture::new().await? else {
         return Ok(());
     };
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let queue = fixture.queue(worker);
     for expires in [false, true] {
         let job = fixture.submission(&["one@example.net"]).await?;
@@ -376,7 +387,7 @@ async fn expiry_during_a_row_lock_wait_rejects_test_send_writes() -> Result<()> 
     };
     let queue = TestQueue::new(
         &fixture.registry,
-        Uuid::new_v4(),
+        WorkerId::generate(),
         DEFAULT_INSTANCE_CLAIM_LIMIT,
     );
     let fingerprint = CredentialFingerprint {
@@ -422,7 +433,7 @@ async fn an_expired_claim_frees_capacity_before_recovery() -> Result<()> {
     let Some(fixture) = Fixture::new().await? else {
         return Ok(());
     };
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let delivery = fixture.queue(worker);
     let tests = TestQueue::new(&fixture.registry, worker, DEFAULT_INSTANCE_CLAIM_LIMIT);
     for _ in 0..DEFAULT_INSTANCE_CLAIM_LIMIT.get() {
@@ -431,10 +442,11 @@ async fn an_expired_claim_frees_capacity_before_recovery() -> Result<()> {
     }
     let test = fixture.test_send().await?;
     assert!(tests.claim().await?.is_none());
-    let expired: Uuid = sqlx::query_scalar("SELECT job_id FROM jobs WHERE claimed_by = $1 LIMIT 1")
-        .bind(worker)
-        .fetch_one(&fixture.registry)
-        .await?;
+    let Text(expired): Text<JobId> =
+        sqlx::query_scalar("SELECT job_id FROM jobs WHERE claimed_by = $1 LIMIT 1")
+            .bind(Text(worker))
+            .fetch_one(&fixture.registry)
+            .await?;
     fixture.expire_claim(expired).await?;
     assert_eq!(
         tests
@@ -454,7 +466,7 @@ async fn a_renewal_holds_the_instance_lock_before_waiting_for_the_job() -> Resul
     let Some(fixture) = Fixture::new().await? else {
         return Ok(());
     };
-    let worker = Uuid::new_v4();
+    let worker = WorkerId::generate();
     let delivery = fixture.queue(worker);
     let tests = TestQueue::new(&fixture.registry, worker, DEFAULT_INSTANCE_CLAIM_LIMIT);
     let test = fixture.claimed_test(&tests).await?;
@@ -510,7 +522,7 @@ async fn claim_burst(registry: &PgPool) -> Result<i64> {
     for allocator in 0..ALLOCATORS {
         let registry = registry.clone();
         allocators.spawn(async move {
-            let worker = Uuid::new_v4();
+            let worker = WorkerId::generate();
             let mut claimed = 0_i64;
             for _ in 0..CLAIMS_PER_BURST {
                 let got = if allocator % 2 == 0 {
@@ -564,7 +576,7 @@ fn accepted(recipients: usize) -> AttemptOutcome {
 struct Fixture {
     registry: PgPool,
     schema: String,
-    instance: Uuid,
+    instance: InstanceId,
 }
 
 impl Fixture {
@@ -594,7 +606,7 @@ impl Fixture {
             .await?;
         }
         sqlx::query(
-            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS uuid LANGUAGE sql
+            "CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS text LANGUAGE sql
              AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$",
         )
         .execute(&registry)
@@ -602,7 +614,7 @@ impl Fixture {
         Ok(Some(Self {
             registry,
             schema,
-            instance: Uuid::new_v4(),
+            instance: InstanceId::generate(),
         }))
     }
 
@@ -611,43 +623,47 @@ impl Fixture {
             "INSERT INTO domains (name, instance_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(name)
-        .bind(self.instance)
+        .bind(Text(self.instance))
         .execute(&self.registry)
         .await?;
         Ok(())
     }
 
-    async fn submission(&self, recipients: &[&str]) -> Result<Uuid> {
+    async fn submission(&self, recipients: &[&str]) -> Result<JobId> {
         self.domain("claims.example.test").await?;
-        let job = Uuid::new_v4();
+        let submission = SubmissionId::generate();
+        let job = JobId::for_submission(submission);
         sqlx::query(
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, submission_id,
                                outbox_version, message_object, message_size, envelope_sender,
                                recipients, expires_at)
-             VALUES ($1, $2, 'claims.example.test', 'synthetic', $1::uuid::text, 1, 'object', 12,
+             VALUES ($1, $2, 'claims.example.test', $4, $5, 1, 'object', 12,
                      'from@claims.example.test', jsonb_build_object('addresses', $3::jsonb),
                      clock_timestamp() + interval '5 days')",
         )
-        .bind(job)
-        .bind(self.instance)
+        .bind(Text(job))
+        .bind(Text(self.instance))
         .bind(Json(recipients))
+        .bind(Text(MailAccountId::generate()))
+        .bind(Text(submission))
         .execute(&self.registry)
         .await?;
         Ok(job)
     }
 
-    async fn test_send(&self) -> Result<Uuid> {
-        let test = Uuid::new_v4();
-        let domain = format!("{}.example.test", test.simple());
+    async fn test_send(&self) -> Result<JobId> {
+        let test = TestSendId::generate();
+        let job = JobId::generate();
+        let domain = format!("{}.example.test", Uuid::new_v4().simple());
         self.domain(&domain).await?;
         sqlx::query(
             "INSERT INTO test_send_results (test_id, domain, instance_id, connection_name,
                                             connection_kind, connection_settings)
              VALUES ($1, $2, $3, 'provider', 'external_smtp', $4::jsonb)",
         )
-        .bind(test)
+        .bind(Text(test))
         .bind(&domain)
-        .bind(self.instance)
+        .bind(Text(self.instance))
         .bind(SETTINGS)
         .execute(&self.registry)
         .await?;
@@ -655,15 +671,17 @@ impl Fixture {
             "INSERT INTO jobs (job_id, instance_id, domain, mail_account_id, test_id,
                                message_object, message_size, envelope_sender, recipients,
                                expires_at)
-             VALUES ($1, $2, $3, 'synthetic', $1, 'object', 12, 'from@claims.example.test',
+             VALUES ($1, $2, $3, $4, $5, 'object', 12, 'from@claims.example.test',
                      '[\"one@example.net\"]', clock_timestamp() + interval '15 minutes')",
         )
-        .bind(test)
-        .bind(self.instance)
+        .bind(Text(job))
+        .bind(Text(self.instance))
         .bind(&domain)
+        .bind(Text(MailAccountId::generate()))
+        .bind(Text(test))
         .execute(&self.registry)
         .await?;
-        Ok(test)
+        Ok(job)
     }
 
     /// Queues and claims a Test Send, with no other claim left to count against the limit.
@@ -675,7 +693,7 @@ impl Fixture {
         Ok(queue.claim().await?.ok_or("the Test Send is not due")?)
     }
 
-    fn queue(&self, worker: Uuid) -> DeliveryQueue<'_> {
+    fn queue(&self, worker: WorkerId) -> DeliveryQueue<'_> {
         DeliveryQueue::new(
             &self.registry,
             worker,
@@ -684,7 +702,7 @@ impl Fixture {
         )
     }
 
-    async fn claim(&self, worker: Uuid) -> Result<DeliveryClaim> {
+    async fn claim(&self, worker: WorkerId) -> Result<DeliveryClaim> {
         Ok(self
             .queue(worker)
             .claim()
@@ -692,16 +710,16 @@ impl Fixture {
             .ok_or("the Submission is not due")?)
     }
 
-    async fn expire_claim(&self, job: Uuid) -> Result<()> {
+    async fn expire_claim(&self, job: JobId) -> Result<()> {
         self.expire_claim_in(job, Duration::ZERO).await
     }
 
-    async fn expire_claim_in(&self, job: Uuid, remaining: Duration) -> Result<()> {
+    async fn expire_claim_in(&self, job: JobId, remaining: Duration) -> Result<()> {
         sqlx::query(
             "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
              WHERE job_id = $1",
         )
-        .bind(job)
+        .bind(Text(job))
         .bind(remaining.as_secs_f64())
         .execute(&self.registry)
         .await?;
@@ -710,13 +728,13 @@ impl Fixture {
 
     async fn assert_allocator_excluded(
         &self,
-        job: Uuid,
+        job: JobId,
         renew: impl Future<Output = std::result::Result<bool, JobRegistryError>>,
         allocator: &DeliveryQueue<'_>,
     ) -> Result<()> {
         let mut holder = self.registry.begin().await?;
         sqlx::query("SELECT job_id FROM jobs WHERE job_id = $1 FOR UPDATE")
-            .bind(job)
+            .bind(Text(job))
             .execute(&mut *holder)
             .await?;
         let allocate = async {
@@ -734,7 +752,7 @@ impl Fixture {
         Ok(())
     }
 
-    async fn wait_for_lock_while_live(&self, job: Uuid) -> Result<()> {
+    async fn wait_for_lock_while_live(&self, job: JobId) -> Result<()> {
         loop {
             let waiting_while_live: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
@@ -743,7 +761,7 @@ impl Fixture {
                  FROM jobs WHERE job_id = $2",
             )
             .bind(&self.schema)
-            .bind(job)
+            .bind(Text(job))
             .fetch_one(&self.registry)
             .await?;
             if waiting_while_live {
@@ -757,7 +775,7 @@ impl Fixture {
     /// once the write is waiting for it, after the claim expired if `expires`.
     async fn behind_a_row_lock<T>(
         &self,
-        job: Uuid,
+        job: JobId,
         expires: bool,
         write: impl Future<Output = T>,
     ) -> Result<T> {
@@ -766,7 +784,7 @@ impl Fixture {
             .await?;
         let mut holder = self.registry.begin().await?;
         sqlx::query("SELECT job_id FROM jobs WHERE job_id = $1 FOR UPDATE")
-            .bind(job)
+            .bind(Text(job))
             .execute(&mut *holder)
             .await?;
         let release = async {
@@ -783,17 +801,17 @@ impl Fixture {
         Ok(written)
     }
 
-    async fn progress(&self, job: Uuid) -> Result<Vec<Option<RecipientProgress>>> {
+    async fn progress(&self, job: JobId) -> Result<Vec<Option<RecipientProgress>>> {
         let progress: Option<Json<Vec<Option<RecipientProgress>>>> =
             sqlx::query_scalar("SELECT recipients -> 'progress' FROM jobs WHERE job_id = $1")
-                .bind(job)
+                .bind(Text(job))
                 .fetch_one(&self.registry)
                 .await?;
         let recipients: i32 = sqlx::query_scalar(
             "SELECT coalesce(jsonb_array_length(recipients -> 'addresses'), 0)
              FROM jobs WHERE job_id = $1",
         )
-        .bind(job)
+        .bind(Text(job))
         .fetch_one(&self.registry)
         .await?;
         let mut progress = progress.map_or_else(Vec::new, |Json(progress)| progress);
