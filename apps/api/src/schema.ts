@@ -350,7 +350,7 @@ export const recordCheckResult = pgEnum("record_check_result", [
   "unknown",
 ]);
 
-/** The most recent set of Record Checks saved for a Domain claim. */
+/** The most recent set of Record Checks saved for an Instance's Domain. */
 export const recordChecks = pgTable(
   "record_checks",
   {

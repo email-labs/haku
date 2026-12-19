@@ -351,7 +351,7 @@ const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
   yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
       // Jobs refer to Test Sends, and a Worker finishing a Job adds its completed Job, so Jobs
-      // go before both. Mail Accounts, their limits and Domain claims go with the Instance.
+      // go before both. Mail Accounts, their limits and Domains go with the Instance.
       for (const table of [jobs, completedJobs, testSendResults, instanceOutboxFlags, domains]) {
         yield* transaction.delete(table).where(eq(table.instanceId, id));
       }
@@ -363,7 +363,7 @@ const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
 /**
  * Deletes an Instance with its Domains, Mail Accounts and mail, if `confirm` names its Primary
  * Domain. Routing stops first, so no mail arrives or leaves while Compute deletes the data. The
- * Instance and its Domain claims stay until Compute is done: a deletion that failed can then be
+ * Instance and its Domains stay until Compute is done: a deletion that failed can then be
  * found, confirmed and repeated, and every step can run again.
  */
 export const deleteInstance = Effect.fn("deleteInstance")(function* (
