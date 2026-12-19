@@ -74,6 +74,14 @@ an instance that already exists never asks and needs no limits. A flag always ap
 including on a rerun. Change the limits later with
 [`storage-quota set`](#manage-storage-quotas).
 
+The seed also saves the limits as the deployment's default Storage Quotas, which
+every new Instance starts with. A rerun without limits leaves the saved defaults
+alone, and a rerun with one limit changes only that default. Until both have been
+saved, creating an Instance through the API is refused.
+
+The Administrator becomes an owner of the seed Instance's Organization. If no User
+exists yet, rerun the seed once the Administrator does.
+
 The operator admits the seed domain to routing. Compute creates the local
 instance database on first use. If Compute is unavailable after the registry
 write, rerun with the same instance and address once it is available. The seed
