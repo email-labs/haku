@@ -1,7 +1,6 @@
 /** Lets a User in from the server, such as an Administrator who is locked out. */
 
-import { Data, DateTime, Duration, Effect, Layer, Option } from "effect";
-import { SecureRandom } from "effect/crypto";
+import { Data, DateTime, Effect, Layer, Option } from "effect";
 
 import { authLayer } from "./auth";
 import { authSecretSetting, consoleOrigin, registryUrl } from "./config";
@@ -14,15 +13,11 @@ class SignInLinkFailed extends Data.TaggedError("SignInLinkFailed")<{
 }> {}
 
 /**
- * Issues a link that lasts 24 hours and prints its URL, alone, to stdout, so that a script can
- * read it. Everything else goes to stderr.
+ * Issues a link and prints its URL, alone, to stdout, so that a script can read it. Everything
+ * else goes to stderr.
  */
 export const printSignInLink = Effect.fn("printSignInLink")(function* (email: string, origin: URL) {
-  const { url, expiresAt } = yield* issueSignInLink({
-    email,
-    origin,
-    lifetime: Duration.hours(24),
-  });
+  const { url, expiresAt } = yield* issueSignInLink({ email, origin });
   process.stdout.write(`${url.href}\n`);
   process.stderr.write(`Expires ${DateTime.formatIso(expiresAt)}\n`);
 });
@@ -55,7 +50,6 @@ export const signInLinkCommand = (args: readonly string[]) =>
             publicUrl: Option.some(publicUrl),
             github: Option.none(),
           }),
-          SecureRandom.layerWebCrypto,
         ),
       ),
     );

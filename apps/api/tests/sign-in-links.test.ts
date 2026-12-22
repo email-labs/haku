@@ -1,10 +1,10 @@
 /** Issues Sign-in Links with `haku sign-in-link` and spends them through the management API. */
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { setupAnswers } from "@haku/contract/setup";
 import { OrganizationId } from "@haku/id";
-import { eq, sql } from "drizzle-orm";
-import { Duration, Effect, Option, Schema } from "effect";
-import { SecureRandom } from "effect/crypto";
+import { eq, like, sql } from "drizzle-orm";
+import { Effect, Option, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { users, verifications } from "../src/schema";
@@ -40,10 +40,7 @@ const tokenIn = (url: URL) => new URLSearchParams(url.hash.slice(1)).get("token"
 const issue = async (email: string) =>
   tokenIn(
     await api.runtime.runPromise(
-      issueSignInLink({ email, origin: new URL(origin), lifetime: Duration.hours(24) }).pipe(
-        Effect.map(({ url }) => url),
-        Effect.provide(SecureRandom.layerWebCrypto),
-      ),
+      issueSignInLink({ email, origin: new URL(origin) }).pipe(Effect.map(({ url }) => url)),
     ),
   );
 
@@ -74,7 +71,7 @@ async function sessionOf(credentials: Credentials) {
 }
 
 describe("haku sign-in-link", () => {
-  test("prints only the URL to stdout, and its expiry in 24 hours to stderr", async () => {
+  test("prints only the URL to stdout, and its expiry in 10 minutes to stderr", async () => {
     const user = await api.createUser();
     const before = Date.now();
     const { code, stdout, stderr } = await signInLink(user.email.toUpperCase(), {
@@ -89,9 +86,9 @@ describe("haku sign-in-link", () => {
     expect(details.get("email")).toBe(user.email);
 
     const expiry = Date.parse(/^Expires (\S+)$/m.exec(stderr)?.[1] ?? "");
-    const day = 24 * 60 * 60 * 1000;
-    expect(expiry).toBeGreaterThanOrEqual(before + day - 1000);
-    expect(expiry).toBeLessThanOrEqual(Date.now() + day);
+    const lifetime = 10 * 60 * 1000;
+    expect(expiry).toBeGreaterThanOrEqual(before + lifetime - 1000);
+    expect(expiry).toBeLessThanOrEqual(Date.now() + lifetime);
   });
 
   test("uses the public URL when one is set", async () => {
@@ -148,7 +145,8 @@ describe("a Sign-in Link", () => {
 
   test("signs in a User at any address setup accepts", async () => {
     const unique = crypto.randomUUID();
-    for (const email of [`${unique}@mail.xn--p1ai`, `a/b&c!d=e#f+${unique}@localhost`]) {
+    for (const email of [`o'b_c-d.${unique}+@xn--bcher-kva.example`, `${unique}-@a.b.test`]) {
+      expect(Schema.is(setupAnswers.fields.administrator.fields.email)(email)).toBe(true);
       const user = await api.createUser({ email });
       const token = await issue(user.email);
       expect(await (await lookUp(token)).json()).toEqual({ name: "Test User", email });
@@ -180,7 +178,7 @@ describe("a Sign-in Link", () => {
         registry
           .update(verifications)
           .set({ expiresAt: new Date(0) })
-          .where(eq(verifications.value, user.id)),
+          .where(like(verifications.value, `%${user.email}%`)),
       ),
     );
     for (const refused of [token, "unknown"]) {

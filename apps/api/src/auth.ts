@@ -1,4 +1,4 @@
-/** Better Auth: Users' sessions and API Keys, and the rules that fix Organization owners. */
+/** Better Auth: Users' sessions, Sign-in Links and API Keys, and the rules that fix Organization owners. */
 
 import { apiKey } from "@better-auth/api-key";
 import type { BetterAuthPlugin } from "@better-auth/core";
@@ -19,12 +19,18 @@ import {
   VerificationId,
 } from "@haku/id";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from "better-auth/api";
+import {
+  APIError,
+  createAuthEndpoint,
+  createAuthMiddleware,
+  dispatchAuthEndpoint,
+  isAPIError,
+} from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { betterAuth } from "better-auth/minimal";
-import { organization } from "better-auth/plugins";
+import { magicLink, organization } from "better-auth/plugins";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
-import { Context, Data, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Context, Data, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import {
   Cookies,
   HttpEffect,
@@ -134,6 +140,59 @@ const refuseOrganizationChanges = createAuthMiddleware(({ path }) =>
     ? Promise.reject(ownersAreFixed())
     : Promise.resolve(),
 );
+
+/** How long every Sign-in Link works. */
+export const signInLinkLifetime = Duration.minutes(10);
+
+/**
+ * Issues and redeems Sign-in Links. Its routes are not served: its verify route is a GET, so any
+ * link on the web could sign a browser in. `createSignInLink` and `spendSignInLink` call them.
+ */
+const signInLinks = magicLink({
+  expiresIn: Duration.toSeconds(signInLinkLifetime),
+  storeToken: "hashed",
+  disableSignUp: true,
+  sendMagicLink: ({ token, metadata }) => {
+    const deliver: unknown = metadata?.["deliver"];
+    if (typeof deliver !== "function") {
+      throw new Error("A Sign-in Link was issued with nobody to give it to");
+    }
+    deliver(token);
+  },
+});
+
+const newSignInLink = Schema.toStandardSchemaV1(
+  Schema.Struct({ email: Schema.String, origin: Schema.String }),
+);
+
+/**
+ * Lets Haku issue a Sign-in Link and get its token: `auth.api.issueSignInLink`. No request can
+ * reach it. The plugin also builds a URL, which Haku ignores, and fails without a base URL, which
+ * is unset when there is no public URL. So it gets `origin`.
+ */
+const issuedSignInLinks = {
+  id: "haku-issued-sign-in-links",
+  endpoints: {
+    issueSignInLink: createAuthEndpoint.serverOnly(
+      { method: "POST", body: newSignInLink },
+      async (ctx) => {
+        const { email, origin } = ctx.body;
+        const tokens: string[] = [];
+        const deliver = (token: string) => tokens.push(token);
+        await dispatchAuthEndpoint(signInLinks.endpoints.signInMagicLink, {
+          headers: new Headers(),
+          body: { email, metadata: { deliver } },
+          context: { ...ctx.context, baseURL: `${origin}${basePath}` },
+        });
+        const [token] = tokens;
+        if (token === undefined) {
+          throw new Error("The magic link plugin issued no link");
+        }
+        return ctx.json({ token });
+      },
+    ),
+  },
+} satisfies BetterAuthPlugin;
 
 /** What `startSession` takes. Without an Organization, the session opens the User's last one. */
 const newSession = Schema.toStandardSchemaV1(
@@ -284,6 +343,8 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
     },
     plugins: [
       organizations,
+      signInLinks,
+      issuedSignInLinks,
       startedSessions,
       ...(Option.isSome(github) ? [yield* gitHubSignIn(github.value, database)] : []),
       apiKey(
@@ -343,6 +404,53 @@ export const callAuth = <A>(
     );
   });
 
+/** Creates a Sign-in Link for the User with this address and returns its token. */
+export const createSignInLink = Effect.fn("createSignInLink")(function* (
+  email: string,
+  origin: URL,
+) {
+  const { token } = yield* callAuth((auth) =>
+    auth.api.issueSignInLink({ body: { email, origin: origin.origin } }),
+  );
+  return token;
+});
+
+/** The plugin's refusals that are about the link: used, expired, unknown or of a removed User. */
+const linkRefusals: ReadonlySet<string | null> = new Set([
+  "INVALID_TOKEN",
+  "new_user_signup_disabled",
+  "user_not_found",
+]);
+
+/**
+ * Spends a Sign-in Link and signs its User in on the response to `request`, whose browser's
+ * current session the new one replaces. Returns whether the link was valid.
+ */
+export const spendSignInLink = Effect.fn("spendSignInLink")(function* (
+  token: string,
+  request: Request,
+) {
+  const url = new URL(`${basePath}/magic-link/verify`, request.url);
+  url.searchParams.set("token", token);
+  // The body, which this request leaves out, is what these describe.
+  const headers = new Headers(request.headers);
+  headers.delete("content-type");
+  headers.delete("content-length");
+  const response = yield* callAuth((auth) => auth.handler(new Request(url, { headers })));
+  if (response.ok) {
+    yield* setCookies(response.headers);
+    return true;
+  }
+  // The plugin refuses with a redirect that names the reason.
+  const reason = URL.parse(response.headers.get("location") ?? "", url)?.searchParams.get("error");
+  if (linkRefusals.has(reason ?? null)) {
+    return false;
+  }
+  return yield* new AuthFailed({
+    cause: new Error(`Redeeming a link answered ${response.status}`),
+  });
+});
+
 /**
  * Runs `effect` in one registry transaction, which `callAuth` joins inside it. Otherwise Better
  * Auth writes through connections of its own, which a rollback here would not undo.
@@ -361,6 +469,14 @@ export const withAuthTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
+/** Copies the cookies Better Auth set onto the response to the running request. */
+const setCookies = (headers: Headers) => {
+  const cookies = Cookies.fromSetCookie(headers.getSetCookie());
+  return HttpEffect.appendPreResponseHandler((_request, answer) =>
+    Effect.succeed(HttpServerResponse.mergeCookies(answer, cookies)),
+  );
+};
+
 /**
  * Signs in a User that Haku has authenticated, by setting the session cookie on the response to
  * `request`, whose browser's current session the new one replaces. Returns whether the User exists.
@@ -372,10 +488,7 @@ export const signIn = Effect.fn("signIn")(function* (
   const { response, headers } = yield* callAuth((auth) =>
     auth.api.startSession({ body: owner, headers: request.headers, returnHeaders: true }),
   );
-  const cookies = Cookies.fromSetCookie(headers.getSetCookie());
-  yield* HttpEffect.appendPreResponseHandler((_request, answer) =>
-    Effect.succeed(HttpServerResponse.mergeCookies(answer, cookies)),
-  );
+  yield* setCookies(headers);
   return response.started;
 });
 

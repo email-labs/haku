@@ -152,7 +152,7 @@ docker compose exec api haku sign-in-link ada@example.com
 ```
 
 It prints the URL to stdout and everything else, such as when the link expires, to
-stderr. The link works once, within 24 hours, and earlier links stay valid. An
+stderr. The link works once, within 10 minutes, and earlier links stay valid. An
 unknown address is refused. The URL starts with `HAKU_PUBLIC_URL`, or with
 `http://localhost:<HAKU_CONSOLE_PORT>` when that is unset. Whoever has the URL can
 sign in with it, so treat it as a password.
