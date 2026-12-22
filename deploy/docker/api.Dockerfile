@@ -3,6 +3,9 @@ WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/console apps/console
 COPY packages/ui packages/ui
+COPY packages/sdk packages/sdk
+COPY packages/contract packages/contract
+COPY packages/id packages/id
 RUN bun install --frozen-lockfile --ignore-scripts
 WORKDIR /app/apps/console
 RUN bun --bun run build

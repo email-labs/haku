@@ -62,7 +62,8 @@ JMAP traffic to the loopback JMAP port using TLS.
 
 The `api` service runs the console, sign-in and the management API in one
 process. It starts after migrations, independently of Compute. Compose checks
-`/healthz`. Open `http://localhost:8090` for the console placeholder. Run Server
+`/healthz`. Open `http://localhost:8090` for the console, and get in with
+[`haku sign-in-link`](../../apps/api/README.md#sign-in-to-the-console). Run Server
 Commands with `docker compose exec api haku <command>`. [Packaging](../../docs/architecture.md#packaging)
 describes how it behaves.
 
@@ -185,6 +186,17 @@ containers and volumes afterwards. It needs Docker, OpenSSL and Python 3.
 
 ```sh
 deploy/docker/test.sh
+```
+
+[`test-console.sh`](test-console.sh) starts `api` and Compute on empty volumes and
+runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
+Haku up with `haku setup`, sign in with the link it prints and sign out. They check
+the accessibility of each page and fail on any error in the browser. It needs
+Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
+
+```sh
+bun run --cwd apps/console playwright install chromium
+deploy/docker/test-console.sh
 ```
 
 [`jmap-test-suite.sh`](jmap-test-suite.sh) runs [`jmapio/jmap-test-suite`](https://github.com/jmapio/jmap-test-suite)

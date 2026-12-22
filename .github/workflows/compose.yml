@@ -25,6 +25,22 @@ jobs:
       - name: Check inbound mail, IMAP and Test Send through Docker Compose
         run: deploy/docker/test.sh
 
+  console:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run playwright install --with-deps chromium
+        working-directory: apps/console
+      - name: Set Haku up and sign in through a browser
+        run: deploy/docker/test-console.sh
+
   jmap-test-suite:
     runs-on: ubuntu-24.04
     steps:
