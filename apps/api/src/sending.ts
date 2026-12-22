@@ -138,6 +138,10 @@ const sendingStatus = Effect.fn("sendingStatus")(function* (staleSeconds: number
   yield* queueSummary();
 });
 
+/**
+ * The `haku sending` Server Command, which shows how Domains send and what is queued, inspects a Job
+ * and runs Test Sends. Shell access to the container authorizes it.
+ */
 export const sendingCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
     const [command, ...args] = argv;

@@ -46,6 +46,7 @@ function ToSignIn() {
   // Once, when the session turns out to be missing: the address changes while this is shown.
   useEffect(() => {
     const returnTo = returnPath(router.latestLocation.href);
+    // Not awaited: the router itself shows a page that fails to open.
     void router.navigate({
       to: "/sign-in",
       search: returnTo === undefined || returnTo === "/" ? {} : { returnTo },

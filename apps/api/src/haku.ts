@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+/** The `haku` entry point of the `api` image, which runs the Server Command its first argument names. */
+
 import { runCommand } from "./command";
 import { dkimCommand } from "./dkim";
 import { domainCommand } from "./domain";

@@ -1,7 +1,15 @@
 /** The console is a static TanStack Start build. Its router owns browser paths. */
+
 import { NotFound } from "@haku/contract/problems";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import { HttpRouter, HttpServerRespondable, HttpServerResponse } from "effect/http";
+
+import { operationFailed } from "./failures";
+
+/** A file of the console could not be looked up on disk. */
+class ConsoleUnreadable extends Data.TaggedError("ConsoleUnreadable")<{
+  readonly cause: unknown;
+}> {}
 
 const root = import.meta.dir + "/../../console/dist/client";
 const reserved = /^\/(?:v1|api|billing)(?:\/|$)/;
@@ -13,7 +21,11 @@ export const consoleRoutes = HttpRouter.add("GET", "/*", (request) =>
     if (reserved.test(path)) return yield* HttpServerRespondable.toResponse(new NotFound());
     const asset = /^\/assets\/[\w.-]+$/.test(path) || path === "/THIRD_PARTY_NOTICES.md";
     const file = Bun.file(root + (asset ? path : "/index.html"));
-    if (!(yield* Effect.promise(() => file.exists()))) {
+    const exists = yield* Effect.tryPromise({
+      try: () => file.exists(),
+      catch: (cause) => new ConsoleUnreadable({ cause }),
+    });
+    if (!exists) {
       return yield* HttpServerRespondable.toResponse(new NotFound());
     }
     return HttpServerResponse.fromWeb(
@@ -26,5 +38,5 @@ export const consoleRoutes = HttpRouter.add("GET", "/*", (request) =>
         },
       }),
     );
-  }),
+  }).pipe(Effect.catchTag("ConsoleUnreadable", operationFailed)),
 );

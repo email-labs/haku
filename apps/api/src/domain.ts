@@ -47,6 +47,10 @@ const formatRecordCheck = (record: RecordCheck) => ({
   result: record.result,
 });
 
+/**
+ * The `haku domain` Server Command, which claims or checks a Domain and prints its Record Checks as
+ * JSON. Shell access to the container authorizes it.
+ */
 export const domainCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
     const { action, target } = yield* parseCommand(argv);

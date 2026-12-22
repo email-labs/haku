@@ -201,7 +201,7 @@ const issuedSignInLinks = {
 /** What `startSession` takes. Without an Organization, the session opens the User's last one. */
 const newSession = Schema.toStandardSchemaV1(
   Schema.Struct({
-    userId: Schema.String,
+    userId: UserId.schema,
     organizationId: Schema.optionalKey(OrganizationId.schema),
   }),
 );
@@ -487,7 +487,7 @@ const setCookies = (headers: Headers) => {
  */
 export const signIn = Effect.fn("signIn")(function* (
   request: Request,
-  owner: { readonly userId: string; readonly organizationId?: OrganizationId },
+  owner: { readonly userId: UserId; readonly organizationId?: OrganizationId },
 ) {
   const { response, headers } = yield* callAuth((auth) =>
     auth.api.startSession({ body: owner, headers: request.headers, returnHeaders: true }),

@@ -101,10 +101,21 @@ const keyCaller = Effect.fn("identifyApiKey")(function* (key: string, changes: b
  * without it the origin the request was sent to. Every change a cookie authorizes, or that sets
  * one, needs this.
  */
-export const requireSameOrigin = (request: Request, publicUrl: Option.Option<URL>) => {
+const requireSameOrigin = (request: Request, publicUrl: Option.Option<URL>) => {
   const { origin } = Option.getOrElse(publicUrl, () => new URL(request.url));
   return request.headers.get("origin") === origin ? Effect.void : Effect.fail(new Forbidden());
 };
+
+/** Reads the running request, or fails with `Forbidden` unless a browser sent it from the console. */
+export const consoleRequest = Effect.fn("consoleRequest")(function* (
+  publicUrl: Option.Option<URL>,
+) {
+  const request = yield* Effect.orDie(
+    HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest),
+  );
+  yield* requireSameOrigin(request, publicUrl);
+  return request;
+});
 
 const sessionUser = Schema.Struct({ id: UserId.schema, isAdministrator: Schema.Boolean });
 

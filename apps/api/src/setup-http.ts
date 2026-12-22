@@ -2,11 +2,10 @@
 
 import { managementApi } from "@haku/contract/management-api";
 import { Effect, type Option } from "effect";
-import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { signIn } from "./auth";
-import { requireSameOrigin } from "./caller";
+import { consoleRequest } from "./caller";
 import { type ComputeConfig, computeErrors } from "./compute";
 import { operationFailed } from "./failures";
 import { invalidDomain } from "./instances";
@@ -23,10 +22,7 @@ export const setupHandlers = (config: ComputeConfig, publicUrl: Option.Option<UR
       )
       .handle("complete", ({ payload: { token, ...answers } }) =>
         Effect.gen(function* () {
-          const request = yield* Effect.orDie(
-            HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest),
-          );
-          yield* requireSameOrigin(request, publicUrl);
+          const request = yield* consoleRequest(publicUrl);
           const { administratorId, organization, instance } = yield* setUp(config, answers, {
             token,
           });
