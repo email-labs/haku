@@ -3,7 +3,8 @@
 import { serve } from "bun";
 import { ServerError } from "@haku/contract/problems";
 import { RequestId } from "@haku/id";
-import { Data, Effect, Option, Redacted } from "effect";
+import { Data, Effect, Layer, Option, Redacted } from "effect";
+import { SecureRandom } from "effect/crypto";
 import { HttpServerRespondable, HttpServerResponse } from "effect/http";
 
 import { authLayer } from "./auth";
@@ -12,6 +13,7 @@ import { constantTimeEqual } from "./authorization";
 import {
   authSecretSetting,
   billingSecretSetting,
+  consoleOrigin,
   consoleSettings,
   controlPlaneConfig,
   publicUrlSetting,
@@ -19,6 +21,7 @@ import {
 } from "./config";
 import { registryLayer } from "./database";
 import { managementApi, requestIdHeader } from "./management-api";
+import { issueSetupLink } from "./setup";
 
 class ManagementApiFailed extends Data.TaggedError("ManagementApiFailed")<{
   message: string;
@@ -48,6 +51,16 @@ function reportRequestFailure(error: unknown) {
   );
 }
 
+/**
+ * Until Haku is set up, replaces the setup link and writes it on a line of its own, where the
+ * Administrator finds it with `docker compose logs api`. It is the one credential ever logged.
+ */
+const announceSetupLink = Effect.fn("announceSetupLink")(function* (origin: URL) {
+  const link = yield* issueSetupLink(origin);
+  yield* Effect.logInfo("Haku is not set up yet. Open this link to set it up:");
+  process.stderr.write(`${link.href}\n`);
+});
+
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
@@ -56,6 +69,7 @@ await runCommand(
     const billingSecret = yield* billingSecretSetting;
     const authSecret = yield* authSecretSetting;
     const publicUrl = yield* publicUrlSetting;
+    const origin = yield* consoleOrigin;
     const secrets = [
       ["HAKU_CONTROL_PLANE_SECRET", config.secret],
       ["HAKU_AUTH_SECRET", authSecret],
@@ -90,6 +104,15 @@ await runCommand(
       catch: (cause) =>
         new ManagementApiFailed({ message: "Could not initialize the management API", cause }),
     });
+    yield* announceSetupLink(origin).pipe(
+      Effect.catchTags({
+        // Haku is already set up, so there is no link to announce.
+        Conflict: () => Effect.void,
+        EffectDrizzleQueryError: (cause) =>
+          Effect.fail(new ManagementApiFailed({ message: "Could not issue a setup link", cause })),
+      }),
+      Effect.provide(Layer.merge(registryLayer(registry), SecureRandom.layerWebCrypto)),
+    );
     yield* Effect.try({
       try: () =>
         serve({

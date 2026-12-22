@@ -1,6 +1,7 @@
 /** Sets up a fresh install from the terminal, asking for what its options leave out. */
 
 import { parseArgs } from "node:util";
+import { setupAnswers } from "@haku/contract/setup";
 import { Data, Effect, Layer, Option, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -8,7 +9,7 @@ import { FetchHttpClient } from "effect/http";
 import { authLayer } from "./auth";
 import { authSecretSetting, consoleOrigin, controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
-import { requireSetupOpen, setUp, setupAnswers } from "./setup";
+import { requireSetupOpen, setUp } from "./setup";
 import { printSignInLink } from "./sign-in-link-command";
 import { askLimit, parseLimit, processTerminal, type Terminal } from "./storage-quota-setup";
 
@@ -154,7 +155,7 @@ export const setupCommand = (argv: readonly string[]) =>
       // Checked before asking, so nobody answers every question for nothing.
       yield* requireSetupOpen();
       const answers = yield* resolveSetupAnswers({ flags, terminal: processTerminal });
-      yield* setUp(compute, answers);
+      yield* setUp(compute, answers, "shell");
       yield* printSignInLink(answers.administrator.email, publicUrl).pipe(
         Effect.catchTags({
           AuthFailed: setUpWithoutLink,

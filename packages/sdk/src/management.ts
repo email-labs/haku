@@ -8,6 +8,7 @@ import type {
   mailAccountPasswordReset,
 } from "@haku/contract/mail-accounts";
 import type { organization } from "@haku/contract/organizations";
+import type { setupAnswers } from "@haku/contract/setup";
 import type { signInLinkUser } from "@haku/contract/sign-in-links";
 import type { signInMethod, status } from "@haku/contract/status";
 import type {
@@ -62,6 +63,9 @@ export type DeploymentStatus = typeof status.Type;
 /** A way to sign in that a deployment can turn on. */
 export type SignInMethod = typeof signInMethod.Type;
 
+/** What first-run setup asks for. */
+export type SetupAnswers = typeof setupAnswers.Type;
+
 /** The User a Sign-in Link signs in. */
 export type SignInLinkUser = typeof signInLinkUser.Type;
 
@@ -72,7 +76,8 @@ export function managementClient(origin: URL, token: string) {
 
 /**
  * Creates the same client in session mode, for a page the API itself serves: the browser sends its
- * session cookie, and no key is needed. Without a session, only `status` and `signInLinks` answer.
+ * session cookie, and no key is needed. Without a session, only `status`, `setup` and
+ * `signInLinks` answer.
  */
 export function managementSessionClient(origin: URL) {
   return promiseClient(Effect.runSync(managementSessionEffects(origin)));

@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SignedInRouteImport } from './routes/_signed-in'
+import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SignedInIndexRouteImport } from './routes/_signed-in/index'
 import { Route as SignInIndexRouteImport } from './routes/sign-in/index'
 import { Route as SignInLinkRouteImport } from './routes/sign-in/link'
 
 const SignedInRoute = SignedInRouteImport.update({
   id: '/_signed-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SignedInIndexRoute = SignedInIndexRouteImport.update({
@@ -36,10 +42,12 @@ const SignInLinkRoute = SignInLinkRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof SignedInIndexRoute
+  '/setup': typeof SetupRoute
   '/sign-in/link': typeof SignInLinkRoute
   '/sign-in/': typeof SignInIndexRoute
 }
 export interface FileRoutesByTo {
+  '/setup': typeof SetupRoute
   '/sign-in/link': typeof SignInLinkRoute
   '/': typeof SignedInIndexRoute
   '/sign-in': typeof SignInIndexRoute
@@ -47,21 +55,28 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_signed-in': typeof SignedInRouteWithChildren
+  '/setup': typeof SetupRoute
   '/sign-in/link': typeof SignInLinkRoute
   '/_signed-in/': typeof SignedInIndexRoute
   '/sign-in/': typeof SignInIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/sign-in/link' | '/sign-in/'
+  fullPaths: '/' | '/setup' | '/sign-in/link' | '/sign-in/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/sign-in/link' | '/' | '/sign-in'
+  to: '/setup' | '/sign-in/link' | '/' | '/sign-in'
   id:
-    '__root__' | '/_signed-in' | '/sign-in/link' | '/_signed-in/' | '/sign-in/'
+    | '__root__'
+    | '/_signed-in'
+    | '/setup'
+    | '/sign-in/link'
+    | '/_signed-in/'
+    | '/sign-in/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   SignedInRoute: typeof SignedInRouteWithChildren
+  SetupRoute: typeof SetupRoute
   SignInLinkRoute: typeof SignInLinkRoute
   SignInIndexRoute: typeof SignInIndexRoute
 }
@@ -73,6 +88,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof SignedInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_signed-in/': {
@@ -113,6 +135,7 @@ const SignedInRouteWithChildren = SignedInRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   SignedInRoute: SignedInRouteWithChildren,
+  SetupRoute: SetupRoute,
   SignInLinkRoute: SignInLinkRoute,
   SignInIndexRoute: SignInIndexRoute,
 }

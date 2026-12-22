@@ -2,7 +2,7 @@ import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { CopyField } from "@haku/ui/components/copy-field";
 import { Text } from "@haku/ui/components/text";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
+import { Navigate, createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { CenteredPage } from "../../components/centered-page";
@@ -29,6 +29,10 @@ function SignInPage() {
   // Someone whose link no longer works is told so first.
   if (session.data && refusedLink === undefined) {
     return <Return to={returnTo} />;
+  }
+  // There is nobody to sign in as yet.
+  if (status.data?.setupComplete === false) {
+    return <Navigate to="/setup" replace />;
   }
   return (
     <CenteredPage title="Sign in">

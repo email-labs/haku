@@ -25,7 +25,13 @@ import { betterAuth } from "better-auth/minimal";
 import { organization } from "better-auth/plugins";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Option, Redacted, Schema } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  Cookies,
+  HttpEffect,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 
 import { promiseRegistry, Registry, transactionRegistry } from "./database";
 import { operationFailed } from "./failures";
@@ -126,25 +132,35 @@ const refuseOrganizationChanges = createAuthMiddleware(({ path }) =>
     : Promise.resolve(),
 );
 
-/** What `startSession` takes. */
-const sessionOwner = Schema.toStandardSchemaV1(Schema.Struct({ userId: Schema.String }));
+/** What `startSession` takes. Without an Organization, the session opens the User's last one. */
+const newSession = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    userId: Schema.String,
+    organizationId: Schema.optionalKey(OrganizationId.schema),
+  }),
+);
 
 /**
  * Lets Haku sign a User in: `auth.api.startSession` sets the session cookie of a User it has
- * already authenticated. It has no path, so no request can reach it.
+ * already authenticated. No request can reach it.
  */
 const startedSessions = {
   id: "haku-started-sessions",
   endpoints: {
-    startSession: createAuthEndpoint(
-      { method: "POST", requireHeaders: true, body: sessionOwner },
+    startSession: createAuthEndpoint.serverOnly(
+      { method: "POST", requireHeaders: true, body: newSession },
       async (ctx) => {
         const { internalAdapter } = ctx.context;
         const user = await internalAdapter.findUserById(ctx.body.userId);
         if (user === null) {
           return ctx.json({ started: false });
         }
-        const session = await internalAdapter.createSession(user.id);
+        const { organizationId } = ctx.body;
+        const session = await internalAdapter.createSession(
+          user.id,
+          false,
+          organizationId === undefined ? {} : { activeOrganizationId: organizationId },
+        );
         await setSessionCookie(ctx, { session, user });
         return ctx.json({ started: true });
       },
@@ -253,9 +269,10 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
     databaseHooks: {
       session: {
         create: {
-          before: async ({ userId }) => ({
+          before: async ({ userId, activeOrganizationId }) => ({
             data: {
-              activeOrganizationId: await organizationToOpen(database, decodeUserId(userId)),
+              activeOrganizationId:
+                activeOrganizationId ?? (await organizationToOpen(database, decodeUserId(userId))),
             },
           }),
         },
@@ -336,6 +353,24 @@ export const withAuthTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       }),
     ),
   );
+
+/**
+ * Signs in a User that Haku has authenticated, by setting the session cookie on the response to
+ * `request`, whose browser's current session the new one replaces. Returns whether the User exists.
+ */
+export const signIn = Effect.fn("signIn")(function* (
+  request: Request,
+  owner: { readonly userId: string; readonly organizationId?: OrganizationId },
+) {
+  const { response, headers } = yield* callAuth((auth) =>
+    auth.api.startSession({ body: owner, headers: request.headers, returnHeaders: true }),
+  );
+  const cookies = Cookies.fromSetCookie(headers.getSetCookie());
+  yield* HttpEffect.appendPreResponseHandler((_request, answer) =>
+    Effect.succeed(HttpServerResponse.mergeCookies(answer, cookies)),
+  );
+  return response.started;
+});
 
 /** Hands a request to Better Auth, with its body read under the server's own size limit. */
 const serve = Effect.fn("serveAuthRoute")(function* (request: HttpServerRequest.HttpServerRequest) {

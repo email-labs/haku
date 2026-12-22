@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e01c21ff-926f-49df-bd90-1febf9116bc3",
+  "prevIds": [
+    "1e2074f3-15e3-4307-a387-3d2f5bd93312"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "deployment_settings",
+        "setup_token_hash"
+      ],
+      "writes": [
+        "s|col|public.deployment_settings.setup_token_hash",
+        "n|col|public.deployment_settings.setup_token_hash",
+        "e|col|public.deployment_settings.setup_token_hash"
+      ],
+      "reads": [
+        "n|tbl|public.deployment_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deployment_settings",
+        "name": "setup_token_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

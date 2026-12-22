@@ -37,7 +37,14 @@ in `.env` to a size such as `10GiB` and `1GiB`, or to `unlimited` to set no limi
 Reruns for an existing instance do not need them. To be asked instead, create the
 instance first with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB.
 The limits also become the defaults of Instances created later. Flags take
-precedence over the settings, and both apply on reruns too:
+precedence over the settings, and both apply on reruns too.
+
+**After setup, remove `HAKU_SEED_STORAGE_LIMIT` and
+`HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT` from `.env`.** Otherwise the next
+`docker compose up` runs the seed again, which replaces the default Storage Quotas
+chosen in setup with these.
+
+To pass flags:
 
 ```sh
 docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-default 1GiB
@@ -62,7 +69,8 @@ JMAP traffic to the loopback JMAP port using TLS.
 
 The `api` service runs the console, sign-in and the management API in one
 process. It starts after migrations, independently of Compute. Compose checks
-`/healthz`. Open `http://localhost:8090` for the console, and get in with
+`/healthz`. On a fresh install, open the setup link from `docker compose logs api` to
+[set Haku up](../../apps/api/README.md#set-up-a-fresh-install). Later, get in with
 [`haku sign-in-link`](../../apps/api/README.md#sign-in-to-the-console). Run Server
 Commands with `docker compose exec api haku <command>`. [Packaging](../../docs/architecture.md#packaging)
 describes how it behaves.
@@ -190,7 +198,8 @@ deploy/docker/test.sh
 
 [`test-console.sh`](test-console.sh) starts `api` and Compute on empty volumes and
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
-Haku up with `haku setup`, sign in with the link it prints and sign out. They check
+Haku up through the setup link in the log of `api`, sign in with
+`haku sign-in-link` and sign out. They check
 the accessibility of each page and fail on any error in the browser. It needs
 Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
 

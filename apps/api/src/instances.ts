@@ -39,7 +39,8 @@ const defaultsMissing = () =>
     detail: "Default Storage Quotas must be configured before creating an Instance",
   });
 
-const invalidDomain = (message: string) =>
+/** Refuses a Domain name in a payload's `domain`. */
+export const invalidDomain = (message: string) =>
   new HttpApiError.BadRequestProblem({
     detail: "Request validation failed",
     errors: [{ path: ["payload", "domain"], message }],

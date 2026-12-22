@@ -26,12 +26,25 @@ export const test = base.extend<{ pageErrors: string[] }>({
 
 const run = promisify(execFile);
 
-/** Runs a Server Command in the `api` container and returns what it prints to stdout. */
-export async function haku(...args: string[]) {
-  const command = ["compose", "exec", "--no-TTY", "api", "haku", ...args];
-  const { stdout } = await run("docker", command, { cwd: `${import.meta.dirname}/../../..` });
+/** The Administrator that `setup.spec.ts` creates, and their Organization. */
+export const administrator = {
+  name: "Ada Lovelace",
+  email: "ada+haku@example.test",
+  organization: "Analytical Engines",
+};
+
+async function compose(...args: string[]) {
+  const { stdout } = await run("docker", ["compose", ...args], {
+    cwd: `${import.meta.dirname}/../../..`,
+  });
   return stdout;
 }
+
+/** Runs a Server Command in the `api` container and returns what it prints to stdout. */
+export const haku = (...args: string[]) => compose("exec", "--no-TTY", "api", "haku", ...args);
+
+/** Reads the log of the `api` service. */
+export const apiLog = () => compose("logs", "--no-color", "--no-log-prefix", "api");
 
 /** Runs the accessibility check on the page as it is now. */
 export async function expectAccessible(page: Page) {

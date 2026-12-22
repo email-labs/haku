@@ -636,6 +636,8 @@ export const deploymentSettings = pgTable(
   {
     singleton: boolean("singleton").primaryKey().default(true),
     setupComplete: boolean("setup_complete").default(false).notNull(),
+    /** Hash of the current setup link's token, until setup is complete. */
+    setupTokenHash: text("setup_token_hash"),
     usersCanCreateOrganizations: boolean("users_can_create_organizations").default(true).notNull(),
     defaultStorageQuotasConfigured: boolean("default_storage_quotas_configured")
       .default(false)
