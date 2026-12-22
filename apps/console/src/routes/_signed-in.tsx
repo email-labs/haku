@@ -1,4 +1,5 @@
 /** The signed-in console. Without a session, every page in it leads to sign-in and back. */
+import { returnPath } from "@haku/contract/return-path";
 import { UnavailableError } from "@haku/sdk/errors";
 import { Button } from "@haku/ui/components/button";
 import { FieldError } from "@haku/ui/components/field";
@@ -11,7 +12,6 @@ import { useEffect } from "react";
 import { auth } from "../api";
 import { QueryState } from "../components/query-state";
 import { sessionQuery } from "../queries";
-import { returnPath } from "@haku/contract/return-path";
 
 export const Route = createFileRoute("/_signed-in")({ component: SignedInLayout });
 

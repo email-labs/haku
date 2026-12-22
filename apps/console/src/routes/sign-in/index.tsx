@@ -1,3 +1,4 @@
+import { returnPath } from "@haku/contract/return-path";
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { CopyField } from "@haku/ui/components/copy-field";
 import { Text } from "@haku/ui/components/text";
@@ -10,7 +11,6 @@ import { EmailSignIn } from "../../components/email-sign-in";
 import { GitHubRefusal, GitHubSignIn } from "../../components/github-sign-in";
 import { QueryState } from "../../components/query-state";
 import { sessionQuery, statusQuery } from "../../queries";
-import { returnPath } from "@haku/contract/return-path";
 
 export const Route = createFileRoute("/sign-in/")({
   // The key is always set: the router passes on the value from the address for one left out.
