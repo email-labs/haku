@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 
 import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
+import { Schema } from "effect";
 
 /** Playwright's `test`, which also fails when any page throws or logs an error. */
 export const test = base.extend<{ pageErrors: string[] }>({
@@ -67,6 +68,13 @@ const decodeQuotedPrintable = (text: string) =>
     .replaceAll(/=\r?\n/g, "")
     .replaceAll(/=([0-9A-F]{2})/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
 
+/** What `smtp-receiver.py` writes for each email, with the message in base64. */
+const decodeDelivery = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({ recipients: Schema.Array(Schema.String), message: Schema.String }),
+  ),
+);
+
 /** Reads the emails the test SMTP receiver accepted for an address, oldest first. */
 export async function emailsTo(address: string) {
   const directory = process.env["HAKU_SMTP_FIXTURES"] ?? "";
@@ -74,11 +82,7 @@ export async function emailsTo(address: string) {
   const deliveries = await Promise.all(
     names.map(async (name) => {
       const path = `${directory}/${name}`;
-      // `smtp-receiver.py` writes the recipients and the message in base64.
-      const delivery: { recipients: string[]; message: string } = JSON.parse(
-        await readFile(path, "utf8"),
-      );
-      return { ...delivery, at: (await stat(path)).mtimeMs };
+      return { ...decodeDelivery(await readFile(path, "utf8")), at: (await stat(path)).mtimeMs };
     }),
   );
   return deliveries

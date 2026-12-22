@@ -35,11 +35,22 @@ const sql = (query: string) => {
   const result = Bun.spawnSync(["psql", url, "-v", "ON_ERROR_STOP=1", "-c", query]);
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 };
-const run = (...args: string[]) => {
-  const result = Bun.spawnSync([process.execPath, "src/haku.ts", "sending", ...args], {
-    env: process.env,
-  });
-  return { output: result.stdout.toString() + result.stderr.toString(), code: result.exitCode };
+// Each run is a process of its own, so a test that needs several starts them together.
+const run = async (...args: string[]) => {
+  const command = Bun.spawn(
+    [process.execPath, `${import.meta.dir}/../src/haku.ts`, "sending", ...args],
+    {
+      env: process.env,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(command.stdout).text(),
+    new Response(command.stderr).text(),
+    command.exited,
+  ]);
+  return { output: stdout + stderr, code };
 };
 const records = (output: string) =>
   output
@@ -63,16 +74,21 @@ afterAll(() =>
     `DELETE FROM jobs WHERE instance_id = '${instance}'; DELETE FROM instance_outbox_flags WHERE instance_id = '${instance}'; DELETE FROM instances WHERE id = '${instance}'; DELETE FROM organizations WHERE id = '${organization}';`,
   ),
 );
-test("queue and inspection classify and redact registry jobs", () => {
-  const queue = run("queue");
+test("queue and inspection classify and redact registry jobs", async () => {
+  const inspectAll = (...ids: string[]) => Promise.all(ids.map((id) => run("inspect", id)));
+  const [queue, found, [completed], missing] = await Promise.all([
+    run("queue"),
+    inspectAll(submission, stalled),
+    inspectAll(succeeded),
+    inspectAll(JobId.make(), SubmissionId.make(), instance, "not-an-id"),
+  ]);
   expect(queue.code).toBe(0);
   expect(queue.output).not.toContain(address);
   const entries = records(queue.output);
   expect(entries.find((entry) => entry.job_id === stalled).state).toBe("stalled");
   expect(entries.find((entry) => entry.job_id === failed).state).toBe("failed");
   expect(entries.find((entry) => entry.job_id === succeeded)).toBeUndefined();
-  for (const id of [submission, stalled]) {
-    const result = run("inspect", id);
+  for (const result of found) {
     expect(result.code).toBe(0);
     expect(result.output).not.toContain(address);
     expect(result.output).not.toContain("other@");
@@ -86,17 +102,16 @@ test("queue and inspection classify and redact registry jobs", () => {
       smtp_reply_summary: "550 <[redacted]> rejected",
     });
   }
-  const oldSucceeded = records(run("inspect", succeeded).output)[0];
+  const oldSucceeded = records(completed?.output ?? "")[0];
   expect(oldSucceeded.state).toBe("completed");
   expect(oldSucceeded.outcomes[0].destination_domain).toBeNull();
-  for (const unknown of [JobId.make(), SubmissionId.make(), instance, "not-an-id"]) {
-    const missing = run("inspect", unknown);
-    expect(missing.code).toBe(1);
-    expect(missing.output).toContain("No sending Job found");
+  for (const { code, output } of missing) {
+    expect(code).toBe(1);
+    expect(output).toContain("No sending Job found");
   }
 });
-test("status summarizes the instance queue and flag", () => {
-  const result = run("status");
+test("status summarizes the instance queue and flag", async () => {
+  const result = await run("status");
   expect(result.code).toBe(0);
   expect(result.output).not.toContain(address);
   const summary = records(result.output).find((row) => row.instance_id === instance);
