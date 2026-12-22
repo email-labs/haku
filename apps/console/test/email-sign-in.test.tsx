@@ -47,6 +47,8 @@ function open(
   return { requests, router };
 }
 
+const command = () =>
+  screen.findByRole<HTMLInputElement>("textbox", { name: "Docker Compose command" });
 const field = () => screen.findByRole<HTMLInputElement>("textbox", { name: "Email" });
 
 async function ask(email: string) {
@@ -58,6 +60,28 @@ test("without a sign-in method there is no form, and sign-in says so", async () 
   open("/sign-in", { signInMethods: [] });
   await screen.findByText("No sign-in method is configured on this server.");
   expect(screen.queryByRole("textbox", { name: "Email" })).toBeNull();
+  expect((await command()).value).toBe("docker compose exec api haku sign-in-link <email>");
+});
+
+test("the command for the server is shown only while no sign-in method is on", async () => {
+  for (const signInMethods of [["email"], ["github"], ["email", "github"]]) {
+    open("/sign-in", { signInMethods });
+    await screen.findAllByRole("button", { name: /Email me a link|Continue with GitHub/ });
+    expect(screen.queryByRole("textbox", { name: "Docker Compose command" })).toBeNull();
+    expect(screen.queryByText(/haku sign-in-link/)).toBeNull();
+    cleanup();
+  }
+});
+
+test("the command has the address of a link that no longer works, unless a shell could run it", async () => {
+  for (const [email, argument] of [
+    ["ada+haku@example.test", "ada+haku@example.test"],
+    ["$(id)@example.test", "<email>"],
+  ] as const) {
+    open(`/sign-in/link#token=used&email=${encodeURIComponent(email)}`, { signInMethods: [] });
+    expect((await command()).value).toBe(`docker compose exec api haku sign-in-link ${argument}`);
+    cleanup();
+  }
 });
 
 test("a link that no longer works keeps its address and return path for the next one", async () => {
@@ -95,6 +119,13 @@ test("a malformed address is marked beside its field and not sent", async () => 
   expect((await field()).getAttribute("aria-invalid")).toBe("true");
   expect(document.activeElement).toBe(await field());
   expect(requests).toHaveLength(1);
+});
+
+test("a complete address that no User can have is refused with the reason", async () => {
+  const { requests } = open("/sign-in");
+  await ask("a&b@example.test");
+  await screen.findByText(/only unaccented letters, digits/);
+  expect(requests).toEqual([]);
 });
 
 test("too many requests and a failure each say what to do", async () => {

@@ -50,7 +50,7 @@ test("GitHub is offered only when it is on, and is the main action when alone", 
   cleanup();
 
   open("/sign-in", ["email"]);
-  await screen.findByRole("textbox", { name: "Docker Compose command" });
+  await screen.findByRole("textbox", { name: "Email" });
   expect(screen.queryByRole("button", { name: "Continue with GitHub" })).toBeNull();
 });
 

@@ -96,7 +96,8 @@ export const resolveSetupAnswers = Effect.fn("resolveSetupAnswers")(function* (i
   const email = yield* textAnswer(input, {
     option: "email",
     question: "Your email address",
-    expected: "an email address",
+    expected:
+      "an email address such as ada@example.com, with only unaccented letters, digits and . _ ' + - before the @",
     schema: administrator.fields.email,
   });
   const organization = yield* textAnswer(input, {

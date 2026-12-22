@@ -9,9 +9,9 @@ import { Schema } from "effect";
 import { type SubmitEvent, useRef, useState } from "react";
 
 import { management } from "../api";
-import { TextField } from "../setup/fields";
+import { isUserEmail, userEmailMistake } from "../user-email";
+import { TextField } from "./text-field";
 
-const isAddress = Schema.is(signInLinkRequest.fields.email);
 const canCarry = Schema.is(signInLinkRequest.fields.returnTo);
 
 /**
@@ -45,7 +45,7 @@ export function EmailSignIn({
         if (link.isPending) {
           return;
         }
-        const valid = isAddress(address);
+        const valid = isUserEmail(address);
         setRefused(!valid);
         if (valid) {
           link.mutate(address);
@@ -61,7 +61,7 @@ export function EmailSignIn({
         type="email"
         autoComplete="email"
         value={address}
-        error={refused ? "Enter a full email address, such as ada@example.com." : undefined}
+        error={refused ? userEmailMistake : undefined}
         onChange={setAddress}
       />
       <Button type="submit" className="self-start" focusableWhenDisabled disabled={link.isPending}>

@@ -4,6 +4,8 @@ import type { RequestIssue } from "@haku/sdk/errors";
 import type { SetupAnswers } from "@haku/sdk/management";
 import { Schema } from "effect";
 
+import { isUserEmail, userEmailMistake } from "../user-email";
+
 /** A storage limit as typed. The size is kept while the limit is off. */
 export type Limit = { readonly unlimited: boolean; readonly gigabytes: string };
 
@@ -18,6 +20,7 @@ export type Answers = {
   readonly domain: string;
 };
 
+/** One of the answers, which has a field of its own. */
 export type FieldName = keyof Answers;
 
 /** What is wrong with each field that has a mistake in it. */
@@ -74,8 +77,8 @@ const rules: {
   },
   email: {
     path: "administrator.email",
-    accepts: (answers) => Schema.is(administrator.fields.email)(answers.administrator.email),
-    mistake: "Enter a full email address, such as ada@example.com.",
+    accepts: (answers) => isUserEmail(answers.administrator.email),
+    mistake: userEmailMistake,
   },
   organization: {
     path: "organizationName",

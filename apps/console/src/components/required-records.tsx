@@ -9,6 +9,7 @@ import { Text } from "@haku/ui/components/text";
 import { useId } from "react";
 
 import type { useRecordChecks } from "../queries";
+import { WhatToTry } from "./what-to-try";
 
 type Purpose = RequiredRecord["purpose"];
 type Result = NonNullable<RequiredRecord["check"]>["result"];
@@ -167,9 +168,11 @@ function ChecksFailed({ error }: { readonly error: Error }) {
     <Alert variant="destructive">
       <AlertTitle>The records could not be checked</AlertTitle>
       <AlertDescription>
-        {error instanceof ConflictError
-          ? "This domain is already in use on this server."
-          : "Check your connection and that the api and compute services are running, then try again."}
+        {error instanceof ConflictError ? (
+          "This domain is already in use on this server."
+        ) : (
+          <WhatToTry />
+        )}
       </AlertDescription>
     </Alert>
   );
