@@ -30,7 +30,8 @@ const findUser = Effect.fn("findUserByEmail")(function* (email: string) {
  * Issues a Sign-in Link to the console at `origin`, or fails with `UnknownUser`. Earlier links
  * stay valid. The URL carries the token and the address in its fragment, which browsers never
  * send, so neither reaches the log of a server or proxy. Never log it. `returnTo` is where the
- * console goes after signing in, or `undefined` for its home. The console checks it when used.
+ * console goes after signing in, or `undefined` for its home. The console checks it again when
+ * used, because anyone can write a link.
  */
 export const issueSignInLink = Effect.fn("issueSignInLink")(function* ({
   email,

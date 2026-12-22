@@ -438,7 +438,7 @@
             }
           }
         },
-        "description": "Emails a Sign-in Link to a User. The answer is the same for every address and comes before anyone is looked up, so it never says who has an account. `NotFound` when the deployment sends no email. Only the console's own origin may call it.",
+        "description": "Emails a Sign-in Link to a User. The answer is the same for every address and comes before anyone is looked up, so it never says who has an account. A `returnTo` that is not a path on the console's own origin is a `BadRequest`. `NotFound` when the deployment sends no email. Only the console's own origin may call it.",
         "requestBody": {
           "content": {
             "application/json": {

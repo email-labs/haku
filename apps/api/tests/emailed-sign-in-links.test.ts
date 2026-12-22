@@ -108,6 +108,32 @@ describe("asking for a Sign-in Link by email", () => {
     }
   });
 
+  test("refuses a return path that leads elsewhere, whoever's address it is for", async () => {
+    const user = await api.createUser();
+    for (const returnTo of [
+      "https://evil.test/",
+      "//evil.test/",
+      "/\\evil.test/",
+      "/\t/evil.test/",
+      "/.//evil.test/",
+      "//haku.invalid/",
+      "javascript:alert(1)",
+      "domains",
+      "",
+    ]) {
+      const answers = await Promise.all(
+        [user.email, anyone()].map(async (email) => {
+          const response = await askFor({ email, returnTo });
+          return { status: response.status, body: await response.text() };
+        }),
+      );
+      expect([returnTo, answers[0]?.status]).toEqual([returnTo, 400]);
+      expect(answers[1]).toEqual(answers[0]);
+    }
+    await Bun.sleep(100);
+    expect(sent).toEqual([]);
+  });
+
   test("is refused from another origin, for a malformed address and while email is off", async () => {
     const { email } = await api.createUser();
     await expectProblem(
