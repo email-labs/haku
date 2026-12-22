@@ -6,21 +6,25 @@ import { Navigate, createFileRoute, useLocation, useRouter } from "@tanstack/rea
 import { useEffect } from "react";
 
 import { CenteredPage } from "../../components/centered-page";
+import { GitHubRefusal, GitHubSignIn } from "../../components/github-sign-in";
 import { QueryState } from "../../components/query-state";
 import { sessionQuery, statusQuery } from "../../queries";
 import { returnPath } from "../../return-path";
 
 export const Route = createFileRoute("/sign-in/")({
   // The key is always set: the router passes on the value from the address for one left out.
-  validateSearch: (search: Record<string, unknown>): { returnTo?: string | undefined } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { returnTo?: string | undefined; error?: string | undefined } => ({
     returnTo: returnPath(search["returnTo"]),
+    error: typeof search["error"] === "string" ? search["error"] : undefined,
   }),
   head: () => ({ meta: [{ title: "Sign in | Haku console" }] }),
   component: SignInPage,
 });
 
 function SignInPage() {
-  const { returnTo = "/" } = Route.useSearch();
+  const { returnTo = "/", error } = Route.useSearch();
   const refusedLink = useLocation({ select: ({ state }) => state.refusedLink });
   const session = useQuery(sessionQuery);
   const status = useQuery(statusQuery);
@@ -44,12 +48,16 @@ function SignInPage() {
           </AlertDescription>
         </Alert>
       )}
+      {error !== undefined && <GitHubRefusal error={error} />}
       {status.data === undefined ? (
         <QueryState query={status} />
       ) : (
         <>
           {status.data.signInMethods.length === 0 && (
             <Text>No sign-in method is configured on this server.</Text>
+          )}
+          {status.data.signInMethods.includes("github") && (
+            <GitHubSignIn returnTo={returnTo} isMain={status.data.signInMethods.length === 1} />
           )}
           <ServerCommand email={refusedLink?.email} />
         </>

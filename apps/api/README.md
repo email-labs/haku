@@ -157,6 +157,9 @@ unknown address is refused. The URL starts with `HAKU_PUBLIC_URL`, or with
 `http://localhost:<HAKU_CONSOLE_PORT>` when that is unset. Whoever has the URL can
 sign in with it, so treat it as a password.
 
+A User can also [sign in with GitHub](../../deploy/docker/README.md#github-sign-in)
+when the deployment has it configured.
+
 ## Claim and check a Domain
 
 Use the Platform Registry URL, Compute URL and control-plane secret from the
@@ -320,8 +323,9 @@ A signed-in User manages API Keys through Better Auth, never with a key:
 | `GET /api/auth/api-key/list` | None. Each key carries its `configId` |
 | `POST /api/auth/api-key/delete` | `keyId`, and `configId` for a `user-full` key |
 
-Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
-served. Nobody can sign up.
+Besides these, only `GET /api/auth/get-session`, `POST /api/auth/sign-out` and the
+two routes of GitHub sign-in, `POST /api/auth/sign-in/social` and
+`GET /api/auth/callback/github`, are served. Nobody can sign up.
 
 Five operations need neither a session nor a key:
 

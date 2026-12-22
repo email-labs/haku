@@ -63,7 +63,7 @@ An Effect keeps its services, interruption and typed errors only while it stays 
 - the management API server's `error` callback, which logs a failure that escaped the handlers,
 - the developer CLI's entry point,
 - the Server Commands' runner (which also runs registry migrations and `seed`),
-- the adapter that mounts Better Auth as a request handler, which also logs the failures Better Auth reports,
+- the adapter that mounts Better Auth as a request handler, which also logs the failures Better Auth reports and reads the GitHub account of a User who signs in with one,
 - the database client that lets Better Auth write in a registry transaction, which runs each of its queries with that transaction's services,
 - the SDK's public client factory, which builds its endpoint methods synchronously,
 - the Promise methods of the SDK's public client and the API's billing client.

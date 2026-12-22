@@ -2,7 +2,7 @@
 
 import { domainNamePattern, mailAccountAddress } from "@haku/contract/mail-accounts";
 import { InstanceId } from "@haku/id";
-import { Config, Data, Effect, Schema } from "effect";
+import { Config, Data, Effect, Option, Schema } from "effect";
 
 class InvalidSetting extends Data.TaggedError("InvalidSetting")<{
   message: string;
@@ -168,7 +168,7 @@ export const consoleSettings = Effect.gen(function* () {
     );
   const port = yield* consolePort(bind);
   const hostname = yield* setting("HAKU_EDGE_HOSTNAME", domainName);
-  return { bind, smtp, from, clientId, clientSecret, port, hostname };
+  return { bind, smtp, from, github: Option.all({ clientId, clientSecret }), port, hostname };
 });
 
 /** Token of the billing integration, which alone may set a billing-managed Instance limit. */

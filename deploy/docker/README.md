@@ -84,7 +84,7 @@ describes how it behaves.
 | `HAKU_PUBLIC_URL` | Optional; request origin for HTTP requests, `http://localhost:<port>` for links built without a request | Origin of the console (`http://` or `https://`, no path or credentials), used in the setup link, Sign-in Links and Better Auth's base URL | Restart `api` |
 | `HAKU_SMTP_URL` | Optional; Transactional Email is off when unset | `smtp://` or `smtps://` URL of the server that sends Sign-in Links, with its credentials. Needs `HAKU_SMTP_FROM` | Restart `api` |
 | `HAKU_SMTP_FROM` | Optional; set with `HAKU_SMTP_URL` | Sender address of Transactional Email, with an optional display name (for example, `Haku <noreply@example.com>`) | Restart `api` |
-| `HAKU_GITHUB_CLIENT_ID` | Optional; GitHub sign-in is off when unset | Client ID of the GitHub OAuth app. Needs `HAKU_GITHUB_CLIENT_SECRET` | Restart `api` |
+| `HAKU_GITHUB_CLIENT_ID` | Optional; GitHub sign-in is off when unset | Client ID of the [GitHub OAuth app](#github-sign-in). Needs `HAKU_GITHUB_CLIENT_SECRET` | Restart `api` |
 | `HAKU_GITHUB_CLIENT_SECRET` | Optional; set with `HAKU_GITHUB_CLIENT_ID` | Client secret of the GitHub OAuth app | Restart `api` |
 | `HAKU_BILLING_SECRET` | Optional (Haku Cloud only; billing requests are refused when unset) | Bearer secret for billing-managed Instance limits. 64 hexadecimal digits from `openssl rand -hex 32`, different from `HAKU_CONTROL_PLANE_SECRET` and `HAKU_AUTH_SECRET` | Restart `api` |
 
@@ -112,6 +112,19 @@ docker compose exec api haku setup
 docker compose exec api haku setup-link
 docker compose exec api haku sign-in-link <email>
 ```
+
+### GitHub sign-in
+
+Users who already exist can sign in with GitHub. Create an
+[OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+whose authorization callback URL is the console's origin followed by
+`/api/auth/callback/github`, such as
+`https://console.example.com/api/auth/callback/github`. Set
+`HAKU_GITHUB_CLIENT_ID` and `HAKU_GITHUB_CLIENT_SECRET` to its client ID and
+secret, and set `HAKU_PUBLIC_URL` when a proxy terminates TLS, because GitHub
+refuses a callback that differs. `api` needs outbound HTTPS to `github.com` and
+`api.github.com`. [GitHub sign-in](../../docs/architecture.md#github-sign-in) says
+which GitHub accounts it accepts.
 
 ## Prebuilt Edge and Compute
 
@@ -200,7 +213,8 @@ deploy/docker/test.sh
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
 Haku up through the setup link in the log of `api`, publish the Domain's records
 through the DNS fixture and see it admitted, sign in with `haku sign-in-link` and
-sign out. They check the accessibility of each page and fail on any error in the browser. It needs
+sign out. They also leave for GitHub and come back refused, without contacting it.
+They check the accessibility of each page and fail on any error in the browser. It needs
 Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
 
 ```sh

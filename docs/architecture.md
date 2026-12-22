@@ -114,6 +114,14 @@ Users sign in to the console with a **Sign-in Link**. It is either emailed as **
 - **After sign-in:** an emailed link returns to the same-origin relative path it was requested from, and an issued link to the console home. A signed-out visitor to any console page goes to sign-in, whose tab returns to that page once the browser has a session, also when the link was opened in another tab. A return path is used only if it is a path on the console's origin. Confirming replaces the browser's current session and leaves the User's other sessions alone.
 - **Tests:** end-to-end tests sign in with `haku sign-in-link`, so they need no SMTP server.
 
+### GitHub sign-in
+
+When the deployment has a GitHub OAuth app, the sign-in page also offers GitHub. It signs in a User who already exists and never creates one.
+
+- **Finding the User:** the API reads every email address of the GitHub account and keeps those GitHub has verified. If exactly one User has one of them, that User signs in and the GitHub account is linked to them. No match, or more than one, is refused.
+- **Later sign-ins:** the link decides, by the GitHub account's ID, so changing an address on GitHub neither locks the User out nor moves the account to someone else. GitHub's access token is used once and not stored.
+- **Returning:** GitHub leads back to the sign-in page, never to another address, and the page goes on to the return path under the same rule as after a Sign-in Link. A refusal keeps the return path and says why. Signing in replaces the browser's current session and leaves the User's other sessions alone.
+
 ### Organizations and authorization
 
 Organizations, their owners and their sessions come from the Better Auth organization plugin ([ADR 0018](adr/0018-administrator-owns-every-organization.md)). An Organization's owners are the User it belongs to—the User who created it, or the User the Administrator created it for—and, on Self-hosted Haku, the Administrator. In the plugin's tables, each owner is a `memberships` row whose role is `owner`; Haku has no other members or roles, and `instances.organization_id` references `organizations.id`.

@@ -234,6 +234,9 @@ describe("a read key cannot obtain more access", () => {
 const servedRoutes = [
   "/get-session",
   "/sign-out",
+  // Signing in with GitHub, which `github-sign-in.test.ts` covers.
+  "/sign-in/social",
+  "/callback/:id",
   "/api-key/create",
   "/api-key/list",
   "/api-key/delete",
@@ -274,8 +277,6 @@ describe("Better Auth's other routes", () => {
       "/sign-up%2Femail",
       "/get-session/../sign-up/email",
       "/sign-in/email",
-      "/sign-in/social",
-      "/callback/github",
     ]) {
       for (const credentials of [{}, { origin }, session]) {
         await expectProblem(await auth(path, credentials, body), 404, "not-found");
@@ -285,6 +286,12 @@ describe("Better Auth's other routes", () => {
       Registry.use((registry) => registry.select().from(users).where(eq(users.email, email))),
     );
     expect(found).toEqual([]);
+  });
+
+  test("GitHub signs nobody in unless it is configured", async () => {
+    const body = { provider: "github", callbackURL: "/sign-in", errorCallbackURL: "/sign-in" };
+    expect((await auth("/sign-in/social", { origin }, body)).status).toBe(404);
+    await expectProblem(await auth("/callback/google", {}), 404, "not-found");
   });
 
   test("a body over the server's limit is refused", async () => {

@@ -35,6 +35,7 @@ import {
 
 import { promiseRegistry, Registry, transactionRegistry } from "./database";
 import { operationFailed } from "./failures";
+import { type GitHubApp, gitHubSignIn } from "./github";
 import * as tables from "./schema";
 
 /** Better Auth could not complete an operation. */
@@ -50,6 +51,8 @@ const basePath = "/api/auth";
 const routes = [
   ["GET", "/get-session"],
   ["POST", "/sign-out"],
+  ["POST", "/sign-in/social"],
+  ["GET", "/callback/github"],
   ["POST", "/api-key/create"],
   ["GET", "/api-key/list"],
   ["POST", "/api-key/delete"],
@@ -225,6 +228,7 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
   registryUrl,
   secret,
   publicUrl,
+  github,
 }: AuthSettings) {
   const database = yield* promiseRegistry(registryUrl);
   const run = Effect.runForkWith(yield* Effect.context<never>());
@@ -281,6 +285,7 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
     plugins: [
       organizations,
       startedSessions,
+      ...(Option.isSome(github) ? [yield* gitHubSignIn(github.value, database)] : []),
       apiKey(
         [...userKeyAccess.keys()].map((configId) => ({
           configId,
@@ -300,6 +305,8 @@ export type AuthSettings = {
   readonly registryUrl: Redacted.Redacted<string>;
   readonly secret: Redacted.Redacted<string>;
   readonly publicUrl: Option.Option<URL>;
+  /** Without it, nobody signs in with GitHub. */
+  readonly github: Option.Option<GitHubApp>;
 };
 
 /** The deployment's Better Auth instance. */

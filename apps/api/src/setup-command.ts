@@ -150,6 +150,7 @@ export const setupCommand = (argv: readonly string[]) =>
       registryUrl: url,
       secret: yield* authSecretSetting,
       publicUrl: Option.some(publicUrl),
+      github: Option.none(),
     });
     yield* Effect.gen(function* () {
       // Checked before asking, so nobody answers every question for nothing.
