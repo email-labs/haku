@@ -40,7 +40,9 @@ const tokenIn = (url: URL) => new URLSearchParams(url.hash.slice(1)).get("token"
 const issue = async (email: string) =>
   tokenIn(
     await api.runtime.runPromise(
-      issueSignInLink({ email, origin: new URL(origin) }).pipe(Effect.map(({ url }) => url)),
+      issueSignInLink({ email, origin: new URL(origin), returnTo: undefined }).pipe(
+        Effect.map(({ url }) => url),
+      ),
     ),
   );
 

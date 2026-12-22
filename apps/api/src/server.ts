@@ -20,6 +20,7 @@ import {
   registryUrl,
 } from "./config";
 import { registryLayer } from "./database";
+import { smtpMailer } from "./mailer";
 import { managementApi, requestIdHeader } from "./management-api";
 import { issueSetupLink } from "./setup";
 
@@ -98,6 +99,7 @@ await runCommand(
         ...(Option.isSome(email) ? (["email"] as const) : []),
         ...(Option.isSome(github) ? (["github"] as const) : []),
       ],
+      emailedLinks: Option.map(email, (settings) => ({ send: smtpMailer(settings), origin })),
     });
     yield* Effect.tryPromise({
       try: app.ready,

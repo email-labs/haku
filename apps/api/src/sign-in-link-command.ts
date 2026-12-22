@@ -17,7 +17,7 @@ class SignInLinkFailed extends Data.TaggedError("SignInLinkFailed")<{
  * else goes to stderr.
  */
 export const printSignInLink = Effect.fn("printSignInLink")(function* (email: string, origin: URL) {
-  const { url, expiresAt } = yield* issueSignInLink({ email, origin });
+  const { url, expiresAt } = yield* issueSignInLink({ email, origin, returnTo: undefined });
   process.stdout.write(`${url.href}\n`);
   process.stderr.write(`Expires ${DateTime.formatIso(expiresAt)}\n`);
 });

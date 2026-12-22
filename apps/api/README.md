@@ -157,8 +157,9 @@ unknown address is refused. The URL starts with `HAKU_PUBLIC_URL`, or with
 `http://localhost:<HAKU_CONSOLE_PORT>` when that is unset. Whoever has the URL can
 sign in with it, so treat it as a password.
 
-A User can also [sign in with GitHub](../../deploy/docker/README.md#github-sign-in)
-when the deployment has it configured.
+A User can also [ask for a link by email](../../deploy/docker/README.md#sign-in-links-by-email)
+or [sign in with GitHub](../../deploy/docker/README.md#github-sign-in)
+when the deployment has them configured.
 
 ## Claim and check a Domain
 
@@ -328,13 +329,14 @@ Besides these, only `GET /api/auth/get-session`, `POST /api/auth/sign-out` and t
 two routes of GitHub sign-in, `POST /api/auth/sign-in/social` and
 `GET /api/auth/callback/github`, are served. Nobody can sign up.
 
-Five operations need neither a session nor a key:
+Six operations need neither a session nor a key:
 
 | Route | Result |
 | --- | --- |
 | `GET /v1/status` | `setupComplete`, and the `signInMethods` that are on: `email`, `github`, both or none |
 | `POST /v1/setup/lookups` with a setup link's `token` | `204` while the link works, and it still works afterwards |
 | `POST /v1/setup` with the `token`, `administrator` (`name` and `email`), `organizationName`, `instanceLimitBytes`, `mailAccountDefaultBytes` and `domain` | Sets Haku up, sets the Administrator's session cookie and returns the Instance. Only from the console's own origin |
+| `POST /v1/sign-in-links/requests` with an `email` and, optionally, a `returnTo` path | `202` for every address, and an email if it is a User's. Only from the console's own origin. `404` when email is off, `429` over the [limits](../../deploy/docker/README.md#sign-in-links-by-email) |
 | `POST /v1/sign-in-links/lookups` with a link's `token` | The `name` and `email` of its User. The link stays unspent |
 | `POST /v1/sign-in-links/redemptions` with a link's `token` | Spends the link and sets the session cookie. Only from the console's own origin |
 

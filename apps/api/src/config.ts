@@ -132,7 +132,7 @@ const consolePort = (bind: URL) =>
     Effect.mapError((cause) => invalid("HAKU_CONSOLE_PORT", cause)),
   );
 
-/** The console's origin in links built without a request to take it from. */
+/** The console's origin in links, which never take it from a request: its sender chooses that. */
 export const consoleOrigin = Effect.gen(function* () {
   const publicUrl = yield* publicUrlSetting;
   return publicUrl._tag === "Some"

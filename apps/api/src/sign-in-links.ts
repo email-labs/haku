@@ -1,16 +1,11 @@
-/** Issues, reads and redeems Sign-in Links, which only ever sign in a User who already exists. */
+/** Issues and reads Sign-in Links, which only ever sign in a User who already exists. */
 
-import { managementApi } from "@haku/contract/management-api";
 import { NotFound } from "@haku/contract/problems";
 import { eq } from "drizzle-orm";
-import { Data, DateTime, Effect, type Option, Schema } from "effect";
-import { HttpServerRequest } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { Data, DateTime, Effect, Schema } from "effect";
 
-import { callAuth, createSignInLink, signInLinkLifetime, spendSignInLink } from "./auth";
-import { requireSameOrigin } from "./caller";
+import { callAuth, createSignInLink, signInLinkLifetime } from "./auth";
 import { Registry } from "./database";
-import { operationFailed } from "./failures";
 import { hashLinkToken } from "./link-tokens";
 import { users } from "./schema";
 
@@ -34,14 +29,17 @@ const findUser = Effect.fn("findUserByEmail")(function* (email: string) {
 /**
  * Issues a Sign-in Link to the console at `origin`, or fails with `UnknownUser`. Earlier links
  * stay valid. The URL carries the token and the address in its fragment, which browsers never
- * send, so neither reaches the log of a server or proxy. Never log it.
+ * send, so neither reaches the log of a server or proxy. Never log it. `returnTo` is where the
+ * console goes after signing in, or `undefined` for its home. The console checks it when used.
  */
 export const issueSignInLink = Effect.fn("issueSignInLink")(function* ({
   email,
   origin,
+  returnTo,
 }: {
   readonly email: string;
   readonly origin: URL;
+  readonly returnTo: string | undefined;
 }) {
   const user = yield* findUser(email);
   if (user === undefined) {
@@ -54,15 +52,20 @@ export const issueSignInLink = Effect.fn("issueSignInLink")(function* ({
     Effect.annotateLogs({ event: "sign_in_link_issued", user_id: user.id }),
   );
   const url = new URL("/sign-in/link", origin);
-  url.hash = new URLSearchParams({ token, email: user.email }).toString();
-  return { url, expiresAt };
+  url.hash = new URLSearchParams({
+    token,
+    ...(returnTo === undefined ? {} : { returnTo }),
+    // Last, because it ends in a letter: mail apps leave some characters out of a link's end.
+    email: user.email,
+  }).toString();
+  return { url, expiresAt, user };
 });
 
 /**
  * Reads whose link a token belongs to without spending it, or fails with `NotFound`. The plugin
  * cannot do this, so it reads what the plugin stored.
  */
-const lookUpSignInLink = Effect.fn("lookUpSignInLink")(function* (token: string) {
+export const lookUpSignInLink = Effect.fn("lookUpSignInLink")(function* (token: string) {
   const identifier = `magic-link:${yield* hashLinkToken(token)}`;
   const stored = yield* callAuth(async ({ $context }) =>
     (await $context).internalAdapter.findVerificationValue(identifier),
@@ -78,29 +81,3 @@ const lookUpSignInLink = Effect.fn("lookUpSignInLink")(function* (token: string)
   }
   return { name: user.name, email: user.email };
 });
-
-/** Serves the Sign-in Links group. `publicUrl` is the origin a link may be redeemed from. */
-export const signInLinkHandlers = (publicUrl: Option.Option<URL>) =>
-  HttpApiBuilder.group(managementApi, "signInLinks", (handlers) =>
-    handlers
-      .handle("lookUp", ({ payload }) =>
-        lookUpSignInLink(payload.token).pipe(
-          Effect.catchTags({
-            AuthFailed: operationFailed,
-            EffectDrizzleQueryError: operationFailed,
-            SchemaError: operationFailed,
-          }),
-        ),
-      )
-      .handle("redeem", ({ payload }) =>
-        Effect.gen(function* () {
-          const request = yield* Effect.orDie(
-            HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest),
-          );
-          yield* requireSameOrigin(request, publicUrl);
-          if (!(yield* spendSignInLink(payload.token, request))) {
-            return yield* new NotFound();
-          }
-        }).pipe(Effect.catchTag("AuthFailed", operationFailed)),
-      ),
-  );

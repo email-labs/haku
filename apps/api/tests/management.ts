@@ -78,11 +78,13 @@ export async function startManagementApi({
   publicUrl = Option.none(),
   signInMethods = [],
   github = Option.none(),
+  emailedLinks = Option.none(),
 }: {
   readonly computeUrl?: URL;
   readonly billingSecret?: Option.Option<Redacted.Redacted<string>>;
   readonly publicUrl?: Option.Option<URL>;
   readonly signInMethods?: Parameters<typeof managementApi>[0]["signInMethods"];
+  readonly emailedLinks?: Parameters<typeof managementApi>[0]["emailedLinks"];
   readonly github?: Parameters<typeof authLayer>[0]["github"];
 } = {}) {
   const url = await Effect.runPromise(registryUrl);
@@ -100,6 +102,7 @@ export async function startManagementApi({
     publicUrl,
     billingSecret,
     signInMethods,
+    emailedLinks,
   });
   await app.ready();
   const madeUsers: UserId[] = [];

@@ -29,11 +29,12 @@ import { authorizeCallers } from "./caller";
 import type { ComputeConfig } from "./compute";
 import type { Registry } from "./database";
 import { domainHandlers, domainsLayer } from "./domains";
+import type { EmailedLinks } from "./emailed-sign-in-links";
 import { instanceHandlers } from "./instances";
 import { mailAccountHandlers } from "./mail-accounts";
 import { organizationHandlers } from "./organizations";
 import { setupHandlers } from "./setup-http";
-import { signInLinkHandlers } from "./sign-in-links";
+import { signInLinkHandlers } from "./sign-in-links-http";
 import { type SignInMethod, statusHandlers } from "./status";
 import { storageQuotaHandlers } from "./storage-quotas";
 
@@ -133,6 +134,7 @@ export function managementApi<E, AuthE>({
   publicUrl,
   billingSecret,
   signInMethods,
+  emailedLinks,
 }: {
   readonly compute: ComputeConfig;
   readonly registry: Layer.Layer<Registry, E>;
@@ -140,6 +142,7 @@ export function managementApi<E, AuthE>({
   readonly publicUrl: Option.Option<URL>;
   readonly billingSecret: Option.Option<Redacted.Redacted<string>>;
   readonly signInMethods: readonly SignInMethod[];
+  readonly emailedLinks: Option.Option<EmailedLinks>;
 }) {
   const routes = Layer.mergeAll(
     HttpApiBuilder.layer(contract, { openapiPath: "/openapi.json" }).pipe(
@@ -147,7 +150,7 @@ export function managementApi<E, AuthE>({
         Layer.mergeAll(
           statusHandlers(signInMethods),
           setupHandlers(compute, publicUrl),
-          signInLinkHandlers(publicUrl),
+          signInLinkHandlers(publicUrl, emailedLinks),
           organizationHandlers,
           instanceHandlers(compute),
           domainHandlers,
