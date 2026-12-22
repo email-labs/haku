@@ -1,2 +1,7 @@
 @import "@haku/ui/globals.css";
 @source "../**/*.{ts,tsx,mdx}";
+
+/* Setup's steps beside the current one. */
+@utility grid-cols-rail {
+  grid-template-columns: 14rem 1fr;
+}

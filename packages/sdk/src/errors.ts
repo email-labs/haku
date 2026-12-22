@@ -4,9 +4,20 @@ import { Effect } from "effect";
 
 import { requestTimeout } from "./management-transport";
 
-/** The request was malformed or named a value the API refuses. */
+/** A value the API refused, by where the request holds it, such as `["payload", "domain"]`. */
+export type RequestIssue = {
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+};
+
+/** The request was malformed or named a value the API refuses. `issues` names each such value. */
 export class BadRequestError extends Error {
   override readonly name = "BadRequestError";
+  readonly issues: readonly RequestIssue[];
+  constructor(message: string, issues: readonly RequestIssue[] = []) {
+    super(message);
+    this.issues = issues;
+  }
 }
 
 /** The API Key or session was missing or not accepted. */
@@ -85,6 +96,7 @@ export type ClientFailure = {
     | "InternalServerErrorProblem"
     | "SchemaError";
   readonly detail?: unknown;
+  readonly errors?: readonly RequestIssue[];
   readonly existingId?: unknown;
   readonly message?: unknown;
 };
@@ -93,7 +105,7 @@ export type ClientFailure = {
 function rejection(failure: ClientFailure): Error {
   switch (failure._tag) {
     case "BadRequestProblem":
-      return new BadRequestError("The request was refused as malformed");
+      return new BadRequestError("The request was refused as malformed", failure.errors);
     case "Unauthorized":
       return new UnauthorizedError("The credentials were missing or not accepted");
     case "Forbidden":

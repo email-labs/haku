@@ -1,29 +1,17 @@
 import { expect, type Page } from "@playwright/test";
 
-import { expectAccessible, haku, test } from "./install";
+import { administrator, expectAccessible, haku, test } from "./install";
 
-const email = "ada+haku@example.test";
+const { email } = administrator;
 
 const signIn = (page: Page) => page.getByRole("button", { name: "Sign in" }).click();
-const home = (page: Page) => page.getByRole("heading", { name: "Analytical Engines", level: 1 });
+const home = (page: Page) =>
+  page.getByRole("heading", { name: administrator.organization, level: 1 });
 const signInPage = (page: Page) => page.getByRole("heading", { name: "Sign in", level: 1 });
 const command = (page: Page) => page.getByRole("textbox", { name: "Docker Compose command" });
 
-test("a fresh install is set up, signed in to with a link and signed out of", async ({
-  page,
-  context,
-}) => {
-  const answers = {
-    name: "Ada Lovelace",
-    email,
-    organization: "Analytical Engines",
-    limit: "unlimited",
-    "mail-account-default": "10GB",
-    domain: "example.test",
-  };
-  const options = Object.entries(answers).flatMap(([option, value]) => [`--${option}`, value]);
-  const setup = await haku("setup", ...options);
-  const link = setup.trim();
+test("a User signs in with a link and signs out", async ({ page, context }) => {
+  const link = (await haku("sign-in-link", email)).trim();
 
   await test.step("a signed-out visitor goes to sign-in", async () => {
     await page.goto("/?from=bookmark");

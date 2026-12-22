@@ -6,6 +6,7 @@ import { domainsGroup } from "./domains";
 import { instancesGroup } from "./instances";
 import { mailAccountsGroup } from "./mail-accounts";
 import { organizationsGroup } from "./organizations";
+import { setupGroup } from "./setup";
 import { signInLinksGroup } from "./sign-in-links";
 import { statusGroup } from "./status";
 import { storageQuotasGroup } from "./storage-quotas";
@@ -14,6 +15,7 @@ import { storageQuotasGroup } from "./storage-quotas";
 export const managementApi = HttpApi.make("hakuManagement")
   .add(
     statusGroup,
+    setupGroup,
     signInLinksGroup,
     organizationsGroup,
     instancesGroup,

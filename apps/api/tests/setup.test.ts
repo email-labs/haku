@@ -1,6 +1,6 @@
-/** Sets up a fresh install with `haku setup`, and looks at the result through the management API. */
+/** Sets up a fresh install in the browser and with `haku setup`, and looks at the result. */
 
-import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
 import { instance, instanceDetails } from "@haku/contract/instances";
 import { listOf } from "@haku/contract/lists";
@@ -10,7 +10,7 @@ import { eq, sql } from "drizzle-orm";
 import { Effect, Redacted, Schema } from "effect";
 
 import { Registry } from "../src/database";
-import { domains, users } from "../src/schema";
+import { deploymentSettings, domains, users } from "../src/schema";
 import { resolveSetupAnswers, type SetupFlags } from "../src/setup-command";
 import type { Terminal } from "../src/storage-quota-setup";
 import {
@@ -21,7 +21,13 @@ import {
   startCompute,
 } from "./compute";
 import { insertInstance } from "./fixtures";
-import { type Credentials, deploymentSecret, origin, startManagementApi } from "./management";
+import {
+  type Credentials,
+  deploymentSecret,
+  expectProblem,
+  origin,
+  startManagementApi,
+} from "./management";
 
 // Most tests start the command more than once, which takes a while on a busy machine.
 setDefaultTimeout(30_000);
@@ -85,21 +91,20 @@ const unattended: Terminal = {
   ask: () => Effect.die("Nobody is there to be asked"),
 };
 
-/** Runs `haku setup` without a terminal. An answer of `undefined` leaves its option out. */
-async function setUp(
-  changes: { readonly [Option in keyof typeof answers]?: string | undefined } = {},
-) {
-  const options = Object.entries({ ...answers, ...changes }).flatMap(([option, value]) =>
-    value === undefined ? [] : [`--${option}`, value],
-  );
-  const command = Bun.spawn([process.execPath, "run", "haku", "setup", ...options], {
+/** The settings `api` and its Server Commands start with. */
+const settings = {
+  ...process.env,
+  HAKU_COMPUTE_URL: compute.url.href,
+  HAKU_CONTROL_PLANE_SECRET: Redacted.value(deploymentSecret),
+  HAKU_AUTH_SECRET: "c".repeat(64),
+  HAKU_EDGE_HOSTNAME: edgeHostname,
+};
+
+/** Runs a Server Command and waits for it to end. */
+async function haku(args: readonly string[], changes: Readonly<Record<string, string>> = {}) {
+  const command = Bun.spawn([process.execPath, "run", "haku", ...args], {
     cwd: `${import.meta.dir}/..`,
-    env: {
-      ...process.env,
-      HAKU_COMPUTE_URL: compute.url.href,
-      HAKU_CONTROL_PLANE_SECRET: Redacted.value(deploymentSecret),
-      HAKU_AUTH_SECRET: "c".repeat(64),
-    },
+    env: { ...settings, ...changes },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -110,6 +115,14 @@ async function setUp(
     new Response(command.stderr).text(),
   ]);
   return { code, stdout, output: stdout + stderr };
+}
+
+/** Runs `haku setup` without a terminal. An answer of `undefined` leaves its option out. */
+function setUp(changes: { readonly [Option in keyof typeof answers]?: string | undefined } = {}) {
+  const options = Object.entries({ ...answers, ...changes }).flatMap(([option, value]) =>
+    value === undefined ? [] : [`--${option}`, value],
+  );
+  return haku(["setup", ...options]);
 }
 
 async function succeed(changes?: SetupFlags) {
@@ -371,5 +384,244 @@ test("a person is asked for what the options leave out, and again after a wrong 
     instanceLimitBytes: null,
     mailAccountDefaultBytes: "10000000000",
     domain: "example.test",
+  });
+});
+
+const tokenIn = (url: string) => new URLSearchParams(new URL(url).hash.slice(1)).get("token") ?? "";
+
+/** Prints a new setup link with `haku setup-link`, and returns its token. */
+async function issueToken() {
+  const { code, stdout, output } = await haku(["setup-link"]);
+  expect(code, output).toBe(0);
+  return tokenIn(stdout.trim());
+}
+
+/** What the console sends when the Domain step is submitted. */
+const submission = {
+  administrator: { name: "Ada Lovelace", email: "ada@example.test" },
+  organizationName: "Analytical Engines",
+  instanceLimitBytes: null,
+  mailAccountDefaultBytes: "10000000000",
+  domain: "example.test",
+};
+
+const lookUp = (token: string) => api.request({ path: "/v1/setup/lookups", payload: { token } });
+
+const submit = (token: string, changes: object = {}, credentials: Credentials = { origin }) =>
+  api.request({ path: "/v1/setup", payload: { token, ...submission, ...changes } }, credentials);
+
+const refusedFields = Schema.Struct({
+  errors: Schema.Array(Schema.Struct({ path: Schema.Array(Schema.String) })),
+});
+
+/** The paths of the fields a response refuses. */
+async function refusedPaths(response: Response) {
+  expect(response.status).toBe(400);
+  const { errors } = Schema.decodeUnknownSync(refusedFields)(await response.json());
+  return errors.map(({ path }) => path.join("."));
+}
+
+/** The session a browser holds after a response that signed it in. */
+function sessionFrom(response: Response): Credentials {
+  const cookie = response.headers.getSetCookie().find((value) => value.includes("session_token="));
+  expect(cookie).toContain("HttpOnly");
+  return { cookie: cookie?.split(";")[0] ?? "", origin };
+}
+
+/** Starts `api` as its image does, waits until it listens, stops it and returns what it logged. */
+async function startServer(changes: Readonly<Record<string, string>> = {}) {
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const { port } = probe;
+  await probe.stop(true);
+  const bind = `http://127.0.0.1:${port}`;
+  const server = Bun.spawn([process.execPath, "src/server.ts"], {
+    cwd: `${import.meta.dir}/..`,
+    env: { ...settings, HAKU_API_BIND: bind, ...changes },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = Promise.all([
+    new Response(server.stdout).text(),
+    new Response(server.stderr).text(),
+  ]);
+  try {
+    while (server.exitCode === null) {
+      const healthy = await fetch(`${bind}/healthz`).then(
+        ({ ok }) => ok,
+        () => false,
+      );
+      if (healthy) break;
+      await Bun.sleep(50);
+    }
+    expect(server.exitCode).toBeNull();
+  } finally {
+    server.kill();
+    await server.exited;
+  }
+  return (await output).join("");
+}
+
+const linkLines = (log: string) =>
+  log.split("\n").filter((line) => /^https?:\/\/\S+\/setup#token=\S+$/.test(line));
+
+describe("the setup link", () => {
+  test("is logged on its own line by each start, replacing the last, until setup is done", async () => {
+    const [first = "", ...others] = linkLines(await startServer({ HAKU_CONSOLE_PORT: "9123" }));
+    expect(others).toEqual([]);
+    expect(first).toStartWith("http://localhost:9123/setup#");
+    expect((await lookUp(tokenIn(first))).status).toBe(204);
+
+    const [second = ""] = linkLines(
+      await startServer({ HAKU_PUBLIC_URL: "https://haku.example.test" }),
+    );
+    expect(second).toStartWith("https://haku.example.test/setup#");
+    await expectProblem(await lookUp(tokenIn(first)), 404, "not-found");
+
+    expect((await submit(tokenIn(second))).status).toBe(201);
+    const log = await startServer();
+    expect(log).not.toContain("/setup");
+    expect(log).not.toContain("token");
+  });
+
+  test("is printed by haku setup-link, alone, until setup is done", async () => {
+    const { stdout } = await haku(["setup-link"], { HAKU_CONSOLE_PORT: "9123" });
+    expect(linkLines(stdout)).toEqual([stdout.trim()]);
+    expect(stdout).toStartWith("http://localhost:9123/setup#");
+    const token = await issueToken();
+    await expectProblem(await lookUp(tokenIn(stdout.trim())), 404, "not-found");
+
+    expect((await submit(token)).status).toBe(201);
+    const refused = await haku(["setup-link"]);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toBe("");
+    expect(refused.output).toContain("Haku is already set up");
+  });
+
+  test("is stored only as a hash, and opening it does not use it up", async () => {
+    const token = await issueToken();
+    for (let count = 0; count < 2; count += 1) {
+      expect((await lookUp(token)).status).toBe(204);
+    }
+    const stored = await api.runtime.runPromise(
+      Registry.use((registry) =>
+        registry.select({ hash: deploymentSettings.setupTokenHash }).from(deploymentSettings),
+      ),
+    );
+    expect(stored).toEqual([{ hash: expect.any(String) }]);
+    expect(JSON.stringify(stored)).not.toContain(token);
+  });
+
+  test("is needed to set Haku up, also when none was ever issued", async () => {
+    await expectProblem(await submit("unknown"), 404, "not-found");
+    await issueToken();
+    await expectProblem(await submit("unknown"), 404, "not-found");
+    expect(await registeredUsers()).toEqual([]);
+  });
+
+  test("sets nothing up when a new one replaces it during the Domain check", async () => {
+    const token = await issueToken();
+    let replacement = "";
+    duringCheck = async () => {
+      replacement = await issueToken();
+    };
+    await expectProblem(await submit(token), 404, "not-found");
+    expect(await registeredUsers()).toEqual([]);
+
+    duringCheck = () => Promise.resolve();
+    expect((await submit(replacement)).status).toBe(201);
+  });
+});
+
+describe("setup in the browser", () => {
+  test("creates the install and signs its Administrator in, at any address it accepts", async () => {
+    const email = "a/b&c!d=e#f+ops@mail.xn--p1ai";
+    const response = await submit(await issueToken(), {
+      administrator: { name: "Ada Lovelace", email },
+    });
+    expect(response.status).toBe(201);
+    const created = Schema.decodeUnknownSync(instance)(await response.json());
+    expect(created.primaryDomain).toMatchObject({ name: "example.test", status: "pending" });
+
+    const session = sessionFrom(response);
+    const owned = await read(organizationList, "/v1/organizations", session);
+    expect(owned.data).toEqual([{ id: created.organizationId, name: "Analytical Engines" }]);
+    const { session: _, ...found } = await installed();
+    expect(found).toEqual({ ...freshInstall, email });
+    expect(
+      (await read(instanceDetails, `/v1/instances/${created.id}`, session)).storageQuota,
+    ).toMatchObject({ limitBytes: null, mailAccountDefaultBytes: "10000000000" });
+  });
+
+  test("opens the new Organization, also when others exist", async () => {
+    await api.createOrganization(await api.createUser(), "Older");
+    const response = await submit(await issueToken());
+    const { organizationId } = Schema.decodeUnknownSync(instance)(await response.json());
+    const session = await api.request({ path: "/api/auth/get-session" }, sessionFrom(response));
+    expect(await session.json()).toMatchObject({
+      session: { activeOrganizationId: organizationId },
+    });
+  });
+
+  test("names each invalid answer, and the link works after a failure", async () => {
+    const token = await issueToken();
+    expect(
+      await refusedPaths(
+        await submit(token, {
+          administrator: { name: "", email: "ada" },
+          organizationName: " ",
+          mailAccountDefaultBytes: "-1",
+          domain: "",
+        }),
+      ),
+    ).toEqual([
+      "payload.administrator.name",
+      "payload.administrator.email",
+      "payload.organizationName",
+      "payload.mailAccountDefaultBytes",
+      "payload.domain",
+    ]);
+    // Only Compute knows every rule of a Domain name.
+    refusal = 400;
+    expect(await refusedPaths(await submit(token, { domain: "exa_mple.test" }))).toEqual([
+      "payload.domain",
+    ]);
+    refusal = 503;
+    await expectProblem(await submit(token), 503, "unavailable");
+    expect(await registeredUsers()).toEqual([]);
+
+    refusal = undefined;
+    expect((await submit(token)).status).toBe(201);
+  });
+
+  test("of two overlapping attempts, the one that loses is told and gets no session", async () => {
+    const token = await issueToken();
+    let waiting = 0;
+    const both = Promise.withResolvers<void>();
+    duringCheck = () => {
+      waiting += 1;
+      if (waiting === 2) both.resolve();
+      return both.promise;
+    };
+    const responses = await Promise.all(
+      ["one", "two"].map((name) =>
+        submit(token, {
+          administrator: { name, email: `${name}@example.test` },
+          domain: `${name}.example.test`,
+        }),
+      ),
+    );
+    expect(responses.map(({ status }) => status).sort((a, b) => a - b)).toEqual([201, 409]);
+    const loser = responses.find(({ status }) => status === 409);
+    expect(loser?.headers.getSetCookie()).toEqual([]);
+    expect(await registeredUsers()).toHaveLength(1);
+    await expectProblem(await lookUp(token), 409, "conflict");
+  });
+
+  test("is refused from another origin", async () => {
+    const token = await issueToken();
+    for (const credentials of [{}, { origin: "https://evil.example" }]) {
+      await expectProblem(await submit(token, {}, credentials), 403, "forbidden");
+    }
+    expect(await registeredUsers()).toEqual([]);
   });
 });

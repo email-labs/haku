@@ -32,6 +32,7 @@ import { domainHandlers, domainsLayer } from "./domains";
 import { instanceHandlers } from "./instances";
 import { mailAccountHandlers } from "./mail-accounts";
 import { organizationHandlers } from "./organizations";
+import { setupHandlers } from "./setup-http";
 import { signInLinkHandlers } from "./sign-in-links";
 import { type SignInMethod, statusHandlers } from "./status";
 import { storageQuotaHandlers } from "./storage-quotas";
@@ -145,6 +146,7 @@ export function managementApi<E, AuthE>({
       Layer.provide(
         Layer.mergeAll(
           statusHandlers(signInMethods),
+          setupHandlers(compute, publicUrl),
           signInLinkHandlers(publicUrl),
           organizationHandlers,
           instanceHandlers(compute),

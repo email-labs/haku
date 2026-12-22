@@ -14,6 +14,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@haku/contract": "workspace:*",
     "@haku/id": "workspace:*",
     "@haku/sdk": "workspace:*",
     "@haku/ui": "workspace:*",
@@ -21,6 +22,8 @@
     "@tanstack/react-router": "1.171.0",
     "@tanstack/react-start": "1.170.1",
     "better-auth": "1.7.31",
+    "cn": "0.5.2",
+    "effect": "4.2.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5"

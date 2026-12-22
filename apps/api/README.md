@@ -90,12 +90,28 @@ instance.
 
 ## Set up a fresh install
 
-`haku setup` creates the Administrator, their Organization, the default Storage
-Quotas and the first Instance with its Pending Domain. It writes all of them or
-none, and the Administrator also becomes an owner of every Organization that
-already exists. It works once: a later run is refused and changes nothing.
+Until Haku is set up, each start of `api` logs a new setup link on a line of its
+own, which replaces the previous one. Open it to set Haku up in the console:
 
-It needs `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`, `HAKU_CONTROL_PLANE_SECRET` and
+```sh
+docker compose logs api
+```
+
+`haku setup-link` prints a new link without a restart, and is refused once Haku is
+set up. It needs `HAKU_REGISTRY_URL`. The link starts with `HAKU_PUBLIC_URL`, or with
+`http://localhost:<HAKU_CONSOLE_PORT>` when that is unset, and works until setup is
+done. Whoever has it can become the Administrator.
+
+```sh
+docker compose exec api haku setup-link
+```
+
+`haku setup` does the same from the terminal, and needs no link. Either way creates the Administrator, their Organization, the default Storage
+Quotas and the first Instance with its Pending Domain. Setup writes all of them or
+none, and the Administrator also becomes an owner of every Organization that
+already exists. It works once: a later attempt is refused and changes nothing.
+
+`haku setup` needs `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`, `HAKU_CONTROL_PLANE_SECRET` and
 `HAKU_AUTH_SECRET`, and a running Compute, which checks the Domain's Required
 Records first. With Compose, the `api` service has these settings:
 
@@ -307,15 +323,18 @@ A signed-in User manages API Keys through Better Auth, never with a key:
 Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
 served. Nobody can sign up.
 
-Three operations need neither a session nor a key:
+Five operations need neither a session nor a key:
 
 | Route | Result |
 | --- | --- |
 | `GET /v1/status` | `setupComplete`, and the `signInMethods` that are on: `email`, `github`, both or none |
+| `POST /v1/setup/lookups` with a setup link's `token` | `204` while the link works, and it still works afterwards |
+| `POST /v1/setup` with the `token`, `administrator` (`name` and `email`), `organizationName`, `instanceLimitBytes`, `mailAccountDefaultBytes` and `domain` | Sets Haku up, sets the Administrator's session cookie and returns the Instance. Only from the console's own origin |
 | `POST /v1/sign-in-links/lookups` with a link's `token` | The `name` and `email` of its User. The link stays unspent |
 | `POST /v1/sign-in-links/redemptions` with a link's `token` | Spends the link and sets the session cookie. Only from the console's own origin |
 
-A used, expired or unknown link is `404`. The console calls the API with
+A used, expired or unknown Sign-in Link is `404`, as is a wrong or replaced setup
+link. Once Haku is set up, every setup link is `409`. The console calls the API with
 `managementSessionClient` of `@haku/sdk/management`, which sends the session cookie
 in place of a key.
 

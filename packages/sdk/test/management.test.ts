@@ -147,6 +147,28 @@ await test("credentials that do not allow a request reject with ForbiddenError",
   }
 });
 
+await test("a refused value is named by its place in the request", async () => {
+  const issues = [{ path: ["payload", "domain"], message: "Not a Domain name" }];
+  const api = await answering(400, {
+    type: "about:blank",
+    status: 400,
+    title: "Bad Request",
+    errors: issues,
+  });
+  try {
+    await assert.rejects(
+      managementSessionClient(api.origin).setup.lookUp({ payload: { token: "token" } }),
+      (error) => {
+        assert.ok(error instanceof BadRequestError);
+        assert.deepEqual(error.issues, issues);
+        return true;
+      },
+    );
+  } finally {
+    await api.close();
+  }
+});
+
 await test("session mode sends no credential, and tells an ended session apart", async () => {
   const api = await answering(401, problem("unauthorized", 401));
   try {
