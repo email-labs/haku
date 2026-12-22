@@ -2,7 +2,9 @@
 
 import { domainNamePattern, mailAccountAddress } from "@haku/contract/mail-accounts";
 import { InstanceId } from "@haku/id";
-import { Config, Data, Effect, Option, Schema } from "effect";
+import { Config, Data, Effect, Option, Redacted, Schema } from "effect";
+
+import type { SmtpServer } from "./mailer";
 
 class InvalidSetting extends Data.TaggedError("InvalidSetting")<{
   message: string;
@@ -143,23 +145,57 @@ const sender = Schema.String.check(
   Schema.isPattern(/^(?:[^<>\r\n]+ <[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)$/),
 );
 
+/** Splits a valid sender. Quotes around the name, which only email headers need, are dropped. */
+function parseSender(value: string) {
+  const [name, address] = value.endsWith(">") ? value.slice(0, -1).split(" <") : ["", value];
+  return { name: name?.replace(/^"(.*)"$/, "$1") ?? "", address: address ?? "" };
+}
+
+const decodePercent = Option.liftThrowable(decodeURIComponent);
+
+/**
+ * Reads the SMTP server from its URL. A path or an option is refused instead of ignored, because
+ * some mail libraries read options there that turn TLS off.
+ */
+function parseSmtpUrl(value: string): Option.Option<SmtpServer> {
+  const url = URL.parse(value);
+  const user = decodePercent(url?.username ?? "");
+  const password = decodePercent(url?.password ?? "");
+  if (
+    !url?.hostname ||
+    !["smtp:", "smtps:"].includes(url.protocol) ||
+    url.port === "0" ||
+    !["", "/"].includes(url.pathname) ||
+    url.search ||
+    url.hash ||
+    Option.isNone(user) ||
+    Option.isNone(password) ||
+    (user.value === "") !== (password.value === "")
+  ) {
+    return Option.none();
+  }
+  const implicitTls = url.protocol === "smtps:";
+  return Option.some({
+    host: url.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(url.port || (implicitTls ? 465 : 587)),
+    implicitTls,
+    credentials:
+      user.value === ""
+        ? Option.none()
+        : Option.some({ user: user.value, password: Redacted.make(password.value) }),
+  });
+}
+
 /** Validate optional integrations together so neither can start half configured. */
 export const consoleSettings = Effect.gen(function* () {
   const bind = yield* apiBind;
-  const smtp = yield* optional(
-    "HAKU_SMTP_URL",
-    Schema.Redacted(
-      Schema.String.check(
-        Schema.makeFilter((value) => {
-          const url = URL.parse(value);
-          return !!url?.hostname && ["smtp:", "smtps:"].includes(url.protocol) && url.port !== "0";
-        }),
-      ),
-    ),
-  );
-  const from = yield* optional("HAKU_SMTP_FROM", sender);
-  if (smtp._tag !== from._tag)
-    return yield* invalid(smtp._tag === "None" ? "HAKU_SMTP_URL" : "HAKU_SMTP_FROM");
+  const smtpUrl = yield* optional("HAKU_SMTP_URL", Schema.Redacted(Schema.String));
+  const server = Option.flatMap(smtpUrl, (url) => parseSmtpUrl(Redacted.value(url)));
+  if (Option.isSome(smtpUrl) && Option.isNone(server)) return yield* invalid("HAKU_SMTP_URL");
+  const from = Option.map(yield* optional("HAKU_SMTP_FROM", sender), parseSender);
+  if (server._tag !== from._tag)
+    return yield* invalid(server._tag === "None" ? "HAKU_SMTP_URL" : "HAKU_SMTP_FROM");
+  const email = Option.all({ server, from });
   const clientId = yield* optional("HAKU_GITHUB_CLIENT_ID", credential);
   const clientSecret = yield* optional("HAKU_GITHUB_CLIENT_SECRET", Schema.Redacted(credential));
   if (clientId._tag !== clientSecret._tag)
@@ -168,7 +204,7 @@ export const consoleSettings = Effect.gen(function* () {
     );
   const port = yield* consolePort(bind);
   const hostname = yield* setting("HAKU_EDGE_HOSTNAME", domainName);
-  return { bind, smtp, from, github: Option.all({ clientId, clientSecret }), port, hostname };
+  return { bind, email, github: Option.all({ clientId, clientSecret }), port, hostname };
 });
 
 /** Token of the billing integration, which alone may set a billing-managed Instance limit. */

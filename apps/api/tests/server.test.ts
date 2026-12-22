@@ -24,6 +24,19 @@ test("a partial SMTP configuration names the missing sender", () => {
   rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" });
 });
 
+// Some mail libraries read options from the URL, among them ones that turn TLS off.
+for (const [flaw, value] of Object.entries({
+  "options in it": "smtp://sentinel.test/?ignoreTLS=true",
+  "a path": "smtp://sentinel.test/path",
+  "a user without a password": "smtp://sentinel@sentinel.test",
+  "a password without a user": "smtp://:sentinel@sentinel.test",
+  "a password that is not percent-encoded": "smtp://user:sentinel%@sentinel.test",
+})) {
+  test(`rejects an SMTP URL with ${flaw}`, () => {
+    rejects("HAKU_SMTP_URL", { HAKU_SMTP_URL: value, HAKU_SMTP_FROM: "haku@example.test" });
+  });
+}
+
 for (const name of Object.keys(settings)) {
   test(`requires ${name}`, () => rejects(name, { [name]: "" }));
 }
