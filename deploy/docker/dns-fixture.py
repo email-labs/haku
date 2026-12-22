@@ -1,11 +1,16 @@
-"""Answers TXT queries over UDP from a JSON file, for the Compose DKIM acceptance test.
+"""Answers TXT and MX queries over UDP from a JSON file, for the Compose acceptance tests.
 
-The file maps each name to its TXT records, and each record to its character strings:
+The file maps each name to its records. A TXT record is the list of its character strings, and an
+MX record is the name of its host:
 
-    {"haku-20261210-ab01ff._domainkey.example.test.": [["v=DKIM1; k=rsa; p=...", ...]]}
+    {
+      "haku-20261210-ab01ff._domainkey.example.test.": [["v=DKIM1; k=rsa; p=...", ...]],
+      "example.test.": ["mx.example.test."]
+    }
 
 The file is read for every query, so the test changes answers by rewriting it. A name that is
-absent answers NXDOMAIN; a present name without TXT records answers NOERROR with no answers.
+absent answers NXDOMAIN; a present name without records of the type asked for answers NOERROR
+with no answers.
 """
 
 import json
@@ -14,7 +19,9 @@ import socket
 import struct
 
 RECORDS = pathlib.Path("/fixture/records.json")
+TYPE_MX = 15
 TYPE_TXT = 16
+MX_PREFERENCE = 10
 CLASS_IN = 1
 RCODE_NXDOMAIN = 3
 FLAG_RECURSION_DESIRED = 0x0100
@@ -44,6 +51,20 @@ def txt_rdata(strings):
     return body
 
 
+def mx_rdata(host):
+    labels = [label.encode("ascii") for label in host.rstrip(".").split(".")]
+    name = b"".join(bytes([len(label)]) + label for label in labels) + b"\0"
+    return struct.pack("!H", MX_PREFERENCE) + name
+
+
+def records_of(entries, qtype):
+    if qtype == TYPE_TXT:
+        return [txt_rdata(entry) for entry in entries if isinstance(entry, list)]
+    if qtype == TYPE_MX:
+        return [mx_rdata(entry) for entry in entries if isinstance(entry, str)]
+    return []
+
+
 def answer(packet):
     identifier, flags, _qd, _an, _ns, _ar = struct.unpack_from("!HHHHHH", packet, 0)
     name, qtype, qclass, question = read_question(packet)
@@ -53,14 +74,13 @@ def answer(packet):
     records = []
     if name not in entries:
         rcode = RCODE_NXDOMAIN
-    elif qtype == TYPE_TXT and qclass == CLASS_IN:
-        records = entries[name]
+    elif qclass == CLASS_IN:
+        records = records_of(entries[name], qtype)
     response_flags = FLAGS_RESPONSE | (flags & FLAG_RECURSION_DESIRED) | rcode
     header = struct.pack("!HHHHHH", identifier, response_flags, 1, len(records), 0, 0)
     body = b""
-    for strings in records:
-        rdata = txt_rdata(strings)
-        body += b"\xc0\x0c" + struct.pack("!HHIH", TYPE_TXT, CLASS_IN, 60, len(rdata)) + rdata
+    for rdata in records:
+        body += b"\xc0\x0c" + struct.pack("!HHIH", qtype, CLASS_IN, 60, len(rdata)) + rdata
     return header + question + body
 
 

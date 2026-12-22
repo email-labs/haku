@@ -198,9 +198,9 @@ deploy/docker/test.sh
 
 [`test-console.sh`](test-console.sh) starts `api` and Compute on empty volumes and
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
-Haku up through the setup link in the log of `api`, sign in with
-`haku sign-in-link` and sign out. They check
-the accessibility of each page and fail on any error in the browser. It needs
+Haku up through the setup link in the log of `api`, publish the Domain's records
+through the DNS fixture and see it admitted, sign in with `haku sign-in-link` and
+sign out. They check the accessibility of each page and fail on any error in the browser. It needs
 Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
 
 ```sh
