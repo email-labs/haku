@@ -306,6 +306,15 @@
     color-mix(in oklch, currentColor calc(var(--glow) * 100% * var(--glow-k)), transparent);
 }
 
+/* The thin halo of the turning envelope, in its own colour and scaled per theme like the rest
+   of the glow. */
+@utility envelope-glow {
+  filter: drop-shadow(
+    0 0 calc(3px * var(--glow-k))
+      color-mix(in oklch, currentColor calc(45% * var(--glow-k)), transparent)
+  );
+}
+
 /* Panels: a thin lit detail at the centre of the top edge. */
 @utility lit-edge {
   position: relative;

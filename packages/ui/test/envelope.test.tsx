@@ -1,8 +1,8 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cellSize, envelopeCells, poseAt, turnSeconds } from "../src/site/envelope-cells";
-import { SpinningEnvelope } from "../src/site/spinning-envelope";
+import { cellSize, envelopeCells, poseAt, turnSeconds } from "../src/lib/ascii/envelope-cells";
+import { SpinningEnvelope } from "../src/lib/ascii/envelope";
 
 const size = { width: 360, height: 270 };
 /** A full turn, sampled often enough to catch every attitude of the envelope. */

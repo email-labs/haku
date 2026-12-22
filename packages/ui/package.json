@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./globals.css": "./src/styles/globals.css",
+    "./lib/ascii/background": "./src/lib/ascii/background.tsx",
+    "./lib/ascii/envelope": "./src/lib/ascii/envelope.tsx",
     "./lib/dither": "./src/lib/dither/index.ts",
     "./lib/dither/fill": "./src/lib/dither/fill.tsx",
     "./lib/dither/motion": "./src/lib/dither/motion.ts",

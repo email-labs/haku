@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Text } from "@haku/ui/components/text";
 import { usePrefersReducedMotion } from "@haku/ui/lib/dither/motion";
 
-import { beginFrame, repaintOnChange } from "./ascii-canvas";
+import { beginFrame, repaintOnChange } from "./canvas";
 
 /** The characters of the field, from its faintest to its densest. */
 const ramp = ["·", ":", "-", "=", "+", "@"];
