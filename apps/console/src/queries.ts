@@ -55,6 +55,7 @@ export function useRecordChecks(domainId: DomainId) {
 export function makeQueryClient() {
   const onError = (error: Error) => {
     if (error instanceof UnauthorizedError) {
+      // Not awaited: the session's own query says how the read went.
       void client.invalidateQueries({ queryKey: sessionQuery.queryKey });
     }
   };

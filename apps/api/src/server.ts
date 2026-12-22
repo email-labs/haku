@@ -13,7 +13,6 @@ import { constantTimeEqual } from "./authorization";
 import {
   authSecretSetting,
   billingSecretSetting,
-  consoleOrigin,
   consoleSettings,
   controlPlaneConfig,
   publicUrlSetting,
@@ -65,12 +64,11 @@ const announceSetupLink = Effect.fn("announceSetupLink")(function* (origin: URL)
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
-    const { bind, email, github } = yield* consoleSettings;
+    const { bind, origin, email, github } = yield* consoleSettings;
     const registry = yield* registryUrl;
     const billingSecret = yield* billingSecretSetting;
     const authSecret = yield* authSecretSetting;
     const publicUrl = yield* publicUrlSetting;
-    const origin = yield* consoleOrigin;
     const secrets = [
       ["HAKU_CONTROL_PLANE_SECRET", config.secret],
       ["HAKU_AUTH_SECRET", authSecret],

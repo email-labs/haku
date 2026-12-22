@@ -64,6 +64,10 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
   return { action, instance: id, address, limitBytes, mailAccountDefaultBytes };
 });
 
+/**
+ * The `haku storage-quota` Server Command, which reads or sets the Storage Quota of an Instance or a
+ * Mail Account and prints it as JSON. Shell access to the container authorizes it.
+ */
 export const storageQuotaCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
     const { action, instance, address, limitBytes, mailAccountDefaultBytes } =

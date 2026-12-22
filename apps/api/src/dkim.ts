@@ -165,6 +165,10 @@ const sendCommand = Effect.fn("sendCommand")(function* (
   );
 });
 
+/**
+ * The `haku dkim` Server Command, which reads or changes a Domain's DKIM selectors through Compute
+ * and prints them as JSON. Shell access to the container authorizes it.
+ */
 export const dkimCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
     const body = yield* parseCommand(argv);

@@ -78,6 +78,7 @@ function RefusedLink({
 }) {
   const router = useRouter();
   useEffect(() => {
+    // Not awaited: the router itself shows a page that fails to open.
     void router.navigate({
       to: "/sign-in",
       search: returnTo === undefined ? {} : { returnTo },

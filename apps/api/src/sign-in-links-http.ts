@@ -3,23 +3,13 @@
 import { managementApi } from "@haku/contract/management-api";
 import { NotFound, TooManyRequests } from "@haku/contract/problems";
 import { Effect, Option } from "effect";
-import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { spendSignInLink } from "./auth";
-import { requireSameOrigin } from "./caller";
+import { consoleRequest } from "./caller";
 import { type EmailedLinks, emailSignInLink, makeRequestLimits } from "./emailed-sign-in-links";
 import { operationFailed } from "./failures";
 import { lookUpSignInLink } from "./sign-in-links";
-
-/** Reads the running request, or fails with `Forbidden` unless the console sent it. */
-const consoleRequest = Effect.fn("consoleRequest")(function* (publicUrl: Option.Option<URL>) {
-  const request = yield* Effect.orDie(
-    HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest),
-  );
-  yield* requireSameOrigin(request, publicUrl);
-  return request;
-});
 
 /**
  * Serves the Sign-in Links group. `publicUrl` is the origin a link may be asked for and redeemed

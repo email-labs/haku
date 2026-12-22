@@ -202,9 +202,16 @@ export const consoleSettings = Effect.gen(function* () {
     return yield* invalid(
       clientId._tag === "None" ? "HAKU_GITHUB_CLIENT_ID" : "HAKU_GITHUB_CLIENT_SECRET",
     );
-  const port = yield* consolePort(bind);
-  const hostname = yield* setting("HAKU_EDGE_HOSTNAME", domainName);
-  return { bind, email, github: Option.all({ clientId, clientSecret }), port, hostname };
+  // Neither is needed here, but a wrong one stops the start instead of misleading an Administrator:
+  // the port when a public URL takes its place, and the hostname that Edge and Compute share.
+  yield* consolePort(bind);
+  yield* setting("HAKU_EDGE_HOSTNAME", domainName);
+  return {
+    bind,
+    origin: yield* consoleOrigin,
+    email,
+    github: Option.all({ clientId, clientSecret }),
+  };
 });
 
 /** Token of the billing integration, which alone may set a billing-managed Instance limit. */
