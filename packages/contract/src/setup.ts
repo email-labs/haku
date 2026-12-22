@@ -11,16 +11,16 @@ import {
 
 import { domainName } from "./domains";
 import { instance } from "./instances";
-import { mailAccountAddress } from "./mail-accounts";
 import { organizationName } from "./organizations";
 import { Conflict, Forbidden, NotFound, ServerError, Unavailable } from "./problems";
 import { limitBytes } from "./storage-quotas";
+import { userEmail } from "./users";
 
 /** What setup asks for. The limits become the deployment's default Storage Quotas. */
 export const setupAnswers = Schema.Struct({
   administrator: Schema.Struct({
     name: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(200)),
-    email: mailAccountAddress,
+    email: userEmail,
   }),
   organizationName,
   instanceLimitBytes: limitBytes,

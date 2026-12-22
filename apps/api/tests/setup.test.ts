@@ -233,15 +233,13 @@ test("one run creates the Administrator, their Organization and its Instance", a
 test("setup ends with a Sign-in Link for the Administrator, and is then complete", async () => {
   const readStatus = async () => (await api.request({ path: "/v1/status" })).json();
   expect(await readStatus()).toEqual({ setupComplete: false, signInMethods: [] });
-  // Valid, though stricter checks refuse both of its halves.
-  const email = "ada/ops@mail.xn--p1ai";
-  const { code, stdout, output } = await setUp({ email });
+  const { code, stdout, output } = await setUp();
   expect(code, output).toBe(0);
   expect(await readStatus()).toEqual({ setupComplete: true, signInMethods: [] });
 
   const token = new URLSearchParams(new URL(stdout.trim()).hash.slice(1)).get("token");
   const link = await api.request({ path: "/v1/sign-in-links/lookups", payload: { token } });
-  expect(await link.json()).toEqual({ name: answers.name, email });
+  expect(await link.json()).toEqual({ name: answers.name, email: answers.email });
   const redemption = { path: "/v1/sign-in-links/redemptions", payload: { token } };
   expect((await api.request(redemption, { origin })).status).toBe(204);
 });
@@ -344,7 +342,10 @@ test("invalid and missing answers are named and write nothing", async () => {
     return message;
   };
   expect(await refusalOf({ name: " " })).toContain("--name must be");
-  expect(await refusalOf({ email: "ada" })).toContain("--email must be");
+  // Better Auth could not sign in a User with any of the last three.
+  for (const email of ["ada", "ada@localhost", "a&b@example.test", "ada@mail.xn--p1ai"]) {
+    expect(await refusalOf({ email })).toContain("--email must be");
+  }
   expect(await refusalOf({ organization: "" })).toContain("--organization must be");
   expect(await refusalOf({ limit: "plenty" })).toContain("--limit must be");
   expect(await refusalOf({ "mail-account-default": "10XB" })).toContain(
@@ -533,11 +534,8 @@ describe("the setup link", () => {
 });
 
 describe("setup in the browser", () => {
-  test("creates the install and signs its Administrator in, at any address it accepts", async () => {
-    const email = "a/b&c!d=e#f+ops@mail.xn--p1ai";
-    const response = await submit(await issueToken(), {
-      administrator: { name: "Ada Lovelace", email },
-    });
+  test("creates the install and signs its Administrator in", async () => {
+    const response = await submit(await issueToken());
     expect(response.status).toBe(201);
     const created = Schema.decodeUnknownSync(instance)(await response.json());
     expect(created.primaryDomain).toMatchObject({ name: "example.test", status: "pending" });
@@ -546,7 +544,7 @@ describe("setup in the browser", () => {
     const owned = await read(organizationList, "/v1/organizations", session);
     expect(owned.data).toEqual([{ id: created.organizationId, name: "Analytical Engines" }]);
     const { session: _, ...found } = await installed();
-    expect(found).toEqual({ ...freshInstall, email });
+    expect(found).toEqual(freshInstall);
     expect(
       (await read(instanceDetails, `/v1/instances/${created.id}`, session)).storageQuota,
     ).toMatchObject({ limitBytes: null, mailAccountDefaultBytes: "10000000000" });
@@ -567,7 +565,7 @@ describe("setup in the browser", () => {
     expect(
       await refusedPaths(
         await submit(token, {
-          administrator: { name: "", email: "ada" },
+          administrator: { name: "", email: "ada@localhost" },
           organizationName: " ",
           mailAccountDefaultBytes: "-1",
           domain: "",

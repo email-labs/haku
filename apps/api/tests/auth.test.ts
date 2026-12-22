@@ -254,7 +254,9 @@ describe("Better Auth's other routes", () => {
         ),
       ),
     );
-    expect(paths).toEqual(expect.arrayContaining([...servedRoutes, "/sign-up/email"]));
+    expect(paths).toEqual(
+      expect.arrayContaining([...servedRoutes, "/sign-up/email", "/magic-link/verify"]),
+    );
     for (const path of paths.filter((defined) => !servedRoutes.includes(defined))) {
       await expectProblem(await auth(path, session), 404, "not-found");
       await expectProblem(await auth(path, session, {}), 404, "not-found");
