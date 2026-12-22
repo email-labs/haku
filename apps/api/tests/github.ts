@@ -43,6 +43,10 @@ export function startGitHub() {
               access_token: `gho_${form.get("code")}`,
               scope: "read:user,user:email",
               token_type: "bearer",
+              // Sent when the app's tokens expire, as a GitHub App's do by default.
+              expires_in: 28_800,
+              refresh_token: `ghr_${form.get("code")}`,
+              refresh_token_expires_in: 15_897_600,
             }
           : { error: "bad_verification_code" },
       );

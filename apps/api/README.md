@@ -325,9 +325,10 @@ A signed-in User manages API Keys through Better Auth, never with a key:
 | `GET /api/auth/api-key/list` | None. Each key carries its `configId` |
 | `POST /api/auth/api-key/delete` | `keyId`, and `configId` for a `user-full` key |
 
-Besides these, only `GET /api/auth/get-session`, `POST /api/auth/sign-out` and the
-two routes of GitHub sign-in, `POST /api/auth/sign-in/social` and
-`GET /api/auth/callback/github`, are served. Nobody can sign up.
+Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
+served and, when GitHub sign-in is configured, its two routes,
+`POST /api/auth/sign-in/social` and `GET /api/auth/callback/github`. Nobody can
+sign up.
 
 Six operations need neither a session nor a key:
 

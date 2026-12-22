@@ -118,10 +118,10 @@ Users sign in to the console with a **Sign-in Link**. It is either emailed as **
 
 ### GitHub sign-in
 
-When the deployment has a GitHub OAuth app, the sign-in page also offers GitHub. It signs in a User who already exists and never creates one.
+When the deployment has a GitHub OAuth app, the sign-in page also offers GitHub. It signs in a User who already exists and never creates one. Without the app, its two routes are `NotFound`.
 
 - **Finding the User:** the API reads every email address of the GitHub account and keeps those GitHub has verified. If exactly one User has one of them, that User signs in and the GitHub account is linked to them. No match, or more than one, is refused.
-- **Later sign-ins:** the link decides, by the GitHub account's ID, so changing an address on GitHub neither locks the User out nor moves the account to someone else. GitHub's access token is used once and not stored.
+- **Later sign-ins:** the link decides, by the GitHub account's ID, so changing an address on GitHub neither locks the User out nor moves the account to someone else. GitHub's access token is used once, and none of its tokens is stored.
 - **Returning:** GitHub leads back to the sign-in page, never to another address, and the page goes on to the return path under the same rule as after a Sign-in Link. A refusal keeps the return path and says why. Signing in replaces the browser's current session and leaves the User's other sessions alone.
 
 ### Organizations and authorization

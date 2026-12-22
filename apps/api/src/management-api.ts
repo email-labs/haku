@@ -10,6 +10,7 @@ import { SecureRandom } from "effect/crypto";
 import {
   FetchHttpClient,
   HttpBody,
+  type HttpClient,
   HttpEffect,
   HttpRouter,
   HttpServer,
@@ -138,7 +139,7 @@ export function managementApi<E, AuthE>({
 }: {
   readonly compute: ComputeConfig;
   readonly registry: Layer.Layer<Registry, E>;
-  readonly auth: Layer.Layer<Auth, AuthE>;
+  readonly auth: Layer.Layer<Auth, AuthE, HttpClient.HttpClient>;
   readonly publicUrl: Option.Option<URL>;
   readonly billingSecret: Option.Option<Redacted.Redacted<string>>;
   readonly signInMethods: readonly SignInMethod[];
@@ -172,7 +173,7 @@ export function managementApi<E, AuthE>({
     Layer.provideMerge(
       Layer.mergeAll(
         registry,
-        auth,
+        auth.pipe(Layer.provide(FetchHttpClient.layer)),
         FetchHttpClient.layer,
         SecureRandom.layerWebCrypto,
         HttpApiMiddleware.layerProblemDetails({ includeDetails: true }),

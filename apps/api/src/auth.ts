@@ -50,18 +50,22 @@ export class AuthFailed extends Data.TaggedError("AuthFailed")<{ readonly cause:
 const basePath = "/api/auth";
 
 /**
- * The only Better Auth routes that are served. Each one left out is `NotFound`, so a route a
+ * The only Better Auth routes that are served, besides those of GitHub sign-in. Each one left out is `NotFound`, so a route a
  * plugin or an upgrade adds, such as sign-up, stays closed until it is listed here. Changing an
  * Organization is never listed: that belongs to the management API.
  */
 const routes = [
   ["GET", "/get-session"],
   ["POST", "/sign-out"],
-  ["POST", "/sign-in/social"],
-  ["GET", "/callback/github"],
   ["POST", "/api-key/create"],
   ["GET", "/api-key/list"],
   ["POST", "/api-key/delete"],
+] as const;
+
+/** The routes of GitHub sign-in, served only when the deployment has a GitHub OAuth app. */
+const gitHubRoutes = [
+  ["POST", "/sign-in/social"],
+  ["GET", "/callback/github"],
 ] as const;
 
 /** Whether a request path belongs to Better Auth, whose clients read its own error bodies. */
@@ -375,7 +379,7 @@ export class Auth extends Context.Service<Auth, Effect.Success<ReturnType<typeof
   "haku/Auth",
 ) {}
 
-/** Builds Better Auth with its own registry connections. */
+/** Builds Better Auth with its own registry connections. It asks GitHub over the `HttpClient`. */
 export const authLayer = (settings: AuthSettings) => Layer.effect(Auth, makeAuth(settings));
 
 /** The adapter of the running `withAuthTransaction`, if any. */
@@ -506,7 +510,8 @@ const serve = Effect.fn("serveAuthRoute")(function* (request: HttpServerRequest.
 export const authRoutes = HttpRouter.addAll(
   Effect.gen(function* () {
     const services = yield* Effect.context<Auth>();
-    return routes.map(([method, path]) =>
+    const { socialProviders } = yield* callAuth((auth) => auth.$context);
+    return [...routes, ...(socialProviders.length > 0 ? gitHubRoutes : [])].map(([method, path]) =>
       HttpRouter.route(method, `${basePath}${path}`, (request) =>
         Effect.provideContext(serve(request), services),
       ),
