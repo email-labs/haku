@@ -1,4 +1,5 @@
 /** Opens a Sign-in Link: says whose it is, and spends it only once they confirm. */
+import { returnPath } from "@haku/contract/return-path";
 import { BadRequestError, NotFoundError } from "@haku/sdk/errors";
 import { Button } from "@haku/ui/components/button";
 import { FieldError } from "@haku/ui/components/field";
@@ -10,7 +11,6 @@ import { useEffect } from "react";
 import { management } from "../../api";
 import { CenteredPage } from "../../components/centered-page";
 import { QueryState } from "../../components/query-state";
-import { returnPath } from "@haku/contract/return-path";
 
 export const Route = createFileRoute("/sign-in/link")({
   head: () => ({ meta: [{ title: "Sign in | Haku console" }] }),

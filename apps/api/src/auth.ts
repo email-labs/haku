@@ -50,9 +50,9 @@ export class AuthFailed extends Data.TaggedError("AuthFailed")<{ readonly cause:
 const basePath = "/api/auth";
 
 /**
- * The only Better Auth routes that are served, besides those of GitHub sign-in. Each one left out is `NotFound`, so a route a
- * plugin or an upgrade adds, such as sign-up, stays closed until it is listed here. Changing an
- * Organization is never listed: that belongs to the management API.
+ * The only Better Auth routes that are served, besides those of GitHub sign-in. Each one left out is
+ * `NotFound`, so a route a plugin or an upgrade adds, such as sign-up, stays closed until it is
+ * listed here. Changing an Organization is never listed: that belongs to the management API.
  */
 const routes = [
   ["GET", "/get-session"],
