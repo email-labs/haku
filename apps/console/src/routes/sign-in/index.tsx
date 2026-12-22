@@ -1,0 +1,81 @@
+import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
+import { CopyField } from "@haku/ui/components/copy-field";
+import { Text } from "@haku/ui/components/text";
+import { useQuery } from "@tanstack/react-query";
+import { createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
+import { useEffect } from "react";
+
+import { CenteredPage } from "../../components/centered-page";
+import { QueryState } from "../../components/query-state";
+import { sessionQuery, statusQuery } from "../../queries";
+import { returnPath } from "../../return-path";
+
+export const Route = createFileRoute("/sign-in/")({
+  // The key is always set: the router passes on the value from the address for one left out.
+  validateSearch: (search: Record<string, unknown>): { returnTo?: string | undefined } => ({
+    returnTo: returnPath(search["returnTo"]),
+  }),
+  head: () => ({ meta: [{ title: "Sign in | Haku console" }] }),
+  component: SignInPage,
+});
+
+function SignInPage() {
+  const { returnTo = "/" } = Route.useSearch();
+  const refusedLink = useLocation({ select: ({ state }) => state.refusedLink });
+  const session = useQuery(sessionQuery);
+  const status = useQuery(statusQuery);
+
+  // Also when the User signs in from another tab, which this one notices when it is looked at.
+  // Someone whose link no longer works is told so first.
+  if (session.data && refusedLink === undefined) {
+    return <Return to={returnTo} />;
+  }
+  return (
+    <CenteredPage title="Sign in">
+      {refusedLink && (
+        <Alert variant="warning">
+          <AlertTitle>This sign-in link no longer works</AlertTitle>
+          <AlertDescription>
+            It was already used, or it has expired. Get a new one.
+          </AlertDescription>
+        </Alert>
+      )}
+      {status.data === undefined ? (
+        <QueryState query={status} />
+      ) : (
+        <>
+          {status.data.signInMethods.length === 0 && (
+            <Text>No sign-in method is configured on this server.</Text>
+          )}
+          <ServerCommand email={refusedLink?.email} />
+        </>
+      )}
+    </CenteredPage>
+  );
+}
+
+function Return({ to }: { to: string }) {
+  const { history } = useRouter();
+  useEffect(() => history.replace(to), [history, to]);
+  return null;
+}
+
+/** An address a shell reads as one plain word. Links are not trusted: anyone can write one. */
+const plainAddress = /^[a-z0-9][a-z0-9._/=#+-]*@[a-z0-9.-]+$/i;
+
+/** How to get a link from the server, which always works, with the address filled in if known. */
+function ServerCommand({ email = "" }: { email: string | undefined }) {
+  const address = plainAddress.test(email) ? email : "<email>";
+  return (
+    <>
+      <Text>
+        Ask whoever runs this server for a link, or run{" "}
+        <Text variant="code">haku sign-in-link</Text> there yourself and open the address it prints.
+      </Text>
+      <CopyField
+        label="Docker Compose command"
+        value={`docker compose exec api haku sign-in-link ${address}`}
+      />
+    </>
+  );
+}
