@@ -141,33 +141,40 @@ export const listInstances = Effect.fn("listInstances")(function* (
 });
 
 /**
- * Creates an Instance with its first Domain (pending and primary) and the deployment's default
- * Storage Quotas. Creates both or neither.
+ * Has Compute check a new Instance's first Domain, before anything is written. `insertInstance`
+ * takes the result.
  */
-export const createInstance = Effect.fn("createInstance")(function* (
+export const prepareInstance = Effect.fn("prepareInstance")(function* (
   config: ComputeConfig,
-  organizationId: OrganizationId,
   rawDomain: string,
 ) {
   const registry = yield* Registry;
   const random = yield* SecureRandom.SecureRandom;
-  yield* readOrganization(organizationId);
-  yield* readDefaultStorageQuotas(registry);
-
   const domain = normalizeDomain(rawDomain);
   yield* ensureDomainNotAdmitted(registry, domain);
 
-  const instanceId = yield* Effect.sync(InstanceId.make);
+  const id = yield* Effect.sync(InstanceId.make);
   const domainId = yield* Effect.sync(DomainId.make);
   const token = yield* random.uuidV4();
-  const { records } = yield* requestComputeRecordChecks(config, { instanceId, domain }, token);
+  const { records } = yield* requestComputeRecordChecks(config, { instanceId: id, domain }, token);
+  return { id, domainId, domain, token, records };
+});
 
+/**
+ * Writes a prepared Instance with its first Domain (pending and primary) and the deployment's
+ * default Storage Quotas, all or nothing, in the caller's transaction when it has one.
+ */
+export const insertInstance = Effect.fn("insertInstance")(function* (
+  organizationId: OrganizationId,
+  { id, domainId, domain, token, records }: Effect.Success<ReturnType<typeof prepareInstance>>,
+) {
+  const registry = yield* Registry;
   yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
       const defaults = yield* readDefaultStorageQuotas(transaction);
       yield* ensureDomainNotAdmitted(transaction, domain);
       yield* transaction.insert(instances).values({
-        id: instanceId,
+        id,
         organizationId,
         primaryDomainId: domainId,
         storageLimitBytes: defaults.instanceLimitBytes,
@@ -176,22 +183,31 @@ export const createInstance = Effect.fn("createInstance")(function* (
       yield* transaction.insert(domainClaims).values({
         id: domainId,
         domain,
-        instanceId,
+        instanceId: id,
         token,
       });
-      yield* insertRecordChecks(transaction, { instanceId, domain }, records);
+      yield* insertRecordChecks(transaction, { instanceId: id, domain }, records);
     }),
   );
-
   return {
-    id: instanceId,
+    id,
     organizationId,
-    primaryDomain: {
-      id: domainId,
-      name: domain,
-      status: "pending" as const,
-    },
+    primaryDomain: { id: domainId, name: domain, status: "pending" as const },
   };
+});
+
+/**
+ * Creates an Instance with its first Domain (pending and primary) and the deployment's default
+ * Storage Quotas. Creates both or neither.
+ */
+export const createInstance = Effect.fn("createInstance")(function* (
+  config: ComputeConfig,
+  organizationId: OrganizationId,
+  domain: string,
+) {
+  yield* readOrganization(organizationId);
+  yield* readDefaultStorageQuotas(yield* Registry);
+  return yield* insertInstance(organizationId, yield* prepareInstance(config, domain));
 });
 
 /** Reads an Instance, its Primary Domain and its Storage Quota usage and limits. */

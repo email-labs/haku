@@ -1,7 +1,12 @@
 /** Better Auth: Users' sessions and API Keys, and the rules that fix Organization owners. */
 
 import { apiKey } from "@better-auth/api-key";
-import { getCurrentAdapter, getCurrentAuthEndpointContext } from "@better-auth/core/context";
+import {
+  getCurrentAdapter,
+  getCurrentAuthEndpointContext,
+  runWithTransaction,
+} from "@better-auth/core/context";
+import type { DBAdapter } from "@better-auth/core/db/adapter";
 import {
   ApiKeyId,
   CredentialId,
@@ -19,7 +24,7 @@ import { organization } from "better-auth/plugins";
 import { Context, Data, Effect, Layer, Option, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { promiseRegistry } from "./database";
+import { promiseRegistry, Registry, transactionRegistry } from "./database";
 import { operationFailed } from "./failures";
 import * as tables from "./schema";
 
@@ -118,6 +123,21 @@ const refuseOrganizationChanges = createAuthMiddleware(({ path }) =>
     : Promise.resolve(),
 );
 
+/** Maps Better Auth's models to the registry's tables. */
+const adapterSettings = {
+  provider: "pg",
+  schema: {
+    user: tables.users,
+    session: tables.sessions,
+    account: tables.credentials,
+    verification: tables.verifications,
+    organization: tables.organizations,
+    member: tables.memberships,
+    invitation: tables.invitations,
+    apikey: tables.apiKeys,
+  },
+} as const;
+
 const makeAuth = Effect.fn("makeAuth")(function* ({
   registryUrl,
   secret,
@@ -147,20 +167,7 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
         );
       },
     },
-    database: drizzleAdapter(database, {
-      provider: "pg",
-      transaction: true,
-      schema: {
-        user: tables.users,
-        session: tables.sessions,
-        account: tables.credentials,
-        verification: tables.verifications,
-        organization: tables.organizations,
-        member: tables.memberships,
-        invitation: tables.invitations,
-        apikey: tables.apiKeys,
-      },
-    }),
+    database: drizzleAdapter(database, { ...adapterSettings, transaction: true }),
     advanced: {
       // Stated because Better Auth skips both checks by itself when NODE_ENV is `test`.
       disableOriginCheck: false,
@@ -207,12 +214,48 @@ export class Auth extends Context.Service<Auth, Effect.Success<ReturnType<typeof
 /** Builds Better Auth with its own registry connections. */
 export const authLayer = (settings: AuthSettings) => Layer.effect(Auth, makeAuth(settings));
 
-/** Runs a call to Better Auth's API in-process. */
+/** The adapter of the running `withAuthTransaction`, if any. */
+const AuthTransaction = Context.Reference<DBAdapter | undefined>("haku/AuthTransaction", {
+  defaultValue: () => undefined,
+});
+
+/** Runs a call to Better Auth's API in-process, in the transaction of `withAuthTransaction`. */
 export const callAuth = <A>(
   call: (auth: Auth["Service"]) => Promise<A>,
 ): Effect.Effect<A, AuthFailed, Auth> =>
-  Auth.use((auth) =>
-    Effect.tryPromise({ try: () => call(auth), catch: (cause) => new AuthFailed({ cause }) }),
+  Effect.gen(function* () {
+    const auth = yield* Auth;
+    const adapter = yield* AuthTransaction;
+    const failed = (cause: unknown) => new AuthFailed({ cause });
+    if (adapter === undefined) {
+      return yield* Effect.tryPromise({ try: () => call(auth), catch: failed });
+    }
+    // Better Auth cannot be interrupted, so the transaction must not end while it still writes.
+    return yield* Effect.uninterruptible(
+      Effect.tryPromise({
+        try: async (): Promise<A> =>
+          await runWithTransaction(adapter, async () => await call(auth)),
+        catch: failed,
+      }),
+    );
+  });
+
+/**
+ * Runs `effect` in one registry transaction, which `callAuth` joins inside it. Otherwise Better
+ * Auth writes through connections of its own, which a rollback here would not undo.
+ */
+export const withAuthTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Registry.use((registry) =>
+    registry.transaction(() =>
+      Effect.gen(function* () {
+        const database = yield* transactionRegistry;
+        const { options } = yield* callAuth((auth) => auth.$context);
+        const adapter = drizzleAdapter(database, { ...adapterSettings, transaction: false })(
+          options,
+        );
+        return yield* Effect.provideService(effect, AuthTransaction, adapter);
+      }),
+    ),
   );
 
 /** Hands a request to Better Auth, with its body read under the server's own size limit. */

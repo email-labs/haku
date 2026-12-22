@@ -106,19 +106,26 @@ export async function startManagementApi({
       callAuth((instance) => instance.api.createApiKey({ body: { userId, configId } })),
     );
 
-  async function createUser({ isAdministrator = false } = {}): Promise<TestUser> {
-    const email = `${crypto.randomUUID()}@example.test`;
-    const { id, cookie } = await runtime.runPromise(
+  /** Starts a session for a User, without the sign-in a browser would go through. */
+  const createSession = (userId: string): Promise<Credentials> =>
+    runtime.runPromise(
       callAuth(async ({ $context }) => {
         const { internalAdapter, secret, authCookies } = await $context;
-        const user = await internalAdapter.createUser(
+        const { token } = await internalAdapter.createSession(userId);
+        const value = encodeURIComponent(`${token}.${await makeSignature(token, secret)}`);
+        return { cookie: `${authCookies.sessionToken.name}=${value}`, origin };
+      }),
+    );
+
+  async function createUser({ isAdministrator = false } = {}): Promise<TestUser> {
+    const email = `${crypto.randomUUID()}@example.test`;
+    const { id } = await runtime.runPromise(
+      callAuth(async ({ $context }) =>
+        (await $context).internalAdapter.createUser(
           { name: "Test User", email, emailVerified: true, isAdministrator },
           { method: "test" },
-        );
-        const { token } = await internalAdapter.createSession(user.id);
-        const value = encodeURIComponent(`${token}.${await makeSignature(token, secret)}`);
-        return { id: user.id, cookie: `${authCookies.sessionToken.name}=${value}` };
-      }),
+        ),
+      ),
     );
     const userId = Schema.decodeUnknownSync(UserId.schema)(id);
     madeUsers.push(userId);
@@ -126,7 +133,7 @@ export async function startManagementApi({
     return {
       id: userId,
       email,
-      session: { cookie, origin },
+      session: await createSession(userId),
       fullKey: bearer(await createKey(userId, "user-full")),
       readKey: bearer(await createKey(userId, "default")),
     };
@@ -139,6 +146,7 @@ export async function startManagementApi({
     /** The deployment's Administrator, made first so every Organization gets it as an owner. */
     administrator: await createUser({ isAdministrator: true }),
     createUser,
+    createSession,
     createOrganization: async ({ id: userId }: TestUser, name = "Acme") =>
       (await runtime.runPromise(createOrganization({ name, userId }))).id,
     dispose: async () => {

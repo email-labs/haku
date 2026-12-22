@@ -3,7 +3,8 @@
 import { PgClient } from "@effect/sql-pg";
 import { SQL } from "bun";
 import { drizzle } from "drizzle-orm/bun-sql";
-import { makeWithDefaults } from "drizzle-orm/effect-postgres";
+import { effectPgCodecs, makeWithDefaults } from "drizzle-orm/effect-postgres";
+import { drizzle as drizzleRemote } from "drizzle-orm/pg-proxy";
 import { Context, Data, Effect, Layer, Redacted } from "effect";
 
 class RegistryUnavailable extends Data.TaggedError("RegistryUnavailable")<{
@@ -53,3 +54,20 @@ export const promiseRegistry = (url: Redacted.Redacted<string>) =>
         ),
       ),
   ).pipe(Effect.map((client) => drizzle({ client })));
+
+/**
+ * A Drizzle client that returns Promises, whose queries run in the current fiber's registry
+ * transaction. For Better Auth alone, and only until that transaction ends.
+ */
+export const transactionRegistry = Effect.gen(function* () {
+  const { $client: client } = yield* Registry;
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  return drizzleRemote(
+    async (text, params, method) => {
+      const query = client.unsafe(text, params);
+      const rows = await run(method === "all" ? query.values : query.withoutTransform);
+      return { rows: [...rows] };
+    },
+    { codecs: effectPgCodecs },
+  );
+});

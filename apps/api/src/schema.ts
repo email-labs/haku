@@ -635,6 +635,7 @@ export const deploymentSettings = pgTable(
   "deployment_settings",
   {
     singleton: boolean("singleton").primaryKey().default(true),
+    setupComplete: boolean("setup_complete").default(false).notNull(),
     usersCanCreateOrganizations: boolean("users_can_create_organizations").default(true).notNull(),
     defaultStorageQuotasConfigured: boolean("default_storage_quotas_configured")
       .default(false)

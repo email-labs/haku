@@ -6,7 +6,7 @@ import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import type { organizationCreate } from "@haku/contract/organizations";
 import { Forbidden, NotFound } from "@haku/contract/problems";
-import { OrganizationId, type UserId } from "@haku/id";
+import { MembershipId, OrganizationId, type UserId } from "@haku/id";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -16,7 +16,7 @@ import { ownedByCaller } from "./caller";
 import { Registry } from "./database";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
-import { deploymentSettings, organizations, users } from "./schema";
+import { deploymentSettings, memberships, organizations, users } from "./schema";
 
 const shown = { id: organizations.id, name: organizations.name };
 
@@ -69,6 +69,16 @@ export const createOrganization = Effect.fn("createOrganization")(function* ({
     );
   });
   return { id, name };
+});
+
+/** Makes a new Administrator an owner of every Organization that already exists. */
+export const ownEveryOrganization = Effect.fn("ownEveryOrganization")(function* (userId: UserId) {
+  const registry = yield* Registry;
+  const existing = yield* registry.select({ organizationId: organizations.id }).from(organizations);
+  for (const { organizationId } of existing) {
+    const id = yield* Effect.sync(MembershipId.make);
+    yield* registry.insert(memberships).values({ id, organizationId, userId, role: "owner" });
+  }
 });
 
 /** Decides which User owns a new Organization, or refuses the caller. */
