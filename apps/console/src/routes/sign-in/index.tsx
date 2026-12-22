@@ -45,7 +45,7 @@ function SignInPage() {
         <Alert variant="warning">
           <AlertTitle>This sign-in link no longer works</AlertTitle>
           <AlertDescription>
-            It was already used, or it has expired. Get a new one.
+            It was already used, or it has expired. Ask for a new one, or sign in another way.
           </AlertDescription>
         </Alert>
       )}
@@ -55,7 +55,10 @@ function SignInPage() {
       ) : (
         <>
           {status.data.signInMethods.length === 0 && (
-            <Text>No sign-in method is configured on this server.</Text>
+            <>
+              <Text>No sign-in method is configured on this server.</Text>
+              <ServerCommand email={refusedLink?.email} />
+            </>
           )}
           {status.data.signInMethods.includes("email") && (
             <EmailSignIn email={refusedLink?.email} returnTo={returnTo} />
@@ -63,7 +66,6 @@ function SignInPage() {
           {status.data.signInMethods.includes("github") && (
             <GitHubSignIn returnTo={returnTo} isMain={status.data.signInMethods.length === 1} />
           )}
-          <ServerCommand email={refusedLink?.email} />
         </>
       )}
     </CenteredPage>
@@ -79,7 +81,7 @@ function Return({ to }: { to: string }) {
 /** An address a shell reads as one plain word. Links are not trusted: anyone can write one. */
 const plainAddress = /^[a-z0-9][a-z0-9._/=#+-]*@[a-z0-9.-]+$/i;
 
-/** How to get a link from the server, which always works, with the address filled in if known. */
+/** How to get a link from the server when it has no other way in, with the address if known. */
 function ServerCommand({ email = "" }: { email: string | undefined }) {
   const address = plainAddress.test(email) ? email : "<email>";
   return (

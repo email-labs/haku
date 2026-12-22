@@ -1,6 +1,5 @@
-/** The fields of setup's steps. Each shows its mistake below it and is described by it. */
+/** The field of setup's storage limits. It shows its mistake below it and is described by it. */
 import { Field, FieldDescription, FieldError, FieldLabel } from "@haku/ui/components/field";
-import { Input } from "@haku/ui/components/input";
 import {
   InputGroup,
   InputGroupAddon,
@@ -9,41 +8,10 @@ import {
 } from "@haku/ui/components/input-group";
 import { Label } from "@haku/ui/components/label";
 import { Switch } from "@haku/ui/components/switch";
-import { type ComponentProps, useId } from "react";
+import { useId } from "react";
 
+import type { FieldProps } from "../components/text-field";
 import type { Limit } from "./answers";
-
-type FieldProps<Value> = {
-  readonly label: string;
-  readonly error: string | undefined;
-  readonly value: Value;
-  readonly onChange: (value: Value) => void;
-};
-
-/** One line of text. */
-export function TextField({
-  label,
-  error,
-  value,
-  onChange,
-  ...props
-}: FieldProps<string> & Omit<ComponentProps<"input">, keyof FieldProps<string>>) {
-  const id = useId();
-  return (
-    <Field data-invalid={error !== undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Input
-        {...props}
-        id={id}
-        value={value}
-        aria-invalid={error !== undefined}
-        aria-describedby={error === undefined ? undefined : `${id}-error`}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      <FieldError id={`${id}-error`}>{error}</FieldError>
-    </Field>
-  );
-}
 
 /** A storage limit in gigabytes, or none. */
 export function LimitField({

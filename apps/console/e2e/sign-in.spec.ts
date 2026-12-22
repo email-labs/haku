@@ -8,7 +8,6 @@ const signIn = (page: Page) => page.getByRole("button", { name: "Sign in" }).cli
 const home = (page: Page) =>
   page.getByRole("heading", { name: administrator.organization, level: 1 });
 const signInPage = (page: Page) => page.getByRole("heading", { name: "Sign in", level: 1 });
-const command = (page: Page) => page.getByRole("textbox", { name: "Docker Compose command" });
 
 test("a User signs in with a link and signs out", async ({ page, context }) => {
   const link = (await haku("sign-in-link", email)).trim();
@@ -17,7 +16,8 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
     await page.goto("/?from=bookmark");
     await expect(signInPage(page)).toBeVisible();
     await expect(page.getByRole("button", { name: "Email me a link" })).toBeVisible();
-    await expect(command(page)).toHaveValue(/ haku sign-in-link <email>$/);
+    // Only a server without a sign-in method needs it.
+    await expect(page.getByText("haku sign-in-link")).toBeHidden();
     await expectAccessible(page);
   });
 
@@ -61,7 +61,7 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
     await linked.goto(link);
     await expect(signInPage(linked)).toBeVisible();
     await expect(linked.getByText("This sign-in link no longer works")).toBeVisible();
-    await expect(command(linked)).toHaveValue(new RegExp(` ${email.replace("+", "\\+")}$`));
+    await expect(linked.getByRole("textbox", { name: "Email" })).toHaveValue(email);
     await expectAccessible(linked);
   });
 
@@ -77,11 +77,6 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
     await signIn(page);
     await expect(home(page)).toBeVisible();
   });
-});
-
-test("an address in a link that a shell could run is not put in a command", async ({ page }) => {
-  await page.goto(`/sign-in/link#token=used&email=${encodeURIComponent("$(id)@example.test")}`);
-  await expect(command(page)).toHaveValue(/ haku sign-in-link <email>$/);
 });
 
 test("an address without a page says so", async ({ page }) => {

@@ -17,13 +17,12 @@ export function FindSetupLink({ refused }: { readonly refused: boolean }) {
         <Alert variant="warning">
           <AlertTitle>This setup link does not work</AlertTitle>
           <AlertDescription>
-            Each start of the api service and each new link replaces the one before it.
+            Each start of Haku and each new link replaces the one before it.
           </AlertDescription>
         </Alert>
       )}
       <Text>
-        Haku is not set up yet. Whoever runs this server can do it with the setup link in the log of
-        the api service.
+        Haku is not set up yet. Whoever runs this server can do it with the setup link in its log.
       </Text>
       <CopyField label="Find the link in the log" value="docker compose logs api" />
       <CopyField label="Or get a new one" value={setupLinkCommand} />

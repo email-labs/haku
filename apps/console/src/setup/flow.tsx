@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { management } from "../api";
+import { WhatToTry } from "../components/what-to-try";
 import { statusQuery } from "../queries";
 import {
   type Answers,
@@ -218,8 +219,7 @@ function Failure({ error }: { readonly error: Error }) {
     <Alert variant="destructive">
       <AlertTitle>Haku could not be set up</AlertTitle>
       <AlertDescription>
-        Check your connection and that the api and compute services are running, then try again.
-        Your answers are still here.
+        Your answers are still here. <WhatToTry />
       </AlertDescription>
     </Alert>
   );

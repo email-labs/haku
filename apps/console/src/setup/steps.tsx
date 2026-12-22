@@ -2,6 +2,7 @@
 import type { GlyphName } from "@haku/ui/components/glyph";
 import type { ReactNode } from "react";
 
+import { TextField } from "../components/text-field";
 import {
   type Answers,
   type FieldErrors,
@@ -9,7 +10,7 @@ import {
   type Limit,
   organizationNameOf,
 } from "./answers";
-import { LimitField, TextField } from "./fields";
+import { LimitField } from "./fields";
 
 /** What a step's fields are given. */
 type StepProps = {
@@ -35,6 +36,7 @@ type SetupStep = {
 const describeLimit = ({ unlimited, gigabytes }: Limit) =>
   unlimited ? "Unlimited" : `${gigabytes.trim()} GB`;
 
+/** The steps before Haku is set up. */
 export const steps: readonly SetupStep[] = [
   {
     label: "Administrator",

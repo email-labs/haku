@@ -344,7 +344,7 @@ test("invalid and missing answers are named and write nothing", async () => {
   expect(await refusalOf({ name: " " })).toContain("--name must be");
   // Better Auth could not sign in a User with any of the last three.
   for (const email of ["ada", "ada@localhost", "a&b@example.test", "ada@mail.xn--p1ai"]) {
-    expect(await refusalOf({ email })).toContain("--email must be");
+    expect(await refusalOf({ email })).toMatch(/--email must be .* only unaccented letters/);
   }
   expect(await refusalOf({ organization: "" })).toContain("--organization must be");
   expect(await refusalOf({ limit: "plenty" })).toContain("--limit must be");
