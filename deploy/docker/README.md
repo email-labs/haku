@@ -15,11 +15,12 @@ docker compose up --build --detach
 | `registry-roles` | Grants Compute access to read routes and Worker access to publish the catalog, then exits |
 | `compute` | Mail operations; holds the `compute-data` volume with instance databases and message objects |
 | `worker` | Publishes the Sending Connection catalog, runs Test Sends and mounts Message Storage read-only |
+| `api` | Serves the console, Better Auth and Management API on loopback at `HAKU_CONSOLE_PORT` (8090 by default) |
 | `seed` | Creates the seed instance, its domain and mail account through Compute, then exits |
 | `edge` | Inbound SMTP, published on `HAKU_SMTP_PORT` (25 by default), SMTP Submission with required STARTTLS on `HAKU_SUBMISSION_PORT` (587) and implicit TLS on `HAKU_SUBMISSIONS_PORT` (465), IMAP STARTTLS on `HAKU_IMAP_PORT` (143 by default), implicit TLS IMAP on `HAKU_IMAPS_PORT` (993 by default), and JMAP on loopback at `HAKU_JMAP_PORT` (8080 by default) |
 
 Edge, Compute and Worker build from [`services.Dockerfile`](services.Dockerfile) into
-separate images. `migrate` and `seed` share the control plane's image, built
+separate images. `api`, `migrate` and `seed` share the control plane's image, built
 from [`api.Dockerfile`](api.Dockerfile). Set the required environment variables
 in `.env` or the shell before starting Compose. Generate separate values for
 `HAKU_WORKER_REGISTRY_PASSWORD` and `HAKU_WORKER_SECRET` when upgrading an existing deployment.
@@ -60,8 +61,9 @@ JMAP traffic to the loopback JMAP port using TLS.
 ## Console and API settings
 
 The `api` service runs the console, sign-in and the management API in one
-process. It arrives with the [console milestone](https://github.com/email-labs/haku/issues/46);
-Compose does not run it yet. [Packaging](../../docs/architecture.md#packaging)
+process. It starts after migrations, independently of Compute. Compose checks
+`/healthz`. Open `http://localhost:8090` for the console placeholder. Run Server
+Commands with `docker compose exec api haku <command>`. [Packaging](../../docs/architecture.md#packaging)
 describes how it behaves.
 
 | Setting | Required or default | What it does | Restart |
@@ -125,8 +127,8 @@ the key once with `openssl rand -hex 32` and keep it, because the stored
 private keys cannot be opened without it. Compute starts without the key, and
 refuses DKIM changes until it is set.
 
-The `dkim` service runs `haku dkim` against Compute, with
-`docker compose --profile tools run --rm dkim <action> --instance <instance-id> --domain <domain>`.
+Run `haku dkim` against Compute with
+`docker compose exec api haku dkim <action> --instance <instance-id> --domain <domain>`.
 `status` shows a domain's selectors and key readiness. `stage` creates a pending
 selector and prints the key record to publish, as `<selector>._domainkey.<domain>`.
 `activate` promotes it after a fresh DNS lookup finds exactly that record, and
@@ -243,7 +245,7 @@ to the directory. Restart Worker to apply changes to configuration or passwords.
 Read the desired and active assignment for each Domain from the Platform Registry.
 
 ```sh
-docker compose run --rm --no-deps migrate haku sending status
+docker compose exec api haku sending status
 ```
 
 ### Test and activate external SMTP
@@ -261,7 +263,7 @@ publish and verify the selector before running the Test Send.
 Run a Test Send from an existing Mail Account to a mailbox you can check.
 
 ```sh
-docker compose run --rm --no-deps seed haku sending test \
+docker compose exec api haku sending test \
   --domain example.test --from seed-mail@example.test --to recipient@example.net \
   --connection primary
 ```
@@ -327,7 +329,7 @@ publish and verify an active [DKIM selector](#dkim-selectors) for the Domain.
 Run a Test Send to activate the connection.
 
 ```sh
-docker compose run --rm --no-deps seed haku sending test \
+docker compose exec api haku sending test \
   --domain example.test --from seed-mail@example.test --to recipient@example.net \
   --connection direct
 ```

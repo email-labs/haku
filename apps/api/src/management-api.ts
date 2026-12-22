@@ -24,6 +24,7 @@ import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import { type Auth, authRoutes, isAuthPath } from "./auth";
 import { authorizeBilling, billingStorageQuotaHandlers } from "./billing-storage-quotas";
 import { billingStorageQuotaApi } from "./billing-storage-quotas-contract";
+import { consoleRoutes } from "./console";
 import { authorizeCallers } from "./caller";
 import type { ComputeConfig } from "./compute";
 import type { Registry } from "./database";
@@ -151,6 +152,8 @@ export function managementApi<E, AuthE>({
       Layer.provide(billingStorageQuotaHandlers),
     ),
     authRoutes,
+    HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok")),
+    consoleRoutes,
     requestBoundary,
   ).pipe(
     Layer.provide(authorizeCallers(publicUrl)),

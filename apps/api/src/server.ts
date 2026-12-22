@@ -1,4 +1,4 @@
-/** Hosts the administrator management API on a private listener. */
+/** Hosts the console, Better Auth and Management API on one listener. */
 
 import { serve } from "bun";
 import { ServerError } from "@haku/contract/problems";
@@ -12,10 +12,10 @@ import { constantTimeEqual } from "./authorization";
 import {
   authSecretSetting,
   billingSecretSetting,
+  consoleSettings,
   controlPlaneConfig,
   publicUrlSetting,
   registryUrl,
-  storageApiBind,
 } from "./config";
 import { registryLayer } from "./database";
 import { managementApi, requestIdHeader } from "./management-api";
@@ -51,7 +51,7 @@ function reportRequestFailure(error: unknown) {
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
-    const bind = yield* storageApiBind;
+    const { bind } = yield* consoleSettings;
     const registry = yield* registryUrl;
     const billingSecret = yield* billingSecretSetting;
     const authSecret = yield* authSecretSetting;
@@ -65,10 +65,10 @@ await runCommand(
       }),
     ] as const;
     for (const [index, [name, secret]] of secrets.entries()) {
-      for (const [other, otherSecret] of secrets.slice(0, index)) {
+      for (const [, otherSecret] of secrets.slice(0, index)) {
         if (constantTimeEqual(Redacted.value(secret), Redacted.value(otherSecret))) {
           return yield* new ManagementApiFailed({
-            message: `${name} must differ from ${other}`,
+            message: `Missing or invalid setting ${name}`,
             cause: undefined,
           });
         }
@@ -90,7 +90,7 @@ await runCommand(
       try: () =>
         serve({
           hostname: bind.hostname.replace(/^\[|\]$/g, ""),
-          port: Number(bind.port),
+          port: Number(bind.port || 80),
           fetch: (request) => app.handler(request),
           error: reportRequestFailure,
         }),

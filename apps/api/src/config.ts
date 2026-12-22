@@ -9,17 +9,31 @@ class InvalidSetting extends Data.TaggedError("InvalidSetting")<{
   cause: unknown;
 }> {}
 
-const setting = <A>(name: string, schema: Schema.ConstraintCodec<A, unknown>) =>
+const invalid = (name: string, cause?: unknown) =>
+  new InvalidSetting({ message: `Missing or invalid setting ${name}`, cause });
+
+const optional = <A>(name: string, schema: Schema.ConstraintCodec<A, unknown>) =>
   Config.schema(schema, name).pipe(
-    Effect.mapError(
-      (cause) => new InvalidSetting({ message: `Missing or invalid setting ${name}`, cause }),
-    ),
+    Config.option,
+    Effect.mapError((cause) => invalid(name, cause)),
   );
+
+const setting = <A>(name: string, schema: Schema.ConstraintCodec<A, unknown>) =>
+  Config.schema(schema, name).pipe(Effect.mapError((cause) => invalid(name, cause)));
 
 /** The registry connection URL, including any credentials. */
 export const registryUrl = setting(
   "HAKU_REGISTRY_URL",
-  Schema.Redacted(Schema.String.check(Schema.isPattern(/^postgres(?:ql)?:\/\//))),
+  Schema.Redacted(
+    Schema.String.check(
+      Schema.makeFilter((value) => {
+        const url = URL.parse(value);
+        return (
+          !!url?.hostname && ["postgres:", "postgresql:"].includes(url.protocol) && url.port !== "0"
+        );
+      }),
+    ),
+  ),
 );
 
 /** A domain name in its ASCII form, so an internationalized label is written as `xn--`. */
@@ -28,21 +42,26 @@ export const domainName = Schema.String.check(
   Schema.isPattern(new RegExp(`^${domainNamePattern}(?![\\s\\S])`)),
 );
 
-const computeUrl = Schema.URLFromString.check(
+const origin = Schema.URLFromString.check(
   Schema.makeFilter(
     (url) =>
-      (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password,
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password &&
+      url.pathname === "/" &&
+      !url.search &&
+      !url.hash &&
+      url.port !== "0",
   ),
 );
 
 /** The private origin of Compute, which the control-plane commands call. */
-export const computeUrlSetting = setting("HAKU_COMPUTE_URL", computeUrl);
+export const computeUrlSetting = setting("HAKU_COMPUTE_URL", origin);
+
+const secret = Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/)));
 
 /** The token Compute accepts for control-plane operations. */
-export const controlPlaneSecretSetting = setting(
-  "HAKU_CONTROL_PLANE_SECRET",
-  Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),
-);
+export const controlPlaneSecretSetting = setting("HAKU_CONTROL_PLANE_SECRET", secret);
 
 /** Compute settings shared by deployment commands. */
 export const controlPlaneConfig = Effect.all({
@@ -51,29 +70,10 @@ export const controlPlaneConfig = Effect.all({
 });
 
 /** The key that signs Users' sessions. */
-export const authSecretSetting = setting(
-  "HAKU_AUTH_SECRET",
-  Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),
-);
+export const authSecretSetting = setting("HAKU_AUTH_SECRET", secret);
 
 /** The origin browsers use. Without it, each request's own origin counts. */
-export const publicUrlSetting = Config.schema(
-  Schema.URLFromString.check(
-    Schema.makeFilter(
-      (url) =>
-        (url.protocol === "http:" || url.protocol === "https:") &&
-        !url.username &&
-        !url.password &&
-        url.pathname === "/" &&
-        !url.search &&
-        !url.hash,
-    ),
-  ),
-  "HAKU_PUBLIC_URL",
-).pipe(
-  Config.option,
-  Effect.mapError((cause) => new InvalidSetting({ message: "Invalid HAKU_PUBLIC_URL", cause })),
-);
+export const publicUrlSetting = optional("HAKU_PUBLIC_URL", origin);
 
 /** Age in seconds after which the sending command warns about the catalog. */
 export const sendingStaleSeconds = Config.schema(
@@ -81,9 +81,7 @@ export const sendingStaleSeconds = Config.schema(
   "HAKU_SENDING_STALE_SECONDS",
 ).pipe(
   Config.withDefault(120),
-  Effect.mapError(
-    (cause) => new InvalidSetting({ message: "Invalid HAKU_SENDING_STALE_SECONDS", cause }),
-  ),
+  Effect.mapError((cause) => invalid("HAKU_SENDING_STALE_SECONDS", cause)),
 );
 
 /** The settings of `sending test`, decoded before it reads the registry. */
@@ -109,31 +107,60 @@ export const seedConfig = Effect.all({
   Effect.flatMap((seed) => Effect.map(controlPlaneConfig, (compute) => ({ ...seed, ...compute }))),
 );
 
-/** Bind address of the authenticated management API. */
-export const storageApiBind = setting(
-  "HAKU_STORAGE_API_BIND",
-  Schema.URLFromString.check(
-    Schema.makeFilter(
-      (url) =>
-        url.protocol === "http:" &&
-        !url.username &&
-        !url.password &&
-        url.port !== "" &&
-        url.pathname === "/" &&
-        !url.search &&
-        !url.hash,
-    ),
+/** Listener and published port can differ when Compose forwards the console. */
+const apiBind = Config.schema(
+  Schema.String.check(
+    Schema.isPattern(/^http:\/\/(?:\[[^\]]+\]|[^/:?#@\s]+):[0-9]+\/?$/),
+    Schema.makeFilter((value) => URL.canParse(value) && new URL(value).port !== "0"),
   ),
+  "HAKU_API_BIND",
+).pipe(
+  Config.withDefault("http://127.0.0.1:8090"),
+  Effect.map((value) => new URL(value)),
+  Effect.mapError((cause) => invalid("HAKU_API_BIND", cause)),
 );
 
-/** Token of the billing integration, which alone may set a billing-managed Instance limit. */
-export const billingSecretSetting = Config.schema(
-  Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}(?![\s\S])/))),
-  "HAKU_BILLING_SECRET",
-).pipe(
-  Config.option,
-  Effect.mapError((cause) => new InvalidSetting({ message: "Invalid HAKU_BILLING_SECRET", cause })),
+const credential = Schema.NonEmptyString.check(Schema.isTrimmed(), Schema.isPattern(/^\S+$/));
+const sender = Schema.String.check(
+  Schema.isPattern(/^(?:[^<>\r\n]+ <[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)$/),
 );
+
+/** Validate optional integrations together so neither can start half configured. */
+export const consoleSettings = Effect.gen(function* () {
+  const bind = yield* apiBind;
+  const smtp = yield* optional(
+    "HAKU_SMTP_URL",
+    Schema.Redacted(
+      Schema.String.check(
+        Schema.makeFilter((value) => {
+          const url = URL.parse(value);
+          return !!url?.hostname && ["smtp:", "smtps:"].includes(url.protocol) && url.port !== "0";
+        }),
+      ),
+    ),
+  );
+  const from = yield* optional("HAKU_SMTP_FROM", sender);
+  if (smtp._tag !== from._tag)
+    return yield* invalid(smtp._tag === "None" ? "HAKU_SMTP_URL" : "HAKU_SMTP_FROM");
+  const clientId = yield* optional("HAKU_GITHUB_CLIENT_ID", credential);
+  const clientSecret = yield* optional("HAKU_GITHUB_CLIENT_SECRET", Schema.Redacted(credential));
+  if (clientId._tag !== clientSecret._tag)
+    return yield* invalid(
+      clientId._tag === "None" ? "HAKU_GITHUB_CLIENT_ID" : "HAKU_GITHUB_CLIENT_SECRET",
+    );
+  const port = yield* Config.schema(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })),
+    "HAKU_CONSOLE_PORT",
+  ).pipe(
+    Config.withDefault(Number(bind.port || 80)),
+    Effect.mapError((cause) => invalid("HAKU_CONSOLE_PORT", cause)),
+  );
+  const hostname = yield* setting("HAKU_EDGE_HOSTNAME", domainName);
+  return { bind, smtp, from, clientId, clientSecret, port, hostname };
+});
+
+/** Token of the billing integration, which alone may set a billing-managed Instance limit. */
+export const billingSecretSetting = optional("HAKU_BILLING_SECRET", secret);
 
 const optionalText = (name: string) =>
   Config.schema(Schema.String, name).pipe(
@@ -141,7 +168,7 @@ const optionalText = (name: string) =>
     Effect.map((value) =>
       value._tag === "Some" && value.value.trim() !== "" ? value.value : undefined,
     ),
-    Effect.mapError((cause) => new InvalidSetting({ message: `Invalid ${name}`, cause })),
+    Effect.mapError((cause) => invalid(name, cause)),
   );
 
 /**

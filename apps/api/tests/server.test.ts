@@ -1,0 +1,55 @@
+/** The API process rejects bad deployment settings before opening connections. */
+import { expect, test } from "bun:test";
+
+const settings = {
+  HAKU_COMPUTE_URL: "http://compute:8081",
+  HAKU_CONTROL_PLANE_SECRET: "a".repeat(64),
+  HAKU_AUTH_SECRET: "b".repeat(64),
+  HAKU_REGISTRY_URL: "postgres://localhost/haku",
+  HAKU_EDGE_HOSTNAME: "mx.example.test",
+};
+
+function rejects(name: string, changes: Record<string, string>) {
+  const result = Bun.spawnSync([process.execPath, import.meta.dir + "/../src/server.ts"], {
+    env: { ...settings, ...changes },
+    timeout: 5000,
+  });
+  expect(result.exitCode).toBe(1);
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(output).toContain(`Missing or invalid setting ${name}`);
+  expect(output).not.toContain("sentinel");
+}
+
+test("a partial SMTP configuration names the missing sender", () => {
+  rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" });
+});
+
+for (const name of Object.keys(settings)) {
+  test(`requires ${name}`, () => rejects(name, { [name]: "" }));
+}
+
+for (const [name, value] of Object.entries({
+  HAKU_API_BIND: "http://sentinel.test:1234/path",
+  HAKU_REGISTRY_URL: "postgres://sentinel:invalid",
+  HAKU_COMPUTE_URL: "https://sentinel.test/path",
+  HAKU_EDGE_HOSTNAME: "sentinel test",
+  HAKU_AUTH_SECRET: settings.HAKU_CONTROL_PLANE_SECRET,
+  HAKU_BILLING_SECRET: settings.HAKU_AUTH_SECRET,
+  HAKU_PUBLIC_URL: "https://sentinel.test/path",
+  HAKU_CONSOLE_PORT: "65536",
+  HAKU_SMTP_URL: "https://sentinel.test",
+  HAKU_SMTP_FROM: "sentinel",
+  HAKU_GITHUB_CLIENT_ID: "sentinel id",
+  HAKU_GITHUB_CLIENT_SECRET: "sentinel secret",
+})) {
+  test(`rejects invalid ${name}`, () => rejects(name, { [name]: value }));
+}
+
+test("a sender needs an SMTP server", () => {
+  rejects("HAKU_SMTP_URL", { HAKU_SMTP_FROM: "Haku <sentinel@example.test>" });
+});
+
+test("GitHub needs both credentials", () => {
+  rejects("HAKU_GITHUB_CLIENT_ID", { HAKU_GITHUB_CLIENT_SECRET: "sentinel" });
+  rejects("HAKU_GITHUB_CLIENT_SECRET", { HAKU_GITHUB_CLIENT_ID: "sentinel" });
+});
