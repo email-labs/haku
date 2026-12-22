@@ -51,7 +51,7 @@ function reportRequestFailure(error: unknown) {
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
-    const { bind } = yield* consoleSettings;
+    const { bind, smtp, clientId } = yield* consoleSettings;
     const registry = yield* registryUrl;
     const billingSecret = yield* billingSecretSetting;
     const authSecret = yield* authSecretSetting;
@@ -80,6 +80,10 @@ await runCommand(
       auth: authLayer({ registryUrl: registry, secret: authSecret, publicUrl }),
       publicUrl,
       billingSecret,
+      signInMethods: [
+        ...(Option.isSome(smtp) ? (["email"] as const) : []),
+        ...(Option.isSome(clientId) ? (["github"] as const) : []),
+      ],
     });
     yield* Effect.tryPromise({
       try: app.ready,

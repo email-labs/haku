@@ -35,7 +35,7 @@ import type {
   MailAccountStorageQuota,
   Organization,
 } from "../src/management";
-import { managementClient } from "../src/management";
+import { managementClient, managementSessionClient } from "../src/management";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -142,6 +142,20 @@ await test("credentials that do not allow a request reject with ForbiddenError",
       ForbiddenError,
     );
     assert.deepEqual(api.seen, ["Bearer key"]);
+  } finally {
+    await api.close();
+  }
+});
+
+await test("session mode sends no credential, and tells an ended session apart", async () => {
+  const api = await answering(401, problem("unauthorized", 401));
+  try {
+    await assert.rejects(
+      managementSessionClient(api.origin).organizations.list({ query: {} }),
+      UnauthorizedError,
+    );
+    assert.deepEqual(api.requests, ["GET /v1/organizations"]);
+    assert.deepEqual(api.seen, [undefined]);
   } finally {
     await api.close();
   }

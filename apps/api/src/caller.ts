@@ -96,6 +96,16 @@ const keyCaller = Effect.fn("identifyApiKey")(function* (key: string, changes: b
   return userCaller(found.user);
 });
 
+/**
+ * Fails with `Forbidden` unless a browser sent the request from the console: `publicUrl`, or
+ * without it the origin the request was sent to. Every change a cookie authorizes, or that sets
+ * one, needs this.
+ */
+export const requireSameOrigin = (request: Request, publicUrl: Option.Option<URL>) => {
+  const { origin } = Option.getOrElse(publicUrl, () => new URL(request.url));
+  return request.headers.get("origin") === origin ? Effect.void : Effect.fail(new Forbidden());
+};
+
 const sessionUser = Schema.Struct({ id: UserId.schema, isAdministrator: Schema.Boolean });
 
 const sessionCaller = Effect.fn("identifySession")(function* (
@@ -112,9 +122,8 @@ const sessionCaller = Effect.fn("identifySession")(function* (
   if (session === null) {
     return yield* new Unauthorized();
   }
-  const { origin } = Option.getOrElse(publicUrl, () => new URL(request.url));
-  if (changes && request.headers.get("origin") !== origin) {
-    return yield* new Forbidden();
+  if (changes) {
+    yield* requireSameOrigin(request, publicUrl);
   }
   return userCaller(yield* Schema.decodeUnknownEffect(sessionUser)(session.user));
 });

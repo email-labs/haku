@@ -32,6 +32,8 @@ import { domainHandlers, domainsLayer } from "./domains";
 import { instanceHandlers } from "./instances";
 import { mailAccountHandlers } from "./mail-accounts";
 import { organizationHandlers } from "./organizations";
+import { signInLinkHandlers } from "./sign-in-links";
+import { type SignInMethod, statusHandlers } from "./status";
 import { storageQuotaHandlers } from "./storage-quotas";
 
 /** The response header that carries the Request ID. */
@@ -129,17 +131,21 @@ export function managementApi<E, AuthE>({
   auth,
   publicUrl,
   billingSecret,
+  signInMethods,
 }: {
   readonly compute: ComputeConfig;
   readonly registry: Layer.Layer<Registry, E>;
   readonly auth: Layer.Layer<Auth, AuthE>;
   readonly publicUrl: Option.Option<URL>;
   readonly billingSecret: Option.Option<Redacted.Redacted<string>>;
+  readonly signInMethods: readonly SignInMethod[];
 }) {
   const routes = Layer.mergeAll(
     HttpApiBuilder.layer(contract, { openapiPath: "/openapi.json" }).pipe(
       Layer.provide(
         Layer.mergeAll(
+          statusHandlers(signInMethods),
+          signInLinkHandlers(publicUrl),
           organizationHandlers,
           instanceHandlers(compute),
           domainHandlers,

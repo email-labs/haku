@@ -1,14 +1,15 @@
 /** Sets up a fresh install from the terminal, asking for what its options leave out. */
 
 import { parseArgs } from "node:util";
-import { Data, Effect, Layer, Schema } from "effect";
+import { Data, Effect, Layer, Option, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
 import { authLayer } from "./auth";
-import { authSecretSetting, controlPlaneConfig, publicUrlSetting, registryUrl } from "./config";
+import { authSecretSetting, consoleOrigin, controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { requireSetupOpen, setUp, setupAnswers } from "./setup";
+import { printSignInLink } from "./sign-in-link-command";
 import { askLimit, parseLimit, processTerminal, type Terminal } from "./storage-quota-setup";
 
 class InvalidSetupAnswer extends Data.TaggedError("InvalidSetupAnswer")<{ message: string }> {}
@@ -25,10 +26,10 @@ const options = {
   domain: { type: "string" },
 } as const;
 
-type Option = keyof typeof options;
+type OptionName = keyof typeof options;
 
 /** Raw option values, as typed. */
-export type SetupFlags = { readonly [Name in Option]?: string | undefined };
+export type SetupFlags = { readonly [Name in OptionName]?: string | undefined };
 
 const parseFlags = (args: readonly string[]) =>
   Effect.try({
@@ -38,7 +39,7 @@ const parseFlags = (args: readonly string[]) =>
 
 /** An answer that is text, with what a valid one looks like. */
 type TextQuestion = {
-  readonly option: Option;
+  readonly option: OptionName;
   readonly question: string;
   readonly expected: string;
   readonly schema: Schema.Codec<string>;
@@ -128,23 +129,38 @@ export const resolveSetupAnswers = Effect.fn("resolveSetupAnswers")(function* (i
 const setupFailed = (cause: unknown) =>
   Effect.fail(new SetupFailed({ message: "Could not write to the Platform Registry", cause }));
 
-/** The `haku setup` Server Command. Shell access to the container authorizes it. */
+/** Setup is done, but its Administrator needs another way to get a Sign-in Link. */
+const setUpWithoutLink = (cause: unknown) =>
+  Effect.fail(
+    new SetupFailed({
+      message: "Haku is set up, but no Sign-in Link was issued. Run: haku sign-in-link <email>",
+      cause,
+    }),
+  );
+
+/** The `haku setup` Server Command, which ends with a Sign-in Link for the Administrator. Shell access to the container authorizes it. */
 export const setupCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
     const flags = yield* parseFlags(argv);
     const url = yield* registryUrl;
     const compute = yield* controlPlaneConfig;
+    const publicUrl = yield* consoleOrigin;
     const auth = authLayer({
       registryUrl: url,
       secret: yield* authSecretSetting,
-      publicUrl: yield* publicUrlSetting,
+      publicUrl: Option.some(publicUrl),
     });
-    const created = yield* Effect.gen(function* () {
+    yield* Effect.gen(function* () {
       // Checked before asking, so nobody answers every question for nothing.
       yield* requireSetupOpen();
-      return yield* setUp(
-        compute,
-        yield* resolveSetupAnswers({ flags, terminal: processTerminal }),
+      const answers = yield* resolveSetupAnswers({ flags, terminal: processTerminal });
+      yield* setUp(compute, answers);
+      yield* printSignInLink(answers.administrator.email, publicUrl).pipe(
+        Effect.catchTags({
+          AuthFailed: setUpWithoutLink,
+          EffectDrizzleQueryError: setUpWithoutLink,
+          UnknownUser: setUpWithoutLink,
+        }),
       );
     }).pipe(
       Effect.catchTags({
@@ -164,5 +180,4 @@ export const setupCommand = (argv: readonly string[]) =>
         ),
       ),
     );
-    process.stdout.write(`${JSON.stringify(created, null, 2)}\n`);
   });

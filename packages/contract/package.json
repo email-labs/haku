@@ -12,6 +12,8 @@
     "./management-api": "./src/management-api.ts",
     "./organizations": "./src/organizations.ts",
     "./problems": "./src/problems.ts",
+    "./sign-in-links": "./src/sign-in-links.ts",
+    "./status": "./src/status.ts",
     "./storage-quotas": "./src/storage-quotas.ts"
   },
   "scripts": {

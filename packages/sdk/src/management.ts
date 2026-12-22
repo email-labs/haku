@@ -8,6 +8,8 @@ import type {
   mailAccountPasswordReset,
 } from "@haku/contract/mail-accounts";
 import type { organization } from "@haku/contract/organizations";
+import type { signInLinkUser } from "@haku/contract/sign-in-links";
+import type { signInMethod, status } from "@haku/contract/status";
 import type {
   instanceStorageQuota,
   instanceStorageQuotaUpdate,
@@ -15,7 +17,7 @@ import type {
 } from "@haku/contract/storage-quotas";
 import { Effect, Redacted } from "effect";
 
-import { managementEffects } from "./management-effect";
+import { managementEffects, managementSessionEffects } from "./management-effect";
 import { promiseClient } from "./promise-client";
 
 /** An Organization the caller owns. */
@@ -54,7 +56,24 @@ export type InstanceStorageQuota = typeof instanceStorageQuota.Type;
 /** A Mail Account's storage usage, override and effective limit. */
 export type MailAccountStorageQuota = typeof mailAccountStorageQuota.Type;
 
+/** Whether setup is complete and which sign-in methods are on. */
+export type DeploymentStatus = typeof status.Type;
+
+/** A way to sign in that a deployment can turn on. */
+export type SignInMethod = typeof signInMethod.Type;
+
+/** The User a Sign-in Link signs in. */
+export type SignInLinkUser = typeof signInLinkUser.Type;
+
 /** Creates a client for every management API resource, authenticated with an API Key. */
 export function managementClient(origin: URL, token: string) {
   return promiseClient(Effect.runSync(managementEffects(origin, Redacted.make(token))));
+}
+
+/**
+ * Creates the same client in session mode, for a page the API itself serves: the browser sends its
+ * session cookie, and no key is needed. Without a session, only `status` and `signInLinks` answer.
+ */
+export function managementSessionClient(origin: URL) {
+  return promiseClient(Effect.runSync(managementSessionEffects(origin)));
 }

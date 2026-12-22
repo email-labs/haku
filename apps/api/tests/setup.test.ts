@@ -21,7 +21,7 @@ import {
   startCompute,
 } from "./compute";
 import { insertInstance } from "./fixtures";
-import { type Credentials, deploymentSecret, startManagementApi } from "./management";
+import { type Credentials, deploymentSecret, origin, startManagementApi } from "./management";
 
 // Most tests start the command more than once, which takes a while on a busy machine.
 setDefaultTimeout(30_000);
@@ -109,7 +109,7 @@ async function setUp(
     new Response(command.stdout).text(),
     new Response(command.stderr).text(),
   ]);
-  return { code, output: stdout + stderr };
+  return { code, stdout, output: stdout + stderr };
 }
 
 async function succeed(changes?: SetupFlags) {
@@ -215,6 +215,22 @@ test("one run creates the Administrator, their Organization and its Instance", a
     limitBytes: null,
     mailAccountDefaultBytes: "10000000000",
   });
+});
+
+test("setup ends with a Sign-in Link for the Administrator, and is then complete", async () => {
+  const readStatus = async () => (await api.request({ path: "/v1/status" })).json();
+  expect(await readStatus()).toEqual({ setupComplete: false, signInMethods: [] });
+  // Valid, though stricter checks refuse both of its halves.
+  const email = "ada/ops@mail.xn--p1ai";
+  const { code, stdout, output } = await setUp({ email });
+  expect(code, output).toBe(0);
+  expect(await readStatus()).toEqual({ setupComplete: true, signInMethods: [] });
+
+  const token = new URLSearchParams(new URL(stdout.trim()).hash.slice(1)).get("token");
+  const link = await api.request({ path: "/v1/sign-in-links/lookups", payload: { token } });
+  expect(await link.json()).toEqual({ name: answers.name, email });
+  const redemption = { path: "/v1/sign-in-links/redemptions", payload: { token } };
+  expect((await api.request(redemption, { origin })).status).toBe(204);
 });
 
 test("a failure after the User and Organization are written undoes them", async () => {

@@ -6,10 +6,20 @@ import { domainsGroup } from "./domains";
 import { instancesGroup } from "./instances";
 import { mailAccountsGroup } from "./mail-accounts";
 import { organizationsGroup } from "./organizations";
+import { signInLinksGroup } from "./sign-in-links";
+import { statusGroup } from "./status";
 import { storageQuotasGroup } from "./storage-quotas";
 
 /** Every management API operation. */
 export const managementApi = HttpApi.make("hakuManagement")
-  .add(organizationsGroup, instancesGroup, domainsGroup, mailAccountsGroup, storageQuotasGroup)
+  .add(
+    statusGroup,
+    signInLinksGroup,
+    organizationsGroup,
+    instancesGroup,
+    domainsGroup,
+    mailAccountsGroup,
+    storageQuotasGroup,
+  )
   .middleware(HttpApiMiddleware.ProblemDetails)
   .annotate(HttpApi.ParseOptions, { errors: "all" });

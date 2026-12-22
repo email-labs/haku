@@ -1,6 +1,7 @@
 /** Better Auth: Users' sessions and API Keys, and the rules that fix Organization owners. */
 
 import { apiKey } from "@better-auth/api-key";
+import type { BetterAuthPlugin } from "@better-auth/core";
 import {
   getCurrentAdapter,
   getCurrentAuthEndpointContext,
@@ -18,10 +19,12 @@ import {
   VerificationId,
 } from "@haku/id";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
+import { APIError, createAuthEndpoint, createAuthMiddleware, isAPIError } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
 import { betterAuth } from "better-auth/minimal";
 import { organization } from "better-auth/plugins";
-import { Context, Data, Effect, Layer, Option, Redacted } from "effect";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
+import { Context, Data, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { promiseRegistry, Registry, transactionRegistry } from "./database";
@@ -123,6 +126,44 @@ const refuseOrganizationChanges = createAuthMiddleware(({ path }) =>
     : Promise.resolve(),
 );
 
+/** What `startSession` takes. */
+const sessionOwner = Schema.toStandardSchemaV1(Schema.Struct({ userId: Schema.String }));
+
+/**
+ * Lets Haku sign a User in: `auth.api.startSession` sets the session cookie of a User it has
+ * already authenticated. It has no path, so no request can reach it.
+ */
+const startedSessions = {
+  id: "haku-started-sessions",
+  endpoints: {
+    startSession: createAuthEndpoint(
+      { method: "POST", requireHeaders: true, body: sessionOwner },
+      async (ctx) => {
+        const { internalAdapter } = ctx.context;
+        const user = await internalAdapter.findUserById(ctx.body.userId);
+        if (user === null) {
+          return ctx.json({ started: false });
+        }
+        const session = await internalAdapter.createSession(user.id);
+        await setSessionCookie(ctx, { session, user });
+        return ctx.json({ started: true });
+      },
+    ),
+  },
+} satisfies BetterAuthPlugin;
+
+/** Ends the session a browser had before it signed in, and no other session of its User. */
+const replaceSession = createAuthMiddleware(async (ctx) => {
+  const { newSession, authCookies, secret, internalAdapter } = ctx.context;
+  if (newSession === null) {
+    return;
+  }
+  const previous = await ctx.getSignedCookie(authCookies.sessionToken.name, secret);
+  if (previous && previous !== newSession.session.token) {
+    await internalAdapter.deleteSession(previous);
+  }
+});
+
 /** Maps Better Auth's models to the registry's tables. */
 const adapterSettings = {
   provider: "pg",
@@ -137,6 +178,32 @@ const adapterSettings = {
     apikey: tables.apiKeys,
   },
 } as const;
+
+const decodeUserId = Schema.decodeUnknownSync(UserId.schema);
+
+/** The Organization a User had open last, or else their first one. */
+async function organizationToOpen(
+  database: Effect.Success<ReturnType<typeof promiseRegistry>>,
+  userId: UserId,
+) {
+  const { sessions, memberships } = tables;
+  const [last] = await database
+    .select({ id: sessions.activeOrganizationId })
+    .from(sessions)
+    .where(and(eq(sessions.userId, userId), isNotNull(sessions.activeOrganizationId)))
+    .orderBy(desc(sessions.updatedAt))
+    .limit(1);
+  if (last !== undefined) {
+    return last.id;
+  }
+  const [first] = await database
+    .select({ id: memberships.organizationId })
+    .from(memberships)
+    .where(eq(memberships.userId, userId))
+    .orderBy(asc(memberships.organizationId))
+    .limit(1);
+  return first?.id ?? null;
+}
 
 const makeAuth = Effect.fn("makeAuth")(function* ({
   registryUrl,
@@ -182,9 +249,21 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
         isAdministrator: { type: "boolean", required: true, defaultValue: false, input: false },
       },
     },
-    hooks: { before: refuseOrganizationChanges },
+    hooks: { before: refuseOrganizationChanges, after: replaceSession },
+    databaseHooks: {
+      session: {
+        create: {
+          before: async ({ userId }) => ({
+            data: {
+              activeOrganizationId: await organizationToOpen(database, decodeUserId(userId)),
+            },
+          }),
+        },
+      },
+    },
     plugins: [
       organizations,
+      startedSessions,
       apiKey(
         [...userKeyAccess.keys()].map((configId) => ({
           configId,

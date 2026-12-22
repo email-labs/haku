@@ -9,7 +9,7 @@ export class BadRequestError extends Error {
   override readonly name = "BadRequestError";
 }
 
-/** The bearer token was missing or not accepted. */
+/** The API Key or session was missing or not accepted. */
 export class UnauthorizedError extends Error {
   override readonly name = "UnauthorizedError";
 }
@@ -95,7 +95,7 @@ function rejection(failure: ClientFailure): Error {
     case "BadRequestProblem":
       return new BadRequestError("The request was refused as malformed");
     case "Unauthorized":
-      return new UnauthorizedError("The bearer token was not accepted");
+      return new UnauthorizedError("The credentials were missing or not accepted");
     case "Forbidden":
       return new ForbiddenError("The credentials do not allow this request");
     case "BillingManaged":
