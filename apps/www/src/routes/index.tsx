@@ -3,8 +3,8 @@ import { buttonVariants } from "@haku/ui/components/button";
 import { Text } from "@haku/ui/components/text";
 import { cn } from "cn";
 
-import { AsciiBackground } from "../site/ascii-background";
-import { SpinningEnvelope } from "../site/spinning-envelope";
+import { AsciiBackground } from "@haku/ui/lib/ascii/background";
+import { SpinningEnvelope } from "@haku/ui/lib/ascii/envelope";
 
 export const Route = createFileRoute("/")({
   component: Home,

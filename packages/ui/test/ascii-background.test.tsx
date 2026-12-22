@@ -1,7 +1,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AsciiBackground } from "../src/site/ascii-background";
+import { AsciiBackground } from "../src/lib/ascii/background";
 
 /** jsdom has no canvas, media queries or ResizeObserver. These stand-ins record what is drawn. */
 const fillText = vi.fn();

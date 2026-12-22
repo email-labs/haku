@@ -25,15 +25,6 @@
   }
 }
 
-/* The thin halo of the home page's envelope, in its own colour and scaled per theme like the rest
-   of the glow. */
-@utility envelope-glow {
-  filter: drop-shadow(
-    0 0 calc(3px * var(--glow-k))
-      color-mix(in oklch, currentColor calc(45% * var(--glow-k)), transparent)
-  );
-}
-
 /* A page link of the design sidebar. Its text is muted and takes the foreground on hover and on
    the current page. Its arrow marks the current page and the hovered link, and stays still.
    Reduced motion turns the colour transition off, in the theme's stylesheet. */
