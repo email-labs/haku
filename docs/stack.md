@@ -73,7 +73,7 @@ Constraints:
 - Zod is never imported by Haku code ([ADR 0001](adr/0001-effect-for-the-control-plane.md)).
 - The CLI is TypeScript so it shares the SDK, inferred from `packages/contract`, with the console instead of keeping a second API client.
 - A plain bun workspace is enough; no build orchestrator.
-- `apps/www` pins Wrangler exactly, because its deploy behavior is the site's release. The address and `noindex` live in `apps/www/wrangler.jsonc` and `apps/www/public/_headers`; no page links to the provisional address. Production deployment from `main` is intended to run through the Cloudflare GitHub integration.
+- `apps/www` pins Wrangler exactly, because its deploy behavior is the site's release. The address and `noindex` live in `apps/www/wrangler.jsonc` and `apps/www/public/_headers`; no page links to the provisional address. Production deployment from `main` is intended to run through the Cloudflare GitHub integration. It builds a preview of the site for other branches, which the `previews` block in `wrangler.jsonc` allows.
 - `packages/ui` pins oxlint, `eslint-plugin-better-tailwindcss` and its test tools exactly. The lint fixtures in `packages/ui/test` fail the build if an upgrade silently disables a rule.
 
 ## Mail engine

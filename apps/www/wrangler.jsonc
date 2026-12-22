@@ -7,4 +7,6 @@
   // (docs/stack.md). A Custom Domain needs its zone in the same Cloudflare account as
   // the Worker, and hotkey.email is not in this account.
   "workers_dev": true,
+  // Workers Builds runs `wrangler preview` on every other branch, which needs this block.
+  "previews": {},
 }
