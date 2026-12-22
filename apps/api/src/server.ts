@@ -64,7 +64,7 @@ const announceSetupLink = Effect.fn("announceSetupLink")(function* (origin: URL)
 await runCommand(
   Effect.gen(function* () {
     const config = yield* controlPlaneConfig;
-    const { bind, smtp, github } = yield* consoleSettings;
+    const { bind, email, github } = yield* consoleSettings;
     const registry = yield* registryUrl;
     const billingSecret = yield* billingSecretSetting;
     const authSecret = yield* authSecretSetting;
@@ -95,7 +95,7 @@ await runCommand(
       publicUrl,
       billingSecret,
       signInMethods: [
-        ...(Option.isSome(smtp) ? (["email"] as const) : []),
+        ...(Option.isSome(email) ? (["email"] as const) : []),
         ...(Option.isSome(github) ? (["github"] as const) : []),
       ],
     });
