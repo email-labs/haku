@@ -368,6 +368,103 @@
         }
       }
     },
+    "/v1/sign-in-links/requests": {
+      "post": {
+        "tags": [
+          "signInLinks"
+        ],
+        "operationId": "signInLinks.request",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "202": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "There were too many requests. Try again later",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequestsEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The management API failed unexpectedly | Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ServerErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Emails a Sign-in Link to a User. The answer is the same for every address and comes before anyone is looked up, so it never says who has an account. `NotFound` when the deployment sends no email. Only the console's own origin may call it.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254
+                  },
+                  "returnTo": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "email"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/sign-in-links/lookups": {
       "post": {
         "tags": [
@@ -4704,6 +4801,39 @@
             "type": "string",
             "enum": [
               "The Domain has Mail Accounts. Delete them first"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "TooManyRequestsEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/too-many-requests"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              429
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "There were too many requests. Try again later"
             ]
           }
         },

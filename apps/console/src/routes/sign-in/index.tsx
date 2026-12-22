@@ -6,6 +6,7 @@ import { Navigate, createFileRoute, useLocation, useRouter } from "@tanstack/rea
 import { useEffect } from "react";
 
 import { CenteredPage } from "../../components/centered-page";
+import { EmailSignIn } from "../../components/email-sign-in";
 import { GitHubRefusal, GitHubSignIn } from "../../components/github-sign-in";
 import { QueryState } from "../../components/query-state";
 import { sessionQuery, statusQuery } from "../../queries";
@@ -55,6 +56,9 @@ function SignInPage() {
         <>
           {status.data.signInMethods.length === 0 && (
             <Text>No sign-in method is configured on this server.</Text>
+          )}
+          {status.data.signInMethods.includes("email") && (
+            <EmailSignIn email={refusedLink?.email} returnTo={returnTo} />
           )}
           {status.data.signInMethods.includes("github") && (
             <GitHubSignIn returnTo={returnTo} isMain={status.data.signInMethods.length === 1} />

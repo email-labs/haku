@@ -9,11 +9,21 @@ import {
   OpenApi,
 } from "effect/http-api";
 
-import { Forbidden, NotFound, ServerError } from "./problems";
+import { Forbidden, NotFound, ServerError, TooManyRequests } from "./problems";
+import { userEmail } from "./users";
 
 /** The token of a Sign-in Link, sent in a body so that no log of request paths holds it. */
 export const signInLinkToken = Schema.Struct({
   token: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+});
+
+/**
+ * What an emailed Sign-in Link is asked for with. `returnTo` is where the console goes after
+ * signing in. The link only carries it: the console checks that it is a path of its own.
+ */
+export const signInLinkRequest = Schema.Struct({
+  email: userEmail,
+  returnTo: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000))),
 });
 
 /** The User a Sign-in Link signs in. */
@@ -22,8 +32,16 @@ export const signInLinkUser = Schema.Struct({
   email: Schema.String,
 });
 
-/** Reads and redeems Sign-in Links. A used, expired or unknown one is `NotFound`. */
+/** Emails, reads and redeems Sign-in Links. A used, expired or unknown one is `NotFound`. */
 export const signInLinksGroup = HttpApiGroup.make("signInLinks").add(
+  HttpApiEndpoint.post("request", "/v1/sign-in-links/requests", {
+    payload: signInLinkRequest,
+    success: HttpApiSchema.Accepted,
+    error: [HttpApiError.BadRequestProblem, Forbidden, NotFound, TooManyRequests, ServerError],
+  }).annotate(
+    OpenApi.Description,
+    "Emails a Sign-in Link to a User. The answer is the same for every address and comes before anyone is looked up, so it never says who has an account. `NotFound` when the deployment sends no email. Only the console's own origin may call it.",
+  ),
   HttpApiEndpoint.post("lookUp", "/v1/sign-in-links/lookups", {
     payload: signInLinkToken,
     success: signInLinkUser,

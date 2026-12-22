@@ -25,6 +25,8 @@ test("a visitor leaves for GitHub and is told when it did not sign them in", asy
   await page.goto("/?from=bookmark");
   const gitHub = page.getByRole("button", { name: "Continue with GitHub" });
   await expect(gitHub).toBeVisible();
+  // The install's own settings outlive the restart.
+  await expect(page.getByRole("button", { name: "Email me a link" })).toBeVisible();
   await expect(page.getByText("No sign-in method is configured")).toBeHidden();
   await expectAccessible(page);
 

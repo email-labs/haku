@@ -1,6 +1,6 @@
 /** What a browser test needs from the install it runs against. */
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 import AxeBuilder from "@axe-core/playwright";
@@ -60,6 +60,34 @@ export const publish = (records: Record<string, (string[] | string)[]>) =>
 
 /** Reads the log of the `api` service. */
 export const apiLog = () => compose("logs", "--no-color", "--no-log-prefix", "api");
+
+/** Undoes quoted-printable, which breaks a link over several lines. */
+const decodeQuotedPrintable = (text: string) =>
+  text
+    .replaceAll(/=\r?\n/g, "")
+    .replaceAll(/=([0-9A-F]{2})/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+
+/** Reads the emails the test SMTP receiver accepted for an address, oldest first. */
+export async function emailsTo(address: string) {
+  const directory = process.env["HAKU_SMTP_FIXTURES"] ?? "";
+  const names = (await readdir(directory)).filter((name) => /^delivery-.*\.json$/.test(name));
+  const deliveries = await Promise.all(
+    names.map(async (name) => {
+      const path = `${directory}/${name}`;
+      // `smtp-receiver.py` writes the recipients and the message in base64.
+      const delivery: { recipients: string[]; message: string } = JSON.parse(
+        await readFile(path, "utf8"),
+      );
+      return { ...delivery, at: (await stat(path)).mtimeMs };
+    }),
+  );
+  return deliveries
+    .filter(({ recipients }) => recipients.includes(address))
+    .sort((a, b) => a.at - b.at)
+    .map(({ message }) =>
+      decodeQuotedPrintable(Buffer.from(message, "base64").toString()).replaceAll("\r\n", "\n"),
+    );
+}
 
 /** Runs the accessibility check on the page as it is now. */
 export async function expectAccessible(page: Page) {

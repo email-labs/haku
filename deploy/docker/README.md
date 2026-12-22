@@ -81,8 +81,8 @@ describes how it behaves.
 | `HAKU_AUTH_SECRET` | Required | Signs sessions. 64 hexadecimal digits from `openssl rand -hex 32`, different from `HAKU_CONTROL_PLANE_SECRET` and `HAKU_BILLING_SECRET` | Restart `api`; signs everyone out |
 | `HAKU_API_BIND` | `http://127.0.0.1:8090`; Compose sets `http://0.0.0.0:8090` | Listener address (`http://<host>:<port>`, no path or credentials), replacing `HAKU_STORAGE_API_BIND` | Restart `api` |
 | `HAKU_CONSOLE_PORT` | `8090` | Loopback host port for the Administrator's reverse proxy that terminates TLS. Compose also passes it into `api` so the `http://localhost:<port>` fallback names the host port | Restart `api` |
-| `HAKU_PUBLIC_URL` | Optional; request origin for HTTP requests, `http://localhost:<port>` for links built without a request | Origin of the console (`http://` or `https://`, no path or credentials), used in the setup link, Sign-in Links and Better Auth's base URL | Restart `api` |
-| `HAKU_SMTP_URL` | Optional; Transactional Email is off when unset | URL of the server that sends Sign-in Links, with its user and password percent-encoded: `smtps://` for TLS from the start (port 465 by default) or `smtp://` for STARTTLS (port 587). Haku never sends without TLS, so the server needs a certificate that the `api` container trusts for its name. No path or options. Needs `HAKU_SMTP_FROM` | Restart `api` |
+| `HAKU_PUBLIC_URL` | Optional; `http://localhost:<port>` in links, and the origin of each request elsewhere. Set it before turning on email | Origin of the console (`http://` or `https://`, no path or credentials), used in the setup link, Sign-in Links and Better Auth's base URL | Restart `api` |
+| `HAKU_SMTP_URL` | Optional; Transactional Email is off when unset | URL of the server that sends Sign-in Links, with its user and password percent-encoded: `smtps://` for TLS from the start (port 465 by default) or `smtp://` for STARTTLS (port 587). No path or options. Needs `HAKU_SMTP_FROM`. See [Sign-in Links by email](#sign-in-links-by-email) | Restart `api` |
 | `HAKU_SMTP_FROM` | Optional; set with `HAKU_SMTP_URL` | Sender address of Transactional Email, with an optional display name (for example, `Haku <noreply@example.com>`) | Restart `api` |
 | `HAKU_GITHUB_CLIENT_ID` | Optional; GitHub sign-in is off when unset | Client ID of the [GitHub OAuth app](#github-sign-in). Needs `HAKU_GITHUB_CLIENT_SECRET` | Restart `api` |
 | `HAKU_GITHUB_CLIENT_SECRET` | Optional; set with `HAKU_GITHUB_CLIENT_ID` | Client secret of the GitHub OAuth app | Restart `api` |
@@ -112,6 +112,25 @@ docker compose exec api haku setup
 docker compose exec api haku setup-link
 docker compose exec api haku sign-in-link <email>
 ```
+
+### Sign-in Links by email
+
+Users who already exist can ask for a Sign-in Link by email. Set `HAKU_PUBLIC_URL`
+first: links lead there, and without it to `http://localhost:<HAKU_CONSOLE_PORT>`,
+which opens only on this server. Then set `HAKU_SMTP_URL` and `HAKU_SMTP_FROM`.
+
+- **TLS is required.** Haku never signs in to a mail server or sends without it, so a
+  server or local relay without TLS cannot be used. Its certificate must be valid for
+  the name in the URL and come from an authority the `api` container trusts.
+- **Requests are limited** to 5 for an address and 20 from a client in an hour. The
+  client is the last entry of `X-Forwarded-For`, so have the reverse proxy append the
+  address it sees, without a port. Requests without a valid address there share one
+  client's limit. Each IPv6 address counts separately.
+- **Restarting `api`** resets the limits.
+
+When an email does not arrive, look for `sign_in_link_email_failed` in
+`docker compose logs api`. Its `failure` is an error code, such as `EAUTH` for a
+refused password or `ETLS` for a server without STARTTLS.
 
 ### GitHub sign-in
 
@@ -213,7 +232,8 @@ deploy/docker/test.sh
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
 Haku up through the setup link in the log of `api`, publish the Domain's records
 through the DNS fixture and see it admitted, sign in with `haku sign-in-link` and
-sign out. They also leave for GitHub and come back refused, without contacting it.
+sign out. They also sign in with a link that arrives at the SMTP receiver, and leave
+for GitHub and come back refused, without contacting it.
 They check the accessibility of each page and fail on any error in the browser. It needs
 Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
 

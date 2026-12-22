@@ -3,7 +3,9 @@
 import { isIP } from "node:net";
 import { Clock, Duration, Effect } from "effect";
 
-import type { Email } from "./mailer";
+import { signInLinkLifetime } from "./auth";
+import type { Email, Mailer } from "./mailer";
+import { issueSignInLink } from "./sign-in-links";
 
 const window = Duration.toMillis(Duration.hours(1));
 
@@ -61,14 +63,52 @@ export function makeRequestLimits() {
   };
 }
 
+/** What sending Sign-in Links by email needs. */
+export type EmailedLinks = {
+  readonly send: Mailer;
+  /**
+   * The console's origin, from the settings. Never a request's own: whoever sends a request
+   * chooses its `Host`, and would get the token of whoever opens the link.
+   */
+  readonly origin: URL;
+};
+
 /** Writes the email that carries a Sign-in Link. */
-export const signInEmail = (to: string, url: URL, lifetime: Duration.Duration): Email => ({
+const signInEmail = (to: string, url: URL): Email => ({
   to,
   subject: "Sign in to Haku",
   text: `Open this link to sign in to the Haku console:
 
 ${url.href}
 
-It works once, in the next ${Duration.toMinutes(lifetime)} minutes. If you did not ask for it, ignore this email.
+It works once, in the next ${Duration.toMinutes(signInLinkLifetime)} minutes. If you did not ask for it, ignore this email.
 `,
 });
+
+/** Logs why no email was sent by the failure's name alone: its cause can hold the address. */
+const notSent = (failure: string) =>
+  Effect.logError("Could not email a Sign-in Link").pipe(
+    Effect.annotateLogs({ event: "sign_in_link_email_failed", failure }),
+  );
+
+/**
+ * Emails a Sign-in Link to the User with this address, if there is one. It never fails, because
+ * whoever asked has had their answer by then: it logs what went wrong instead.
+ */
+export const emailSignInLink = (
+  { send, origin }: EmailedLinks,
+  { email, returnTo }: { readonly email: string; readonly returnTo?: string },
+) =>
+  issueSignInLink({ email, origin, returnTo }).pipe(
+    Effect.flatMap(({ url, user }) => send(signInEmail(user.email, url))),
+    Effect.catchTags({
+      // Expected, and nobody may learn of it but whoever reads the log.
+      UnknownUser: () =>
+        Effect.logInfo("A Sign-in Link was asked for at an address of no User").pipe(
+          Effect.annotateLogs({ event: "sign_in_link_user_unknown" }),
+        ),
+      EmailNotSent: ({ code }) => notSent(code),
+      AuthFailed: ({ _tag }) => notSent(_tag),
+      EffectDrizzleQueryError: ({ _tag }) => notSent(_tag),
+    }),
+  );

@@ -10,6 +10,7 @@ import { useEffect } from "react";
 import { management } from "../../api";
 import { CenteredPage } from "../../components/centered-page";
 import { QueryState } from "../../components/query-state";
+import { returnPath } from "../../return-path";
 
 export const Route = createFileRoute("/sign-in/link")({
   head: () => ({ meta: [{ title: "Sign in | Haku console" }] }),
@@ -24,6 +25,8 @@ function SignInLinkPage() {
   const fragment = useLocation({ select: ({ href }) => href.split("#")[1] ?? "" });
   const details = new URLSearchParams(fragment);
   const token = details.get("token") ?? "";
+  // Anyone can write a link, so it may not lead away from the console.
+  const returnTo = returnPath(details.get("returnTo"));
 
   const link = useQuery({
     queryKey: ["sign-in-link", token],
@@ -33,11 +36,11 @@ function SignInLinkPage() {
   const redeem = useMutation({
     mutationFn: () => management().signInLinks.redeem({ payload: { token } }),
     // A new page, so nothing of the User this browser was signed in as stays in memory.
-    onSuccess: () => window.location.replace("/"),
+    onSuccess: () => window.location.replace(returnTo ?? "/"),
   });
 
   if (isRefusal(link.error) || isRefusal(redeem.error)) {
-    return <RefusedLink email={details.get("email") ?? undefined} />;
+    return <RefusedLink email={details.get("email") ?? undefined} returnTo={returnTo} />;
   }
   return (
     <CenteredPage title="Sign in">
@@ -66,10 +69,21 @@ function SignInLinkPage() {
   );
 }
 
-function RefusedLink({ email }: { email: string | undefined }) {
+function RefusedLink({
+  email,
+  returnTo,
+}: {
+  email: string | undefined;
+  returnTo: string | undefined;
+}) {
   const router = useRouter();
   useEffect(() => {
-    void router.navigate({ to: "/sign-in", state: { refusedLink: { email } }, replace: true });
-  }, [router, email]);
+    void router.navigate({
+      to: "/sign-in",
+      search: returnTo === undefined ? {} : { returnTo },
+      state: { refusedLink: { email } },
+      replace: true,
+    });
+  }, [router, email, returnTo]);
   return null;
 }
