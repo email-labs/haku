@@ -47,6 +47,9 @@ function clientOf(forwardedFor: string | undefined) {
  * Makes the limits on asking for a link: 5 requests for an address and 20 from a client in an
  * hour, counted in this process. They count what was asked for and never look a User up, so a
  * refusal says nothing about who has an account.
+ *
+ * The client's limit comes first and counts requests, also ones then refused for their address. The
+ * other way round, a client over its limit could still use up the limit of a User's address.
  */
 export function makeRequestLimits() {
   const allowClient = limitPerHour(20);

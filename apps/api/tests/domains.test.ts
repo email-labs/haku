@@ -109,7 +109,8 @@ const savedChecks = (domain: string, instanceId = instance) =>
         result: recordChecks.result,
       })
       .from(recordChecks)
-      .where(and(eq(recordChecks.domain, domain), eq(recordChecks.instanceId, instanceId))),
+      .where(and(eq(recordChecks.domain, domain), eq(recordChecks.instanceId, instanceId)))
+      .orderBy(recordChecks.purpose, recordChecks.recordName),
   );
 
 /** Maps every Domain service failure to an HTTP status purely by tag, without inspecting messages. */

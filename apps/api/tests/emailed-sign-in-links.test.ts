@@ -246,6 +246,16 @@ describe("the request limits", () => {
       }),
     ));
 
+  test("a request refused for its address still counts against its client", () =>
+    run(
+      Effect.gen(function* () {
+        const limits = makeRequestLimits();
+        const forwardedFor = "192.0.2.1";
+        expect(yield* ask(limits, 20, () => ({ email: "ada@example.test", forwardedFor }))).toBe(5);
+        expect(yield* ask(limits, 1, () => ({ email: "eve@example.test", forwardedFor }))).toBe(0);
+      }),
+    ));
+
   test("the counters stop growing, and forget the address asked for longest ago", () =>
     run(
       Effect.gen(function* () {
