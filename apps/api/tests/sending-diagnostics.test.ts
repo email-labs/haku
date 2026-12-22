@@ -36,7 +36,9 @@ const sql = (query: string) => {
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 };
 const run = (...args: string[]) => {
-  const result = Bun.spawnSync([process.execPath, "src/sending.ts", ...args], { env: process.env });
+  const result = Bun.spawnSync([process.execPath, "src/haku.ts", "sending", ...args], {
+    env: process.env,
+  });
   return { output: result.stdout.toString() + result.stderr.toString(), code: result.exitCode };
 };
 const records = (output: string) =>

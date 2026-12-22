@@ -5,7 +5,6 @@ import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { runCommand } from "./command";
 import { registryUrl, sendingStaleSeconds, testSendConfig } from "./config";
 import { Registry, registryLayer } from "./database";
 import { domains, sendingCatalog, sendingReadiness, testSendResults } from "./schema";
@@ -139,9 +138,9 @@ const sendingStatus = Effect.fn("sendingStatus")(function* (staleSeconds: number
   yield* queueSummary();
 });
 
-await runCommand(
+export const sendingCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
-    const [command, ...args] = process.argv.slice(2);
+    const [command, ...args] = argv;
     const url = yield* registryUrl;
     if (command === "status" && args.length === 0) {
       // Decoding the threshold before the registry layer connects keeps bad settings out of the registry.
@@ -165,5 +164,4 @@ await runCommand(
     return yield* new InvalidSendingCommand({
       message: "Usage: sending status | sending queue | sending inspect <id> | sending test",
     });
-  }),
-);
+  });

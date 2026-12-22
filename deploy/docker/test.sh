@@ -126,7 +126,7 @@ test "$(docker wait "$seed")" = 0
 python3 deploy/docker/test-submission.py before-activation
 
 sending_status() {
-  docker compose run --rm --no-deps migrate bun src/sending.ts status
+  docker compose run --rm --no-deps migrate haku sending status
 }
 
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: unknown (worker not reporting)  readiness: not_ready (no_activation)'
@@ -432,7 +432,7 @@ fixtures = Path(os.environ["HAKU_SMTP_FIXTURES"])
 capture = fixtures / "implicit.eml"
 capture.unlink(missing_ok=True)
 signed = subprocess.run(
-    ["docker", "compose", "run", "--rm", "-T", "--no-deps", "seed", "bun", "src/sending.ts",
+    ["docker", "compose", "run", "--rm", "-T", "--no-deps", "seed", "haku", "sending",
      "test", "--domain", domain, "--from", os.environ["HAKU_SEED_MAIL_ADDRESS"],
      "--to", "external-recipient@example.net", "--connection", "implicit"],
     capture_output=True,

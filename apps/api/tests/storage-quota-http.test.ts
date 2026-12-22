@@ -348,7 +348,8 @@ test("the Server Command reads and updates quotas with the management listener d
     const command = Bun.spawn(
       [
         process.execPath,
-        new URL("../src/storage-quota-command.ts", import.meta.url).pathname,
+        new URL("../src/haku.ts", import.meta.url).pathname,
+        "storage-quota",
         ...args,
       ],
       {

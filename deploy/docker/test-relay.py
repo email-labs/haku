@@ -20,7 +20,7 @@ PSQL = COMPOSE + [
     "-v", "ON_ERROR_STOP=1",
 ]
 TEST = COMPOSE + [
-    "run", "--rm", "-T", "--no-deps", "seed", "bun", "src/sending.ts", "test",
+    "run", "--rm", "-T", "--no-deps", "seed", "haku", "sending", "test",
     "--domain", "example.test", "--from", ADDRESS, "--connection", "relay", "--to",
 ]
 

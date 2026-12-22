@@ -72,7 +72,7 @@ A first run with no terminal fails unless both limits are given, so an instance 
 never created unlimited by accident; pass `unlimited` to choose no limit. A rerun for
 an instance that already exists never asks and needs no limits. A flag always applies,
 including on a rerun. Change the limits later with
-[`storage-quota set`](#manage-storage-quotas).
+[`haku storage-quota set`](#manage-storage-quotas).
 
 The seed also saves the limits as the deployment's default Storage Quotas, which
 every new Instance starts with. A rerun without limits leaves the saved defaults
@@ -95,8 +95,8 @@ seed settings above. The Instance must already exist. Use a registry role with
 write access to `domain_claims`, `record_checks` and `domains`.
 
 ```sh
-bun run --cwd apps/api domain claim --instance "$instance_id" --domain example.net
-bun run --cwd apps/api domain check --instance "$instance_id" --domain example.net
+bun run --cwd apps/api haku domain claim --instance "$instance_id" --domain example.net
+bun run --cwd apps/api haku domain check --instance "$instance_id" --domain example.net
 ```
 
 Publish the ownership TXT and MX records printed by `claim` before running
@@ -162,8 +162,8 @@ instance named with `--instance`.
 | `HAKU_CONTROL_PLANE_SECRET` | Same token as Compute |
 
 ```sh
-bun run --filter @haku/api dkim stage --instance <instance-id> --domain example.com
-bun run --filter @haku/api dkim activate --instance <instance-id> --domain example.com --selector <name>
+bun run --filter @haku/api haku dkim stage --instance <instance-id> --domain example.com
+bun run --filter @haku/api haku dkim activate --instance <instance-id> --domain example.com --selector <name>
 ```
 
 Actions are `status`, `stage` (optionally with `--selector` for your own name),
@@ -194,11 +194,11 @@ The `storage-quota` Server Command uses `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`
 and `HAKU_CONTROL_PLANE_SECRET`. It can run with the management API listener down.
 
 ```sh
-bun run --filter @haku/api storage-quota read --instance <instance-id>
-bun run --filter @haku/api storage-quota set --instance <instance-id> --limit 10737418240 --mail-account-default 1073741824
-bun run --filter @haku/api storage-quota read --instance <instance-id> --address mail@example.com
-bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit 2147483648
-bun run --filter @haku/api storage-quota set --instance <instance-id> --address mail@example.com --limit unlimited
+bun run --filter @haku/api haku storage-quota read --instance <instance-id>
+bun run --filter @haku/api haku storage-quota set --instance <instance-id> --limit 10737418240 --mail-account-default 1073741824
+bun run --filter @haku/api haku storage-quota read --instance <instance-id> --address mail@example.com
+bun run --filter @haku/api haku storage-quota set --instance <instance-id> --address mail@example.com --limit 2147483648
+bun run --filter @haku/api haku storage-quota set --instance <instance-id> --address mail@example.com --limit unlimited
 ```
 
 `unlimited` clears an Instance limit or default. Clearing a Mail Account

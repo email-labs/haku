@@ -6,7 +6,6 @@ import { Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
-import { runCommand } from "./command";
 import { controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { Domains, domainsLayer, type RecordCheck } from "./domains";
@@ -48,9 +47,9 @@ const formatRecordCheck = (record: RecordCheck) => ({
   result: record.result,
 });
 
-await runCommand(
+export const domainCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
-    const { action, target } = yield* parseCommand(process.argv.slice(2));
+    const { action, target } = yield* parseCommand(argv);
     const url = yield* registryUrl;
     const config = yield* controlPlaneConfig;
     const outcome = yield* Domains.use((domains) =>
@@ -65,5 +64,4 @@ await runCommand(
       ),
     );
     process.stdout.write(`${JSON.stringify(outcome.records.map(formatRecordCheck), null, 2)}\n`);
-  }),
-);
+  });

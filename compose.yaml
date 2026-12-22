@@ -188,7 +188,7 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-haku}-api
     profiles: ["tools"]
     # The action and its options are arguments to the entrypoint, given to `run`.
-    entrypoint: ["bun", "src/dkim.ts"]
+    entrypoint: ["haku", "dkim"]
     environment:
       HAKU_COMPUTE_URL: http://compute:8081
       HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}

@@ -43,7 +43,7 @@ docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-defaul
 ```
 
 Answer or pass `unlimited` to set no limit. Change the limits later with
-[`storage-quota set`](../../apps/api/README.md#manage-storage-quotas).
+[`haku storage-quota set`](../../apps/api/README.md#manage-storage-quotas).
 
 Set `HAKU_TLS_DIRECTORY` to a directory containing `chain.pem` and `key.pem`
 for SMTP, IMAP, and JMAP TLS. Both files must be readable by the Edge
@@ -125,7 +125,7 @@ the key once with `openssl rand -hex 32` and keep it, because the stored
 private keys cannot be opened without it. Compute starts without the key, and
 refuses DKIM changes until it is set.
 
-The `dkim` service runs the selector commands against Compute, with
+The `dkim` service runs `haku dkim` against Compute, with
 `docker compose --profile tools run --rm dkim <action> --instance <instance-id> --domain <domain>`.
 `status` shows a domain's selectors and key readiness. `stage` creates a pending
 selector and prints the key record to publish, as `<selector>._domainkey.<domain>`.
@@ -243,7 +243,7 @@ to the directory. Restart Worker to apply changes to configuration or passwords.
 Read the desired and active assignment for each Domain from the Platform Registry.
 
 ```sh
-docker compose run --rm --no-deps migrate bun src/sending.ts status
+docker compose run --rm --no-deps migrate haku sending status
 ```
 
 ### Test and activate external SMTP
@@ -261,16 +261,16 @@ publish and verify the selector before running the Test Send.
 Run a Test Send from an existing Mail Account to a mailbox you can check.
 
 ```sh
-docker compose run --rm --no-deps seed bun src/sending.ts test \
+docker compose run --rm --no-deps seed haku sending test \
   --domain example.test --from seed-mail@example.test --to recipient@example.net \
   --connection primary
 ```
 
 Omit `--connection` to use the Domain override or the Instance default. A
 desired connection shows `pending_test` until a Test Send activates it.
-`sending status` shows the active connection, its `readiness` and the latest
-Test Send and a per-Instance queue summary. Use `sending queue` for active,
-stalled and recent failed Jobs, and `sending inspect <submission_id|job_id>`
+`haku sending status` shows the active connection, its `readiness` and the latest
+Test Send and a per-Instance queue summary. Use `haku sending queue` for active,
+stalled and recent failed Jobs, and `haku sending inspect <submission_id|job_id>`
 for redacted recipient outcomes, claim and retry details. These commands read
 only the Platform Registry. A failed replacement leaves the current activation
 in effect.
@@ -288,7 +288,7 @@ Check its delivery logs, events or bounce reports for failures after
 acceptance. Haku does not import provider bounce events in this milestone.
 
 The command prints the test ID as soon as the Job is queued and stops waiting
-after 60 seconds. Use `sending status` to see the durable result. Worker
+after 60 seconds. Use `haku sending status` to see the durable result. Worker
 continues the attempt after the command stops waiting. A lost final reply
 can mean the provider received the message despite the failed result.
 Worker never retries a Test Send. The command warns when the catalog is
@@ -327,7 +327,7 @@ publish and verify an active [DKIM selector](#dkim-selectors) for the Domain.
 Run a Test Send to activate the connection.
 
 ```sh
-docker compose run --rm --no-deps seed bun src/sending.ts test \
+docker compose run --rm --no-deps seed haku sending test \
   --domain example.test --from seed-mail@example.test --to recipient@example.net \
   --connection direct
 ```
