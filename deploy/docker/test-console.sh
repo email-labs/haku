@@ -16,6 +16,10 @@ done
 fixtures=$(mktemp -d)
 printf '{}' > "$fixtures/records.json"
 export HAKU_DNS_FIXTURE_DIRECTORY=$fixtures HAKU_SMTP_FIXTURES=$fixtures HAKU_TLS_DIRECTORY=$fixtures
+source deploy/docker/smtp-fixtures.sh
+# The receiver is held to what a real server is: a trusted certificate, STARTTLS and a password.
+HAKU_SMTP_URL="smtp://fixture%40example.net:$(cat "$fixtures/password")@smtp-receiver:2587"
+export HAKU_SMTP_URL HAKU_SMTP_FROM='Haku <haku@example.test>'
 # Compose wants a value for the services this does not start.
 export HAKU_EDGE_JMAP_ORIGIN=https://unused.example.test HAKU_SEED_INSTANCE_ID=unused \
   HAKU_SEED_MAIL_ADDRESS=unused HAKU_SEED_MAIL_PASSWORD=unused
@@ -36,5 +40,5 @@ if [ -n "$(docker volume ls --quiet --filter "label=com.docker.compose.project=$
   exit 1
 fi
 docker compose build migrate compute
-docker compose up --wait api compute
+docker compose up --wait api compute smtp-receiver
 bun run --cwd apps/console test:e2e
