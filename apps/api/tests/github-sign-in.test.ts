@@ -1,6 +1,6 @@
 /** Signs Users in with GitHub through the management API's handler, against a stand-in for GitHub. */
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import type { UserId } from "@haku/id";
 import { eq, inArray } from "drizzle-orm";
 import { Option, Schema } from "effect";
@@ -8,7 +8,7 @@ import { Option, Schema } from "effect";
 import { Registry } from "../src/database";
 import { credentials, users } from "../src/schema";
 import { type GitHubAccount, gitHubApp, startGitHub } from "./github";
-import { origin, startManagementApi } from "./management";
+import { expectProblem, origin, startManagementApi } from "./management";
 
 const gitHub = startGitHub();
 const api = await startManagementApi({ github: Option.some(gitHubApp) });
@@ -190,14 +190,20 @@ describe("a GitHub account", () => {
     expect(await linksOf(user.id)).toHaveLength(1);
   });
 
-  test("leaves no access token in the registry", async () => {
+  test("leaves no token of GitHub in the registry", async () => {
     const user = await api.createUser();
     const gitHubAccount = account(verified(user.email));
     await signIn(gitHubAccount);
     await signIn(gitHubAccount);
     const links = await linksOf(user.id);
-    expect(links).toMatchObject([{ accountId: String(gitHubAccount.id) }]);
-    expect(JSON.stringify(links)).not.toContain("gho_");
+    expect(links).toMatchObject([
+      {
+        accountId: String(gitHubAccount.id),
+        accessToken: null,
+        refreshToken: null,
+        idToken: null,
+      },
+    ]);
   });
 
   test("replaces the browser's session and leaves the User's others alone", async () => {
@@ -231,6 +237,27 @@ describe("a sign-in that GitHub does not complete", () => {
     }
   });
 
+  test("is logged when GitHub refuses the code, without the code", async () => {
+    const lines: string[] = [];
+    const record = (...line: unknown[]) => {
+      lines.push(Bun.inspect(line));
+    };
+    const spies = [
+      spyOn(console, "log").mockImplementation(record),
+      spyOn(console, "error").mockImplementation(record),
+    ];
+    try {
+      const { back, cookie } = await leave();
+      back.searchParams.set("code", "spent-code");
+      await comeBack(back, cookie);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    const output = lines.join("\n");
+    expect(output).toContain("github_code_refused");
+    expect(output).not.toContain("spent-code");
+  });
+
   test("signs in no other browser and works once", async () => {
     const user = await api.createUser();
     const { back, cookie } = await leave();
@@ -244,6 +271,25 @@ describe("a sign-in that GitHub does not complete", () => {
     expect(again.headers.get("location")).toStartWith("/sign-in?error=");
     expect(await signedInAs(cookiesAfter(again))).toBeUndefined();
   });
+});
+
+test("without a GitHub app, neither route of GitHub sign-in exists", async () => {
+  const without = await startManagementApi();
+  try {
+    const payload = {
+      provider: "github",
+      callbackURL: "/sign-in",
+      errorCallbackURL: "/sign-in",
+    };
+    for (const request of [
+      { path: "/api/auth/sign-in/social", payload },
+      { path: "/api/auth/callback/github?code=code&state=state" },
+    ]) {
+      await expectProblem(await without.request(request, { origin }), 404, "not-found");
+    }
+  } finally {
+    await without.dispose();
+  }
 });
 
 describe("starting to sign in", () => {

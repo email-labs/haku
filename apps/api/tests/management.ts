@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 import { makeSignature } from "better-auth/crypto";
 import { inArray, sql } from "drizzle-orm";
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 
 import { authLayer, callAuth } from "../src/auth";
 import { registryUrl } from "../src/config";
@@ -93,7 +94,7 @@ export async function startManagementApi({
     secret: Redacted.make("c".repeat(64)),
     publicUrl,
     github,
-  });
+  }).pipe(Layer.provide(FetchHttpClient.layer));
   const runtime = ManagedRuntime.make(Layer.merge(registryLayer(url), auth));
   const app = managementApi({
     compute: { computeUrl, secret: deploymentSecret },

@@ -121,7 +121,8 @@ jobs:
           bun run --filter @haku/api seed --limit 10GiB --mail-account-default 1GiB
           # The first seed ran before the Administrator existed, so the rerun makes them an owner.
           bun - <<'BUN' > "$RUNNER_TEMP/api-key"
-          import { Effect, Option } from "effect";
+          import { Effect, Layer, Option } from "effect";
+          import { FetchHttpClient } from "effect/http";
           import { authLayer, callAuth } from "./apps/api/src/auth";
           import { authSecretSetting, registryUrl } from "./apps/api/src/config";
 
@@ -129,7 +130,7 @@ jobs:
             Effect.gen(function* () {
               const url = yield* registryUrl;
               const secret = yield* authSecretSetting;
-              const layer = authLayer({ registryUrl: url, secret, publicUrl: Option.none(), github: Option.none() });
+              const layer = authLayer({ registryUrl: url, secret, publicUrl: Option.none(), github: Option.none() }).pipe(Layer.provide(FetchHttpClient.layer));
               return yield* Effect.gen(function* () {
                 const userId = yield* callAuth(async ({ $context }) => {
                   const { internalAdapter } = await $context;

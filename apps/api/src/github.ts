@@ -49,7 +49,6 @@ const readAccount = (accessToken: string) =>
     Effect.timeout("10 seconds"),
     Effect.mapError((cause) => new GitHubUnavailable({ cause })),
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.provide(FetchHttpClient.layer),
     Effect.map(({ profile: { id }, emails: all }) => ({
       id: String(id),
       verified: all.filter((email) => email.verified).map(({ email }) => email.toLowerCase()),
@@ -99,9 +98,26 @@ export const gitHubSignIn = Effect.fn("gitHubSignIn")(function* (
   { clientId, clientSecret }: GitHubApp,
   database: Effect.Success<ReturnType<typeof promiseRegistry>>,
 ) {
-  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  const run = Effect.runPromiseWith(yield* Effect.context<HttpClient.HttpClient>());
+  const standard = github({
+    clientId,
+    clientSecret: Redacted.value(clientSecret),
+    disableSignUp: true,
+  });
   const provider: OAuthProvider<{ readonly id: string }> = {
-    ...github({ clientId, clientSecret: Redacted.value(clientSecret), disableSignUp: true }),
+    ...standard,
+    validateAuthorizationCode: async (exchange) => {
+      const tokens = await standard.validateAuthorizationCode(exchange);
+      // Better Auth logs only what throws, and GitHub's answer could hold the code.
+      if (tokens === null) {
+        await run(
+          Effect.logError(
+            "GitHub did not accept a sign-in code. If this repeats, check HAKU_GITHUB_CLIENT_SECRET",
+          ).pipe(Effect.annotateLogs({ event: "github_code_refused" })),
+        );
+      }
+      return tokens;
+    },
     accountSubject: ({ profile: { id } }) => id,
     getUserInfo: ({ accessToken = "" }) =>
       run(
@@ -134,11 +150,22 @@ export const gitHubSignIn = Effect.fn("gitHubSignIn")(function* (
       context: { socialProviders: [...socialProviders, provider] },
       options: {
         onAPIError: { errorURL: "/sign-in" },
-        // The account is only read while signing in, so its token is not kept.
+        // The account is only read while signing in, so none of its tokens is kept.
         account: { updateAccountOnSignIn: false },
         databaseHooks: {
           account: {
-            create: { before: () => Promise.resolve({ data: { accessToken: null } }) },
+            create: {
+              before: () =>
+                Promise.resolve({
+                  data: {
+                    accessToken: null,
+                    accessTokenExpiresAt: null,
+                    refreshToken: null,
+                    refreshTokenExpiresAt: null,
+                    idToken: null,
+                  },
+                }),
+            },
           },
         },
       },

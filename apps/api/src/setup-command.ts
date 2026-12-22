@@ -151,7 +151,7 @@ export const setupCommand = (argv: readonly string[]) =>
       secret: yield* authSecretSetting,
       publicUrl: Option.some(publicUrl),
       github: Option.none(),
-    });
+    }).pipe(Layer.provide(FetchHttpClient.layer));
     yield* Effect.gen(function* () {
       // Checked before asking, so nobody answers every question for nothing.
       yield* requireSetupOpen();

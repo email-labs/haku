@@ -1,6 +1,7 @@
 /** Lets a User in from the server, such as an Administrator who is locked out. */
 
 import { Data, DateTime, Effect, Layer, Option } from "effect";
+import { FetchHttpClient } from "effect/http";
 
 import { authLayer } from "./auth";
 import { authSecretSetting, consoleOrigin, registryUrl } from "./config";
@@ -49,7 +50,7 @@ export const signInLinkCommand = (args: readonly string[]) =>
             secret,
             publicUrl: Option.some(publicUrl),
             github: Option.none(),
-          }),
+          }).pipe(Layer.provide(FetchHttpClient.layer)),
         ),
       ),
     );
