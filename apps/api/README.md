@@ -187,7 +187,8 @@ Organizations. Set `HAKU_PUBLIC_URL` to the origin browsers use when a reverse
 proxy terminates TLS: a session can change something only from that origin.
 
 ```sh
-HAKU_STORAGE_API_BIND=http://127.0.0.1:8082 bun run --filter @haku/api serve
+bun run --filter @haku/console build
+HAKU_EDGE_HOSTNAME=mx.example.test HAKU_API_BIND=http://127.0.0.1:8090 bun run --filter @haku/api serve
 ```
 
 The `storage-quota` Server Command uses `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`

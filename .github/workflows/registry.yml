@@ -33,6 +33,11 @@ jobs:
       - run: bun run --filter @haku/contract lint
       - run: bun run --filter @haku/contract typecheck
       - run: bun run --filter @haku/contract openapi:check
+      - run: bun run --filter @haku/console build
+      - run: bun run --filter @haku/console format:check
+      - run: bun run --filter @haku/console lint
+      - run: bun run --filter @haku/console typecheck
+      - run: bun run --filter @haku/console test
       - run: bun run --filter @haku/api format:check
       - run: bun run --filter @haku/api lint
       - run: bun run --filter @haku/api typecheck
@@ -59,7 +64,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts
+          bun test apps/api/tests/console.test.ts apps/api/tests/server.test.ts apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
@@ -97,8 +102,8 @@ jobs:
           compute_pid=$!
           target/debug/haku-edge &
           edge_pid=$!
-          export HAKU_STORAGE_API_BIND=http://127.0.0.1:8082
-          export HAKU_STORAGE_API_URL="$HAKU_STORAGE_API_BIND"
+          export HAKU_API_BIND=http://127.0.0.1:8082
+          export HAKU_STORAGE_API_URL="$HAKU_API_BIND"
           bun apps/api/src/server.ts &
           api_pid=$!
           trap 'kill "$compute_pid" "$edge_pid" "$api_pid"' EXIT

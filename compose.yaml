@@ -32,6 +32,35 @@ services:
       postgres:
         condition: service_healthy
 
+  api:
+    image: ${COMPOSE_PROJECT_NAME:-haku}-api
+    command: ["bun", "src/server.ts"]
+    environment:
+      <<: *registry-admin
+      HAKU_COMPUTE_URL: http://compute:8081
+      HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}
+      HAKU_EDGE_HOSTNAME: ${HAKU_EDGE_HOSTNAME:?set HAKU_EDGE_HOSTNAME}
+      HAKU_API_BIND: http://0.0.0.0:8090
+      HAKU_CONSOLE_PORT: ${HAKU_CONSOLE_PORT:-8090}
+      HAKU_AUTH_SECRET:
+      HAKU_PUBLIC_URL:
+      HAKU_BILLING_SECRET:
+      HAKU_SMTP_URL:
+      HAKU_SMTP_FROM:
+      HAKU_GITHUB_CLIENT_ID:
+      HAKU_GITHUB_CLIENT_SECRET:
+    ports:
+      - 127.0.0.1:${HAKU_CONSOLE_PORT:-8090}:8090
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "bun", "-e", "if (!(await fetch('http://127.0.0.1:8090/healthz')).ok) process.exit(1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   registry-roles:
     image: postgres:18
     command:
@@ -180,20 +209,6 @@ services:
       compute:
         condition: service_healthy
       edge:
-        condition: service_healthy
-
-  # Runs the control plane's DKIM commands against Compute, for example:
-  #   docker compose --profile tools run --rm dkim status --instance <instance-id> --domain <domain>
-  dkim:
-    image: ${COMPOSE_PROJECT_NAME:-haku}-api
-    profiles: ["tools"]
-    # The action and its options are arguments to the entrypoint, given to `run`.
-    entrypoint: ["haku", "dkim"]
-    environment:
-      HAKU_COMPUTE_URL: http://compute:8081
-      HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}
-    depends_on:
-      compute:
         condition: service_healthy
 
   edge:

@@ -29,6 +29,8 @@ export HAKU_SEED_MAIL_ADDRESS=seed-mail@example.test
 # The first startup has no terminal, so the seed must be told the Storage Quota limits.
 export HAKU_SEED_STORAGE_LIMIT=10GiB
 export HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT=1GiB
+export HAKU_AUTH_SECRET HAKU_CONSOLE_PORT=${HAKU_CONSOLE_PORT:-8090}
+HAKU_AUTH_SECRET=$(openssl rand -hex 32)
 export HAKU_SMTP_PORT=${HAKU_SMTP_PORT:-2525}
 export HAKU_SUBMISSION_PORT=${HAKU_SUBMISSION_PORT:-2587}
 export HAKU_SUBMISSIONS_PORT=${HAKU_SUBMISSIONS_PORT:-2465}
@@ -119,6 +121,26 @@ cat > "$HAKU_SENDING_DIRECTORY/connections.json" <<EOF
 }
 EOF
 docker compose build migrate compute edge worker relay
+docker compose up --wait api
+# Check the shell and its built assets before Compute starts.
+python3 - <<'PYTHON'
+import json, os, re, urllib.request
+
+origin = "http://127.0.0.1:" + os.environ["HAKU_CONSOLE_PORT"]
+def read(path):
+    with urllib.request.urlopen(origin + path, timeout=10) as response:
+        return response.read()
+
+shell = read("/").decode()
+assert "<title>Haku" in shell
+assets = set(re.findall(r'(?:src|href)="(/assets/[^"]+)"', shell))
+for extension in (".css", ".js"):
+    assert any(path.endswith(extension) for path in assets), assets
+for path in assets:
+    assert read(path), path
+assert json.loads(read("/api/auth/get-session")) is None
+assert "openapi" in json.loads(read("/openapi.json"))
+PYTHON
 docker compose up --detach seed
 # The seed runs once Compute is up; wait for it to finish.
 seed=$(docker compose ps --all --quiet seed)
@@ -126,7 +148,7 @@ test "$(docker wait "$seed")" = 0
 python3 deploy/docker/test-submission.py before-activation
 
 sending_status() {
-  docker compose run --rm --no-deps migrate haku sending status
+  docker compose exec -T api haku sending status
 }
 
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: unknown (worker not reporting)  readiness: not_ready (no_activation)'
@@ -333,7 +355,7 @@ def split(value):
 
 def dkim(*args):
     return subprocess.run(
-        ["docker", "compose", "--profile", "tools", "run", "--rm", "-T", "--no-deps", "dkim", *args],
+        ["docker", "compose", "exec", "-T", "api", "haku", "dkim", *args],
         capture_output=True,
         text=True,
     )
@@ -432,7 +454,7 @@ fixtures = Path(os.environ["HAKU_SMTP_FIXTURES"])
 capture = fixtures / "implicit.eml"
 capture.unlink(missing_ok=True)
 signed = subprocess.run(
-    ["docker", "compose", "run", "--rm", "-T", "--no-deps", "seed", "haku", "sending",
+    ["docker", "compose", "exec", "-T", "api", "haku", "sending",
      "test", "--domain", domain, "--from", os.environ["HAKU_SEED_MAIL_ADDRESS"],
      "--to", "external-recipient@example.net", "--connection", "implicit"],
     capture_output=True,

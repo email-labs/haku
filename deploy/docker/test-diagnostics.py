@@ -56,7 +56,7 @@ with smtplib.SMTP_SSL("127.0.0.1", int(os.environ["HAKU_SUBMISSIONS_PORT"]),
 
 
 def cli(*args):
-    return compose("run", "--rm", "-T", "--no-deps", "seed", "haku", "sending", *args)
+    return compose("exec", "-T", "api", "haku", "sending", *args)
 
 
 results = []
