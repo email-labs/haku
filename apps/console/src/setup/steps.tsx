@@ -1,4 +1,4 @@
-/** The steps of setup, in order: what each one asks and how the rail sums it up once done. */
+/** The steps that ask for setup's answers, in order, and how the rail sums each one up once done. */
 import type { GlyphName } from "@haku/ui/components/glyph";
 import type { ReactNode } from "react";
 
@@ -132,6 +132,9 @@ export const steps: readonly SetupStep[] = [
     ),
   },
 ];
+
+/** Every step of setup by name. The last two follow once the answers have set Haku up. */
+export const stepLabels: readonly string[] = [...steps.map(({ label }) => label), "DNS", "Ready"];
 
 /** The first step with a mistake in one of its fields, or -1. */
 export const stepWithMistake = (errors: FieldErrors) =>

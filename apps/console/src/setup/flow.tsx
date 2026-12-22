@@ -2,14 +2,10 @@ import { BadRequestError, ConflictError, NotFoundError } from "@haku/sdk/errors"
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { Button } from "@haku/ui/components/button";
 import { CopyField } from "@haku/ui/components/copy-field";
-import { Glyph } from "@haku/ui/components/glyph";
 import { Kbd } from "@haku/ui/components/kbd";
-import { Logo } from "@haku/ui/components/logo";
 import { StatusMark } from "@haku/ui/components/status-mark";
-import { Step, Steps } from "@haku/ui/components/steps";
-import { Text } from "@haku/ui/components/text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type SubmitEvent, useEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { management } from "../api";
 import { statusQuery } from "../queries";
@@ -22,8 +18,11 @@ import {
   toSetupAnswers,
 } from "./answers";
 import { Backdrop } from "./backdrop";
+import { DnsStep, ReadyStep } from "./finish";
 import { AlreadySetUp, setupLinkCommand } from "./link-pages";
+import { Rail } from "./rail";
 import { useShortcuts } from "./shortcuts";
+import { StepForm } from "./step-form";
 import { steps, stepWithMistake } from "./steps";
 
 /** The mistakes a failed submission is about, if it is about any. */
@@ -37,8 +36,8 @@ function mistakesBehind(error: Error): FieldErrors {
 }
 
 /**
- * Asks for setup's answers step by step. Nothing is saved until the last step is submitted, which
- * sets Haku up with `token` and signs the Administrator in.
+ * Asks for setup's answers step by step. Nothing is saved until the last of them is submitted,
+ * which sets Haku up with `token` and signs the Administrator in. The steps after it cannot fail.
  */
 export function SetupFlow({
   token,
@@ -50,6 +49,7 @@ export function SetupFlow({
   readonly onChange: (answers: Answers) => void;
 }) {
   const [index, setIndex] = useState(0);
+  const [dns, setDns] = useState<{ readonly admitted: boolean }>();
   const [errors, setErrors] = useState<FieldErrors>({});
   const status = useQuery(statusQuery);
   const queryClient = useQueryClient();
@@ -72,8 +72,6 @@ export function SetupFlow({
   const complete = useMutation({
     mutationFn: (withToken: string) =>
       management().setup.complete({ payload: { token: withToken, ...toSetupAnswers(answers) } }),
-    // A new page, so the console starts with the Administrator's session.
-    onSuccess: () => window.location.replace("/"),
     onError: async (error) => {
       // Someone else may have finished first, or the answer to a finished setup was lost.
       await queryClient.refetchQueries({ queryKey: statusQuery.queryKey });
@@ -84,7 +82,8 @@ export function SetupFlow({
       }
     },
   });
-  const busy = complete.isPending || complete.isSuccess;
+  const created = complete.data;
+  const busy = complete.isPending || created !== undefined;
 
   const step = steps[index];
   const proceed = () => {
@@ -127,79 +126,34 @@ export function SetupFlow({
     complete.variables === token &&
     stepWithMistake(mistakesBehind(error)) === -1 && <Failure error={error} />;
 
+  const summaries = steps.map(({ summary }) => summary(answers));
+  if (created) {
+    return (
+      <SetupCard
+        index={dns ? steps.length + 1 : steps.length}
+        summaries={[...summaries, dns?.admitted ? "Verified" : "Not verified yet"]}
+      >
+        {dns ? (
+          <ReadyStep answers={answers} domain={created.primaryDomain.name} {...dns} />
+        ) : (
+          <DnsStep primaryDomain={created.primaryDomain} onDone={setDns} />
+        )}
+      </SetupCard>
+    );
+  }
+  const settingUp = `Checking ${answers.domain.trim()} and setting Haku up`;
   return (
-    <Backdrop>
-      <section className="grid w-full max-w-3xl border bg-background lit-edge motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2 md:grid-cols-rail">
-        <aside
-          aria-label="Progress"
-          className="flex flex-col gap-4 border-b bg-card p-4 md:gap-6 md:border-r md:border-b-0 md:p-6"
-        >
-          <div className="flex items-center gap-2">
-            <Logo className="size-4" />
-            <Text variant="title" size="xs">
-              HAKU.
-            </Text>
-            {/* A phone has no room for the list of steps. The form announces the same. */}
-            <Text variant="caption" aria-hidden className="ml-auto md:hidden">
-              Step {index + 1} of {steps.length}
-            </Text>
-          </div>
-          <Steps current={index} orientation="vertical" className="max-md:hidden">
-            {steps.map(({ label, summary }, position) => (
-              <Step
-                key={label}
-                label={label}
-                description={
-                  position < index && <span className="block break-words">{summary(answers)}</span>
-                }
-              />
-            ))}
-          </Steps>
-        </aside>
-        <form
-          ref={form}
-          noValidate
-          aria-label={step.title}
-          className="flex min-w-0 flex-col justify-between gap-6 p-4 md:min-h-108 md:p-6"
-          onSubmit={(event: SubmitEvent) => {
-            event.preventDefault();
-            proceed();
-          }}
-        >
-          <output className="sr-only">
-            {busy
-              ? `Checking ${answers.domain.trim()} and setting Haku up`
-              : `Step ${index + 1} of ${steps.length}: ${step.label}`}
-          </output>
-          <div
-            key={step.label}
-            data-asks-text={step.fields.includes("instanceLimit") ? undefined : true}
-            className="flex flex-col gap-6 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2"
-          >
-            <header className="flex flex-col gap-2">
-              <Text
-                variant="heading"
-                level={1}
-                size="sm"
-                tabIndex={-1}
-                className="flex items-center gap-3 self-start"
-              >
-                <Glyph name={step.icon} />
-                {step.title}
-              </Text>
-              <Text variant="muted" size="xs">
-                {step.note}
-              </Text>
-            </header>
-            {step.content({ answers, errors, change, busy })}
-            {busy && (
-              <StatusMark state="loading" aria-hidden>
-                Checking {answers.domain.trim()} and setting Haku up
-              </StatusMark>
-            )}
-            {failure}
-          </div>
-          <footer className="flex flex-wrap items-center gap-2">
+    <SetupCard index={index} summaries={summaries}>
+      <StepForm
+        ref={form}
+        index={index}
+        icon={step.icon}
+        title={step.title}
+        note={step.note}
+        progress={busy ? settingUp : undefined}
+        onSubmit={proceed}
+        buttons={
+          <>
             {index > 0 && (
               <Button variant="outline" disabled={busy} onClick={back}>
                 Back
@@ -210,8 +164,36 @@ export function SetupFlow({
               {last ? "Set up Haku" : "Continue"}
               <Kbd aria-hidden>↵</Kbd>
             </Button>
-          </footer>
-        </form>
+          </>
+        }
+      >
+        <div
+          data-asks-text={step.fields.includes("instanceLimit") ? undefined : true}
+          className="flex flex-col gap-6"
+        >
+          {step.content({ answers, errors, change, busy })}
+        </div>
+        {busy && (
+          <StatusMark state="loading" aria-hidden>
+            {settingUp}
+          </StatusMark>
+        )}
+        {failure}
+      </StepForm>
+    </SetupCard>
+  );
+}
+
+/** The card setup happens in, which stays while its steps change. */
+function SetupCard({
+  children,
+  ...progress
+}: ComponentProps<typeof Rail> & { readonly children: ReactNode }) {
+  return (
+    <Backdrop>
+      <section className="grid w-full max-w-3xl border bg-background lit-edge motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2 md:grid-cols-rail">
+        <Rail {...progress} />
+        {children}
       </section>
     </Backdrop>
   );

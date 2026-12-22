@@ -1,5 +1,6 @@
 /** What a browser test needs from the install it runs against. */
 import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 import AxeBuilder from "@axe-core/playwright";
@@ -42,6 +43,13 @@ async function compose(...args: string[]) {
 
 /** Runs a Server Command in the `api` container and returns what it prints to stdout. */
 export const haku = (...args: string[]) => compose("exec", "--no-TTY", "api", "haku", ...args);
+
+/**
+ * Replaces every record that Compute's name server has, by name with a final dot. A TXT record is
+ * a list of strings and an MX record the name of its host, as `dns-fixture.py` reads them.
+ */
+export const publish = (records: Record<string, (string[] | string)[]>) =>
+  writeFile(`${process.env["HAKU_DNS_FIXTURE_DIRECTORY"]}/records.json`, JSON.stringify(records));
 
 /** Reads the log of the `api` service. */
 export const apiLog = () => compose("logs", "--no-color", "--no-log-prefix", "api");

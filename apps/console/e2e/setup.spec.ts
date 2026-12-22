@@ -1,9 +1,11 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
-import { administrator, apiLog, expectAccessible, haku, test } from "./install";
+import { administrator, apiLog, expectAccessible, haku, publish, test } from "./install";
 
 const step = (page: Page, title: string) => page.getByRole("heading", { name: title, level: 1 });
-const field = (page: Page, name: string) => page.getByRole("textbox", { name });
+const field = (page: Page | Locator, name: string) => page.getByRole("textbox", { name });
+const record = (page: Page, type: string) =>
+  page.getByRole("listitem", { name: `${type} record`, exact: true });
 const press = (page: Page, name: string) => page.getByRole("button", { name }).click();
 
 test("a fresh install is set up through the link in the log", async ({ page, context }) => {
@@ -104,11 +106,78 @@ test("a fresh install is set up through the link in the log", async ({ page, con
     await field(rival, "Domain").fill("late.example.test");
   });
 
-  await test.step("submitting the Domain signs the Administrator in", async () => {
+  const outcome = page.getByRole("status").filter({ hasText: "example.test is" });
+  await test.step("submitting the Domain shows the records to publish", async () => {
     await press(page, "Set up Haku");
-    await expect(step(page, administrator.organization)).toBeVisible();
-    await expect(page.getByText(administrator.email)).toBeVisible();
+    await expect(step(page, "Connect example.test")).toBeFocused();
+    await expect(field(record(page, "TXT"), "Name")).toHaveValue("_haku.example.test");
+    await expect(field(record(page, "TXT"), "Value")).toHaveValue(/^haku-verification=\S+$/);
+    await expect(field(record(page, "MX"), "Name")).toHaveValue("example.test");
+    await expect(field(record(page, "MX"), "Value")).toHaveValue("mx.example.test");
+    await expect(page.getByText("mx.example.test must point to this server")).toBeVisible();
+    await expect(page.getByRole("listitem", { name: /record$/ })).toHaveCount(2);
     await expectAccessible(page);
+  });
+
+  const ownership = await field(record(page, "TXT"), "Value").inputValue();
+  await test.step("each name and value can be copied", async () => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await record(page, "TXT").getByRole("button", { name: "Copy value" }).click();
+    await expect(record(page, "TXT").getByRole("button", { name: "Copied" })).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(ownership);
+  });
+
+  await test.step("a record that does not match shows what was found", async () => {
+    await publish({ "_haku.example.test.": [["haku-verification=mistyped"]] });
+    await press(page, "Check records");
+    await expect(record(page, "TXT")).toContainText("Does not match");
+    await expect(record(page, "TXT")).toContainText("Found instead: haku-verification=mistyped");
+    await expect(record(page, "MX")).toContainText("Missing");
+    await expect(outcome).toContainText("example.test is not verified yet");
+    await expect(outcome).toContainText("TXT record _haku.example.test: Does not match.");
+    await expectAccessible(page);
+  });
+
+  await test.step("skipping DNS ends setup and says what was created", async () => {
+    await press(page, "Skip for now");
+    await expect(step(page, "Haku is ready")).toBeFocused();
+    const created = page.getByRole("definition");
+    await expect(created.filter({ hasText: administrator.email })).toBeVisible();
+    await expect(created.filter({ hasText: administrator.organization })).toBeVisible();
+    await expect(created.getByText("example.test", { exact: true })).toBeVisible();
+    await expect(page.getByText("example.test is not verified yet")).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  await test.step("the home page has the same records", async () => {
+    await press(page, "Open the console");
+    await expect(step(page, administrator.organization)).toBeVisible();
+    await expect(field(record(page, "TXT"), "Value")).toHaveValue(ownership);
+    await expect(record(page, "TXT")).toContainText("Found instead: haku-verification=mistyped");
+    await expectAccessible(page);
+  });
+
+  await test.step("the setup link leads the Administrator to the home page too", async () => {
+    const reopened = await context.newPage();
+    await reopened.goto(link);
+    await expect(step(reopened, administrator.organization)).toBeVisible();
+    await expect(field(record(reopened, "TXT"), "Value")).toHaveValue(ownership);
+    await reopened.close();
+  });
+
+  await test.step("the check that finds the ownership record admits the Domain", async () => {
+    const records = { "_haku.example.test.": [[ownership]] };
+    await publish({ ...records, "example.test.": ["old.example.test."] });
+    await press(page, "Check records");
+    await expect(record(page, "TXT")).toContainText("Passes");
+    await expect(record(page, "MX")).toContainText("Found instead: old.example.test.");
+    await expect(outcome).toContainText("example.test is verified. Its mail reaches this server");
+    await expectAccessible(page);
+    await publish({ ...records, "example.test.": ["mx.example.test."] });
+    await press(page, "Check records");
+    await expect(outcome).toContainText("example.test is verified, and all its records pass");
+    await page.reload();
+    await expect(record(page, "MX")).toContainText("Passes");
   });
 
   await test.step("whoever comes too late is told and led to sign-in", async () => {
