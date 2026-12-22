@@ -15,6 +15,13 @@ import { Route as DesignIndexRouteImport } from './routes/design/index'
 import { Route as DesignBrandRouteImport } from './routes/design/brand'
 import { Route as DesignColorsRouteImport } from './routes/design/colors'
 import { Route as DesignTypographyRouteImport } from './routes/design/typography'
+import { Route as PrototypeNavRouteImport } from './routes/prototype/nav'
+import { Route as PrototypeNavAstraRouteImport } from './routes/prototype/nav-astra'
+import { Route as PrototypeNavDomainRouteImport } from './routes/prototype/nav-domain'
+import { Route as PrototypePolishGeminiRouteImport } from './routes/prototype/polish-gemini'
+import { Route as PrototypePolishOpusRouteImport } from './routes/prototype/polish-opus'
+import { Route as PrototypeResourcePagesGeminiRouteImport } from './routes/prototype/resource-pages-gemini'
+import { Route as PrototypeResourcePagesOpusRouteImport } from './routes/prototype/resource-pages-opus'
 import { Route as DesignComponentsIndexRouteImport } from './routes/design/components/index'
 import { Route as DesignComponentsAlertRouteImport } from './routes/design/components/alert'
 import { Route as DesignComponentsAlertDialogRouteImport } from './routes/design/components/alert-dialog'
@@ -98,6 +105,43 @@ const DesignTypographyRoute = DesignTypographyRouteImport.update({
   path: '/typography',
   getParentRoute: () => DesignRoute,
 } as any)
+const PrototypeNavRoute = PrototypeNavRouteImport.update({
+  id: '/prototype/nav',
+  path: '/prototype/nav',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeNavAstraRoute = PrototypeNavAstraRouteImport.update({
+  id: '/prototype/nav-astra',
+  path: '/prototype/nav-astra',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeNavDomainRoute = PrototypeNavDomainRouteImport.update({
+  id: '/prototype/nav-domain',
+  path: '/prototype/nav-domain',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypePolishGeminiRoute = PrototypePolishGeminiRouteImport.update({
+  id: '/prototype/polish-gemini',
+  path: '/prototype/polish-gemini',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypePolishOpusRoute = PrototypePolishOpusRouteImport.update({
+  id: '/prototype/polish-opus',
+  path: '/prototype/polish-opus',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrototypeResourcePagesGeminiRoute =
+  PrototypeResourcePagesGeminiRouteImport.update({
+    id: '/prototype/resource-pages-gemini',
+    path: '/prototype/resource-pages-gemini',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const PrototypeResourcePagesOpusRoute =
+  PrototypeResourcePagesOpusRouteImport.update({
+    id: '/prototype/resource-pages-opus',
+    path: '/prototype/resource-pages-opus',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const DesignComponentsIndexRoute = DesignComponentsIndexRouteImport.update({
   id: '/components/',
   path: '/components/',
@@ -389,6 +433,13 @@ export interface FileRoutesByFullPath {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/nav': typeof PrototypeNavRoute
+  '/prototype/nav-astra': typeof PrototypeNavAstraRoute
+  '/prototype/nav-domain': typeof PrototypeNavDomainRoute
+  '/prototype/polish-gemini': typeof PrototypePolishGeminiRoute
+  '/prototype/polish-opus': typeof PrototypePolishOpusRoute
+  '/prototype/resource-pages-gemini': typeof PrototypeResourcePagesGeminiRoute
+  '/prototype/resource-pages-opus': typeof PrototypeResourcePagesOpusRoute
   '/design/': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -448,6 +499,13 @@ export interface FileRoutesByTo {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/nav': typeof PrototypeNavRoute
+  '/prototype/nav-astra': typeof PrototypeNavAstraRoute
+  '/prototype/nav-domain': typeof PrototypeNavDomainRoute
+  '/prototype/polish-gemini': typeof PrototypePolishGeminiRoute
+  '/prototype/polish-opus': typeof PrototypePolishOpusRoute
+  '/prototype/resource-pages-gemini': typeof PrototypeResourcePagesGeminiRoute
+  '/prototype/resource-pages-opus': typeof PrototypeResourcePagesOpusRoute
   '/design': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -509,6 +567,13 @@ export interface FileRoutesById {
   '/design/brand': typeof DesignBrandRoute
   '/design/colors': typeof DesignColorsRoute
   '/design/typography': typeof DesignTypographyRoute
+  '/prototype/nav': typeof PrototypeNavRoute
+  '/prototype/nav-astra': typeof PrototypeNavAstraRoute
+  '/prototype/nav-domain': typeof PrototypeNavDomainRoute
+  '/prototype/polish-gemini': typeof PrototypePolishGeminiRoute
+  '/prototype/polish-opus': typeof PrototypePolishOpusRoute
+  '/prototype/resource-pages-gemini': typeof PrototypeResourcePagesGeminiRoute
+  '/prototype/resource-pages-opus': typeof PrototypeResourcePagesOpusRoute
   '/design/': typeof DesignIndexRoute
   '/design/components/alert': typeof DesignComponentsAlertRoute
   '/design/components/alert-dialog': typeof DesignComponentsAlertDialogRoute
@@ -571,6 +636,13 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/nav'
+    | '/prototype/nav-astra'
+    | '/prototype/nav-domain'
+    | '/prototype/polish-gemini'
+    | '/prototype/polish-opus'
+    | '/prototype/resource-pages-gemini'
+    | '/prototype/resource-pages-opus'
     | '/design/'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -630,6 +702,13 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/nav'
+    | '/prototype/nav-astra'
+    | '/prototype/nav-domain'
+    | '/prototype/polish-gemini'
+    | '/prototype/polish-opus'
+    | '/prototype/resource-pages-gemini'
+    | '/prototype/resource-pages-opus'
     | '/design'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -690,6 +769,13 @@ export interface FileRouteTypes {
     | '/design/brand'
     | '/design/colors'
     | '/design/typography'
+    | '/prototype/nav'
+    | '/prototype/nav-astra'
+    | '/prototype/nav-domain'
+    | '/prototype/polish-gemini'
+    | '/prototype/polish-opus'
+    | '/prototype/resource-pages-gemini'
+    | '/prototype/resource-pages-opus'
     | '/design/'
     | '/design/components/alert'
     | '/design/components/alert-dialog'
@@ -748,6 +834,13 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DesignRoute: typeof DesignRouteWithChildren
+  PrototypeNavRoute: typeof PrototypeNavRoute
+  PrototypeNavAstraRoute: typeof PrototypeNavAstraRoute
+  PrototypeNavDomainRoute: typeof PrototypeNavDomainRoute
+  PrototypePolishGeminiRoute: typeof PrototypePolishGeminiRoute
+  PrototypePolishOpusRoute: typeof PrototypePolishOpusRoute
+  PrototypeResourcePagesGeminiRoute: typeof PrototypeResourcePagesGeminiRoute
+  PrototypeResourcePagesOpusRoute: typeof PrototypeResourcePagesOpusRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -793,6 +886,55 @@ declare module '@tanstack/react-router' {
       fullPath: '/design/typography'
       preLoaderRoute: typeof DesignTypographyRouteImport
       parentRoute: typeof DesignRoute
+    }
+    '/prototype/nav': {
+      id: '/prototype/nav'
+      path: '/prototype/nav'
+      fullPath: '/prototype/nav'
+      preLoaderRoute: typeof PrototypeNavRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/nav-astra': {
+      id: '/prototype/nav-astra'
+      path: '/prototype/nav-astra'
+      fullPath: '/prototype/nav-astra'
+      preLoaderRoute: typeof PrototypeNavAstraRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/nav-domain': {
+      id: '/prototype/nav-domain'
+      path: '/prototype/nav-domain'
+      fullPath: '/prototype/nav-domain'
+      preLoaderRoute: typeof PrototypeNavDomainRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/polish-gemini': {
+      id: '/prototype/polish-gemini'
+      path: '/prototype/polish-gemini'
+      fullPath: '/prototype/polish-gemini'
+      preLoaderRoute: typeof PrototypePolishGeminiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/polish-opus': {
+      id: '/prototype/polish-opus'
+      path: '/prototype/polish-opus'
+      fullPath: '/prototype/polish-opus'
+      preLoaderRoute: typeof PrototypePolishOpusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/resource-pages-gemini': {
+      id: '/prototype/resource-pages-gemini'
+      path: '/prototype/resource-pages-gemini'
+      fullPath: '/prototype/resource-pages-gemini'
+      preLoaderRoute: typeof PrototypeResourcePagesGeminiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/prototype/resource-pages-opus': {
+      id: '/prototype/resource-pages-opus'
+      path: '/prototype/resource-pages-opus'
+      fullPath: '/prototype/resource-pages-opus'
+      preLoaderRoute: typeof PrototypeResourcePagesOpusRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/design/components/': {
       id: '/design/components/'
@@ -1285,6 +1427,13 @@ const DesignRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DesignRoute: DesignRouteWithChildren,
+  PrototypeNavRoute: PrototypeNavRoute,
+  PrototypeNavAstraRoute: PrototypeNavAstraRoute,
+  PrototypeNavDomainRoute: PrototypeNavDomainRoute,
+  PrototypePolishGeminiRoute: PrototypePolishGeminiRoute,
+  PrototypePolishOpusRoute: PrototypePolishOpusRoute,
+  PrototypeResourcePagesGeminiRoute: PrototypeResourcePagesGeminiRoute,
+  PrototypeResourcePagesOpusRoute: PrototypeResourcePagesOpusRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
