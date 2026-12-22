@@ -77,17 +77,20 @@ export async function startManagementApi({
   billingSecret = Option.none(),
   publicUrl = Option.none(),
   signInMethods = [],
+  github = Option.none(),
 }: {
   readonly computeUrl?: URL;
   readonly billingSecret?: Option.Option<Redacted.Redacted<string>>;
   readonly publicUrl?: Option.Option<URL>;
   readonly signInMethods?: Parameters<typeof managementApi>[0]["signInMethods"];
+  readonly github?: Parameters<typeof authLayer>[0]["github"];
 } = {}) {
   const url = await Effect.runPromise(registryUrl);
   const auth = authLayer({
     registryUrl: url,
     secret: Redacted.make("c".repeat(64)),
     publicUrl,
+    github,
   });
   const runtime = ManagedRuntime.make(Layer.merge(registryLayer(url), auth));
   const app = managementApi({

@@ -34,12 +34,19 @@ export const administrator = {
   organization: "Analytical Engines",
 };
 
-async function compose(...args: string[]) {
+async function composeWith(settings: Record<string, string>, ...args: string[]) {
   const { stdout } = await run("docker", ["compose", ...args], {
     cwd: `${import.meta.dirname}/../../..`,
+    env: { ...process.env, ...settings },
   });
   return stdout;
 }
+
+const compose = (...args: string[]) => composeWith({}, ...args);
+
+/** Starts `api` again with these settings on top of the install's own, and waits until it serves. */
+export const restartApi = (settings: Record<string, string>) =>
+  composeWith(settings, "up", "--no-deps", "--wait", "api");
 
 /** Runs a Server Command in the `api` container and returns what it prints to stdout. */
 export const haku = (...args: string[]) => compose("exec", "--no-TTY", "api", "haku", ...args);

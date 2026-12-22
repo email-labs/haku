@@ -49,7 +49,12 @@ export const signInLinkCommand = (args: readonly string[]) =>
       Effect.provide(
         Layer.mergeAll(
           registryLayer(url),
-          authLayer({ registryUrl: url, secret, publicUrl: Option.some(publicUrl) }),
+          authLayer({
+            registryUrl: url,
+            secret,
+            publicUrl: Option.some(publicUrl),
+            github: Option.none(),
+          }),
           SecureRandom.layerWebCrypto,
         ),
       ),
