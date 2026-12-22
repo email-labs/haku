@@ -65,7 +65,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Formatting | oxfmt | Direction |
 | Linting | oxlint with type-aware rules, and `@effect/tsgo` | Direction |
 | Class linting | `eslint-plugin-better-tailwindcss` 4.12.0 (exact), loaded by oxlint 1.96.0 as a JS plugin | Candidate; oxlint's `jsPlugins` support is alpha and not subject to semver, so plugin and oxlint are upgraded together ([research](research/tailwind-design-lint.md)) |
-| UI tests | Vitest 5.1.2, `@testing-library/react` 16.3.3 with `@testing-library/dom` 10.4.2, and jsdom 31.0.1, in `packages/ui` and `apps/www` | Candidate; they check `Text` and run the lint over fixtures |
+| UI tests | Vitest 5.1.2, `@testing-library/react` 16.3.3 with `@testing-library/dom` 10.4.2, and jsdom 31.3.0, in `packages/ui`, `apps/www` and `apps/console` | Candidate; they check `Text`, run the lint over fixtures, and cover what the console's browser tests cannot reach |
 | Browser tests | Playwright 1.66.0 (`@playwright/test`, Apache-2.0) with `@axe-core/playwright` 4.14.1 (MPL-2.0), exact and development only, in `apps/console/e2e` against Docker Compose | Direction |
 
 Constraints:

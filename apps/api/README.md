@@ -106,10 +106,11 @@ done. Whoever has it can become the Administrator.
 docker compose exec api haku setup-link
 ```
 
-`haku setup` does the same from the terminal, and needs no link. Either way creates the Administrator, their Organization, the default Storage
-Quotas and the first Instance with its Pending Domain. Setup writes all of them or
-none, and the Administrator also becomes an owner of every Organization that
-already exists. It works once: a later attempt is refused and changes nothing.
+`haku setup` does the same from the terminal, and needs no link. Either way
+creates the Administrator, their Organization, the default Storage Quotas and the
+first Instance with its Pending Domain. Setup writes all of them or none, and the
+Administrator also becomes an owner of every Organization that already exists. It
+works once: a later attempt is refused and changes nothing.
 
 `haku setup` needs `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`, `HAKU_CONTROL_PLANE_SECRET` and
 `HAKU_AUTH_SECRET`, and a running Compute, which checks the Domain's Required
