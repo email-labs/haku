@@ -11,8 +11,8 @@ const stayMs = 2200;
 const leaveMs = 400;
 
 /**
- * Welcomes a new Administrator before the first step. A click, Enter or Esc skips it. Do not show
- * it to someone who prefers reduced motion.
+ * Welcomes a new Administrator before the first step. A click, Enter or Esc skips it. Nothing in it
+ * moves or fades under reduced motion.
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
@@ -27,16 +27,17 @@ export function Intro({ onDone }: { onDone: () => void }) {
       <div
         className={cn(
           "flex w-full flex-col items-center gap-4 text-center",
-          leaving && "animate-out fade-out fill-mode-forwards duration-400 ease-in",
+          leaving &&
+            "duration-400 ease-in fill-mode-forwards motion-safe:animate-out motion-safe:fade-out",
         )}
       >
-        <div className="flex w-full animate-in justify-center fade-in fill-mode-both duration-600 ease-out">
+        <div className="flex w-full justify-center duration-600 ease-out fill-mode-both motion-safe:animate-in motion-safe:fade-in">
           <SpinningEnvelope />
         </div>
         <Text
           variant="heading"
           level={1}
-          className="animate-in fade-in slide-in-from-bottom-4 fill-mode-both delay-700 duration-700 ease-out"
+          className="delay-700 duration-700 ease-out fill-mode-both motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4"
         >
           Welcome to Haku.
         </Text>
