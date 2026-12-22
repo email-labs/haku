@@ -21,7 +21,13 @@ test("a fresh install is set up through the link in the log", async ({ page, con
 
   const link = /^http:\S+\/setup#token=\S+$/m.exec(await apiLog())?.[0] ?? "";
   const rival = await context.newPage();
-  await page.goto(link);
+
+  await test.step("the intro is still when reduced motion is preferred", async () => {
+    await page.goto(link);
+    await expect(step(page, "Welcome to Haku.")).toBeVisible();
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+    await expectAccessible(page);
+  });
 
   await test.step("the Administrator step marks its mistakes", async () => {
     await expect(step(page, "Create the administrator")).toBeVisible();

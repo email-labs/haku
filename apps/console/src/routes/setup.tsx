@@ -1,6 +1,5 @@
 /** First-run setup, which opens only through the setup link. */
 import { BadRequestError, ConflictError, NotFoundError } from "@haku/sdk/errors";
-import { usePrefersReducedMotion } from "@haku/ui/lib/dither/motion";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Navigate, createFileRoute, useLocation } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
@@ -26,7 +25,6 @@ function SetupPage() {
   const [answers, setAnswers] = useState(noAnswers);
   const [welcomed, setWelcomed] = useState(false);
   const welcome = useCallback(() => setWelcomed(true), []);
-  const reducedMotion = usePrefersReducedMotion();
 
   const status = useQuery(statusQuery);
   const link = useQuery({
@@ -65,7 +63,7 @@ function SetupPage() {
       </CenteredPage>
     );
   }
-  return welcomed || reducedMotion ? (
+  return welcomed ? (
     <SetupFlow token={token} answers={answers} onChange={setAnswers} />
   ) : (
     <Intro onDone={welcome} />
