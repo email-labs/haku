@@ -76,10 +76,12 @@ export async function startManagementApi({
   computeUrl = new URL("http://127.0.0.1:1"),
   billingSecret = Option.none(),
   publicUrl = Option.none(),
+  signInMethods = [],
 }: {
   readonly computeUrl?: URL;
   readonly billingSecret?: Option.Option<Redacted.Redacted<string>>;
   readonly publicUrl?: Option.Option<URL>;
+  readonly signInMethods?: Parameters<typeof managementApi>[0]["signInMethods"];
 } = {}) {
   const url = await Effect.runPromise(registryUrl);
   const auth = authLayer({
@@ -94,6 +96,7 @@ export async function startManagementApi({
     auth,
     publicUrl,
     billingSecret,
+    signInMethods,
   });
   await app.ready();
   const madeUsers: UserId[] = [];
@@ -117,8 +120,10 @@ export async function startManagementApi({
       }),
     );
 
-  async function createUser({ isAdministrator = false } = {}): Promise<TestUser> {
-    const email = `${crypto.randomUUID()}@example.test`;
+  async function createUser({
+    isAdministrator = false,
+    email = `${crypto.randomUUID()}@example.test`,
+  } = {}): Promise<TestUser> {
     const { id } = await runtime.runPromise(
       callAuth(async ({ $context }) =>
         (await $context).internalAdapter.createUser(

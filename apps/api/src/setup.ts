@@ -30,13 +30,18 @@ export const setupAnswers = Schema.Struct({
 
 const alreadySetUp = () => new Conflict({ detail: "Haku is already set up" });
 
-/** Fails with `Conflict` once setup is complete. */
-export const requireSetupOpen = Effect.fn("requireSetupOpen")(function* () {
+/** Whether first-run setup is complete. */
+export const isSetupComplete = Effect.fn("isSetupComplete")(function* () {
   const registry = yield* Registry;
   const [settings] = yield* registry
     .select({ setupComplete: deploymentSettings.setupComplete })
     .from(deploymentSettings);
-  if (settings?.setupComplete === true) {
+  return settings?.setupComplete === true;
+});
+
+/** Fails with `Conflict` once setup is complete. */
+export const requireSetupOpen = Effect.fn("requireSetupOpen")(function* () {
+  if (yield* isSetupComplete()) {
     return yield* alreadySetUp();
   }
 });

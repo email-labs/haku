@@ -4,12 +4,14 @@ import { dkimCommand } from "./dkim";
 import { domainCommand } from "./domain";
 import { sendingCommand } from "./sending";
 import { setupCommand } from "./setup-command";
+import { signInLinkCommand } from "./sign-in-link-command";
 import { storageQuotaCommand } from "./storage-quota-command";
 
 type Command = (args: readonly string[]) => Parameters<typeof runCommand>[0];
 
 const commands = new Map<string, Command>([
   ["setup", setupCommand],
+  ["sign-in-link", signInLinkCommand],
   ["storage-quota", storageQuotaCommand],
   ["domain", domainCommand],
   ["sending", sendingCommand],

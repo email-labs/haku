@@ -120,6 +120,24 @@ const apiBind = Config.schema(
   Effect.mapError((cause) => invalid("HAKU_API_BIND", cause)),
 );
 
+/** The port browsers reach the console on, which names it when there is no public URL. */
+const consolePort = (bind: URL) =>
+  Config.schema(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })),
+    "HAKU_CONSOLE_PORT",
+  ).pipe(
+    Config.withDefault(Number(bind.port || 80)),
+    Effect.mapError((cause) => invalid("HAKU_CONSOLE_PORT", cause)),
+  );
+
+/** The console's origin in links built without a request to take it from. */
+export const consoleOrigin = Effect.gen(function* () {
+  const publicUrl = yield* publicUrlSetting;
+  return publicUrl._tag === "Some"
+    ? publicUrl.value
+    : new URL(`http://localhost:${yield* consolePort(yield* apiBind)}`);
+});
+
 const credential = Schema.NonEmptyString.check(Schema.isTrimmed(), Schema.isPattern(/^\S+$/));
 const sender = Schema.String.check(
   Schema.isPattern(/^(?:[^<>\r\n]+ <[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)$/),
@@ -148,13 +166,7 @@ export const consoleSettings = Effect.gen(function* () {
     return yield* invalid(
       clientId._tag === "None" ? "HAKU_GITHUB_CLIENT_ID" : "HAKU_GITHUB_CLIENT_SECRET",
     );
-  const port = yield* Config.schema(
-    Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 65535 })),
-    "HAKU_CONSOLE_PORT",
-  ).pipe(
-    Config.withDefault(Number(bind.port || 80)),
-    Effect.mapError((cause) => invalid("HAKU_CONSOLE_PORT", cause)),
-  );
+  const port = yield* consolePort(bind);
   const hostname = yield* setting("HAKU_EDGE_HOSTNAME", domainName);
   return { bind, smtp, from, clientId, clientSecret, port, hostname };
 });

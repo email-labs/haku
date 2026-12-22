@@ -122,8 +122,24 @@ option is required:
 | `--mail-account-default` | The storage limit of each Mail Account, in the same form |
 | `--domain` | The Domain of the first Instance |
 
-It prints the IDs of what it created as JSON. If it fails, nothing was written
-and it can run again.
+It ends by printing a [Sign-in Link](#sign-in-to-the-console) for the
+Administrator. If it fails, it says why. Unless the message says that Haku is set
+up, nothing was written and it can run again.
+
+## Sign in to the console
+
+`haku sign-in-link` issues a Sign-in Link for a User who already exists, also when
+the listener is down. It needs `HAKU_REGISTRY_URL` and `HAKU_AUTH_SECRET`:
+
+```sh
+docker compose exec api haku sign-in-link ada@example.com
+```
+
+It prints the URL to stdout and everything else, such as when the link expires, to
+stderr. The link works once, within 24 hours, and earlier links stay valid. An
+unknown address is refused. The URL starts with `HAKU_PUBLIC_URL`, or with
+`http://localhost:<HAKU_CONSOLE_PORT>` when that is unset. Whoever has the URL can
+sign in with it, so treat it as a password.
 
 ## Claim and check a Domain
 
@@ -289,7 +305,19 @@ A signed-in User manages API Keys through Better Auth, never with a key:
 | `POST /api/auth/api-key/delete` | `keyId`, and `configId` for a `user-full` key |
 
 Besides these, only `GET /api/auth/get-session` and `POST /api/auth/sign-out` are
-served. There is no way to sign up or sign in yet.
+served. Nobody can sign up.
+
+Three operations need neither a session nor a key:
+
+| Route | Result |
+| --- | --- |
+| `GET /v1/status` | `setupComplete`, and the `signInMethods` that are on: `email`, `github`, both or none |
+| `POST /v1/sign-in-links/lookups` with a link's `token` | The `name` and `email` of its User. The link stays unspent |
+| `POST /v1/sign-in-links/redemptions` with a link's `token` | Spends the link and sets the session cookie. Only from the console's own origin |
+
+A used, expired or unknown link is `404`. The console calls the API with
+`managementSessionClient` of `@haku/sdk/management`, which sends the session cookie
+in place of a key.
 
 ### Billing-managed Instance limits
 
