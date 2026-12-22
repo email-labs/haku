@@ -1,5 +1,5 @@
-# Test-only overlay for deploy/docker/test.sh, never used by deployments. It adds a DNS fixture
-# and an SMTP receiver for DKIM key verification and Test Send.
+# Test-only overlay for test.sh and test-console.sh, never used by deployments. It adds a DNS fixture
+# and an SMTP receiver for DKIM key verification, Test Send and Transactional Email.
 networks:
   dkim-dns:
     ipam:
@@ -47,6 +47,13 @@ services:
       interval: 1s
       timeout: 2s
       retries: 20
+
+  # Adds the test CA that signed the receiver's certificate to the public ones.
+  api:
+    environment:
+      NODE_EXTRA_CA_CERTS: /test-trust/ca.pem
+    volumes:
+      - ${HAKU_SMTP_FIXTURES:?set HAKU_SMTP_FIXTURES}/ca.pem:/test-trust/ca.pem:ro
 
   worker:
     environment:

@@ -16,7 +16,6 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
   await test.step("a signed-out visitor goes to sign-in", async () => {
     await page.goto("/?from=bookmark");
     await expect(signInPage(page)).toBeVisible();
-    await expect(page.getByText("No sign-in method is configured")).toBeVisible();
     await expect(command(page)).toHaveValue(/ haku sign-in-link <email>$/);
     await expectAccessible(page);
   });
