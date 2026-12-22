@@ -11,7 +11,7 @@ import { useEffect } from "react";
 import { auth } from "../api";
 import { QueryState } from "../components/query-state";
 import { sessionQuery } from "../queries";
-import { returnPath } from "../return-path";
+import { returnPath } from "@haku/contract/return-path";
 
 export const Route = createFileRoute("/_signed-in")({ component: SignedInLayout });
 

@@ -10,7 +10,7 @@ import { useEffect } from "react";
 import { management } from "../../api";
 import { CenteredPage } from "../../components/centered-page";
 import { QueryState } from "../../components/query-state";
-import { returnPath } from "../../return-path";
+import { returnPath } from "@haku/contract/return-path";
 
 export const Route = createFileRoute("/sign-in/link")({
   head: () => ({ meta: [{ title: "Sign in | Haku console" }] }),
