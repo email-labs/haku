@@ -69,7 +69,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 Constraints:
 
 - The control plane pins Effect, its PostgreSQL adapter and the matching Drizzle ORM and Drizzle Kit releases exactly while their integration matures.
-- `better-auth`, `@better-auth/core` and `@better-auth/api-key` are pinned exactly, at one version, because Haku's fixed owners and closed routes depend on their hooks. Its Drizzle adapter awaits promises, which Drizzle's Effect client does not return, so it gets its own small pool through Bun's built-in PostgreSQL client. Keep its `experimental.joins` off: it needs Drizzle's older relations.
+- `better-auth`, `@better-auth/core` and `@better-auth/api-key` are pinned exactly, at one version, because Haku's fixed owners and closed routes depend on their hooks. Its Drizzle adapter awaits promises, which Drizzle's Effect client does not return, so it gets its own small pool through Bun's built-in PostgreSQL client. Where its writes must share a transaction with Haku's, as in first-run setup, it gets a client from Drizzle's `pg-proxy` driver instead, which runs each query on the Effect client's transaction. Keep its `experimental.joins` off: it needs Drizzle's older relations.
 - Zod is never imported by Haku code ([ADR 0001](adr/0001-effect-for-the-control-plane.md)).
 - The CLI is TypeScript so it shares the SDK, inferred from `packages/contract`, with the console instead of keeping a second API client.
 - A plain bun workspace is enough; no build orchestrator.

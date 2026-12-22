@@ -80,13 +80,50 @@ alone, and a rerun with one limit changes only that default. Until both have bee
 saved, creating an Instance through the API is refused.
 
 The Administrator becomes an owner of the seed Instance's Organization. If no User
-exists yet, rerun the seed once the Administrator does.
+exists yet, [setup](#set-up-a-fresh-install) makes them one.
 
 The operator admits the seed domain to routing. Compute creates the local
 instance database on first use. If Compute is unavailable after the registry
 write, rerun with the same instance and address once it is available. The seed
 keeps the original password on retries and rejects domains owned by another
 instance.
+
+## Set up a fresh install
+
+`haku setup` creates the Administrator, their Organization, the default Storage
+Quotas and the first Instance with its Pending Domain. It writes all of them or
+none, and the Administrator also becomes an owner of every Organization that
+already exists. It works once: a later run is refused and changes nothing.
+
+It needs `HAKU_REGISTRY_URL`, `HAKU_COMPUTE_URL`, `HAKU_CONTROL_PLANE_SECRET` and
+`HAKU_AUTH_SECRET`, and a running Compute, which checks the Domain's Required
+Records first. With Compose, the `api` service has these settings:
+
+```sh
+docker compose exec api haku setup
+```
+
+From a checkout, set them yourself and run:
+
+```sh
+bun run --cwd apps/api haku setup
+```
+
+From a terminal it asks for each answer its options leave out, suggesting an
+unlimited Instance and 10 GB for each Mail Account. Without a terminal, every
+option is required:
+
+| Option | Answer |
+| --- | --- |
+| `--name` | The Administrator's name |
+| `--email` | The Administrator's email address |
+| `--organization` | The Organization's name |
+| `--limit` | The Instance storage limit: a size such as `10GiB`, a byte count or `unlimited` |
+| `--mail-account-default` | The storage limit of each Mail Account, in the same form |
+| `--domain` | The Domain of the first Instance |
+
+It prints the IDs of what it created as JSON. If it fails, nothing was written
+and it can run again.
 
 ## Claim and check a Domain
 

@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "1e2074f3-15e3-4307-a387-3d2f5bd93312",
+  "prevIds": [
+    "c8961ff6-d024-4082-a91f-c37e09ec3c4b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "deployment_settings",
+        "setup_complete"
+      ],
+      "writes": [
+        "s|col|public.deployment_settings.setup_complete",
+        "n|col|public.deployment_settings.setup_complete",
+        "e|col|public.deployment_settings.setup_complete"
+      ],
+      "reads": [
+        "n|tbl|public.deployment_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deployment_settings",
+        "name": "setup_complete",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

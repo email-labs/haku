@@ -64,6 +64,7 @@ An Effect keeps its services, interruption and typed errors only while it stays 
 - the developer CLI's entry point,
 - the Server Commands' runner (which also runs registry migrations and `seed`),
 - the adapter that mounts Better Auth as a request handler, which also logs the failures Better Auth reports,
+- the database client that lets Better Auth write in a registry transaction, which runs each of its queries with that transaction's services,
 - the SDK's public client factory, which builds its endpoint methods synchronously,
 - the Promise methods of the SDK's public client and the API's billing client.
 
@@ -120,7 +121,7 @@ Enforced by: oxlint's `no-restricted-globals`, `node/no-process-env` and `no-con
 
 ## Every database client comes from one layer
 
-The PostgreSQL connection is built once, in the database layer that wraps Drizzle's Effect client, and everything else asks for that layer. Never create a pool, a Drizzle instance or a connection string by hand. A hand-built client skips the pool limits, logging and test isolation that the layer provides. Better Auth needs a client that returns Promises, so the same module builds one for it alone. Tests get their database from the shared test helper, which uses the same layer.
+The PostgreSQL connection is built once, in the database layer that wraps Drizzle's Effect client, and everything else asks for that layer. Never create a pool, a Drizzle instance or a connection string by hand. A hand-built client skips the pool limits, logging and test isolation that the layer provides. Better Auth needs a client that returns Promises, so the same module builds one for it alone, and another that runs its queries in a transaction of the Effect client. Reach the second only through `withAuthTransaction`. Tests get their database from the shared test helper, which uses the same layer.
 
 Enforced by: oxlint's `no-restricted-imports` for driver packages outside the database layer.
 

@@ -3,11 +3,13 @@ import { runCommand } from "./command";
 import { dkimCommand } from "./dkim";
 import { domainCommand } from "./domain";
 import { sendingCommand } from "./sending";
+import { setupCommand } from "./setup-command";
 import { storageQuotaCommand } from "./storage-quota-command";
 
 type Command = (args: readonly string[]) => Parameters<typeof runCommand>[0];
 
 const commands = new Map<string, Command>([
+  ["setup", setupCommand],
   ["storage-quota", storageQuotaCommand],
   ["domain", domainCommand],
   ["sending", sendingCommand],

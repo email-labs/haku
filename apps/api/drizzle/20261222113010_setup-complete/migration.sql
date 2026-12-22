@@ -1,0 +1,1 @@
+ALTER TABLE "deployment_settings" ADD COLUMN "setup_complete" boolean DEFAULT false NOT NULL;

@@ -44,7 +44,7 @@ const suggestedLimit = { bytes: 10n * 1024n ** 3n, text: "10 GiB" };
 const suggestedMailAccountDefault = { bytes: 1024n ** 3n, text: "1 GiB" };
 
 /** Reads `unlimited`, a byte count, or a size such as `10 GiB` or `500MB`. */
-const parseLimit = (value: string, name: string) => {
+export const parseLimit = (value: string, name: string) => {
   const text = value.trim().toLowerCase();
   const invalid = new InvalidStorageSetup({
     message: `${name} must be a size such as 10GiB, a byte count or unlimited`,
@@ -63,10 +63,11 @@ const parseLimit = (value: string, name: string) => {
   );
 };
 
-const askLimit = Effect.fn("askStorageLimit")(function* (
+/** Asks for a limit until the answer is one. Enter accepts the suggestion. */
+export const askLimit = Effect.fn("askStorageLimit")(function* (
   terminal: Terminal,
   subject: string,
-  suggestion: { readonly bytes: bigint; readonly text: string },
+  suggestion: { readonly bytes: bigint | null; readonly text: string },
 ) {
   while (true) {
     const answer = yield* terminal.ask(
