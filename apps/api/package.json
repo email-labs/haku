@@ -6,15 +6,12 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",
-    "sending": "bun src/sending.ts",
     "seed": "bun src/seed.ts",
-    "dkim": "bun src/dkim.ts",
-    "domain": "bun src/domain.ts",
     "typecheck": "tsc --noEmit",
     "format:check": "oxfmt --check src drizzle.config.ts package.json tsconfig.json",
     "lint": "oxlint --type-aware src tests drizzle.config.ts",
     "serve": "bun src/server.ts",
-    "storage-quota": "bun src/storage-quota-command.ts"
+    "haku": "bun src/haku.ts"
   },
   "dependencies": {
     "@better-auth/api-key": "1.7.31",

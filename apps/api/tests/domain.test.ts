@@ -76,7 +76,17 @@ const compute = startCompute({
 
 async function run(action: string, domain: string, instanceId: string = instance) {
   const command = Bun.spawn(
-    [process.execPath, "run", "domain", action, "--instance", instanceId, "--domain", domain],
+    [
+      process.execPath,
+      "run",
+      "haku",
+      "domain",
+      action,
+      "--instance",
+      instanceId,
+      "--domain",
+      domain,
+    ],
     {
       cwd: `${import.meta.dir}/..`,
       env: {

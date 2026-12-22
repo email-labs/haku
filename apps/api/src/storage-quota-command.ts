@@ -7,7 +7,6 @@ import { Data, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { everyOrganization } from "./caller";
-import { runCommand } from "./command";
 import { controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { storageQuotas } from "./storage-quotas";
@@ -65,11 +64,10 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
   return { action, instance: id, address, limitBytes, mailAccountDefaultBytes };
 });
 
-await runCommand(
+export const storageQuotaCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
-    const { action, instance, address, limitBytes, mailAccountDefaultBytes } = yield* parseCommand(
-      process.argv.slice(2),
-    );
+    const { action, instance, address, limitBytes, mailAccountDefaultBytes } =
+      yield* parseCommand(argv);
     const url = yield* registryUrl;
     const quotas = storageQuotas(yield* controlPlaneConfig);
 
@@ -101,5 +99,4 @@ await runCommand(
     });
     const result = yield* operation.pipe(Effect.provide(registryLayer(url)));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
-);
+  }).pipe(Effect.provide(FetchHttpClient.layer));

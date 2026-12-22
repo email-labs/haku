@@ -2,7 +2,7 @@
  * Manages a domain's DKIM selectors through Compute: stage, activate, discard, revoke, mark-removed,
  * switch mode and status. Each command prints the domain's state after the change as JSON.
  *
- * Usage: bun src/dkim.ts <action> --instance <id> --domain <domain> [--selector <name>]
+ * Usage: haku dkim <action> --instance <id> --domain <domain> [--selector <name>]
  *        [--force] [--mode provider|haku]
  */
 
@@ -11,7 +11,6 @@ import { InstanceId } from "@haku/id";
 import { Data, Effect, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { runCommand } from "./command";
 import { controlPlaneConfig, domainName } from "./config";
 
 class InvalidArguments extends Data.TaggedError("InvalidArguments")<{
@@ -166,11 +165,10 @@ const sendCommand = Effect.fn("sendCommand")(function* (
   );
 });
 
-await runCommand(
+export const dkimCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
-    const body = yield* parseCommand(process.argv.slice(2));
+    const body = yield* parseCommand(argv);
     const config = yield* controlPlaneConfig;
     const domain = yield* sendCommand(config, body);
     process.stdout.write(`${JSON.stringify(domain, null, 2)}\n`);
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
-);
+  }).pipe(Effect.provide(FetchHttpClient.layer));

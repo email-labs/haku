@@ -2,7 +2,7 @@
 # Sourced by test.sh once the seed and scripted receiver are ready.
 # Each [[ ]] check returns explicitly: bash 3.2, as on macOS, ignores its failure under `set -e`.
 sending_test() {
-  docker compose run --rm --no-deps -T seed bun src/sending.ts test \
+  docker compose run --rm --no-deps -T seed haku sending test \
     --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" --to "$1" --connection "$2"
 }
 
@@ -27,7 +27,7 @@ check_sending_settings() {
   for setting in HAKU_COMPUTE_URL HAKU_CONTROL_PLANE_SECRET HAKU_SENDING_STALE_SECONDS; do
     if outcome=$(docker compose run --rm --no-deps -T \
       -e HAKU_REGISTRY_URL=postgres://nobody@127.0.0.1:1/none -e "$setting=invalid" \
-      seed bun src/sending.ts test --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" \
+      seed haku sending test --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" \
       --to external-recipient@example.net 2>&1); then
       echo "A Test Send ran with an invalid $setting" >&2
       return 1
