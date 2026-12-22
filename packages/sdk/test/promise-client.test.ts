@@ -2,16 +2,17 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NotFound } from "@haku/contract/problems";
+import { NotFound, TooManyRequests } from "@haku/contract/problems";
 import { Effect } from "effect";
 
-import { NotFoundError, UnavailableError } from "../src/errors";
+import { NotFoundError, TooManyRequestsError, UnavailableError } from "../src/errors";
 import { promiseClient } from "../src/promise-client";
 
 const effects = {
   example: {
     echo: (value: string) => Effect.succeed({ value }),
     missing: () => Effect.fail(new NotFound()),
+    limited: () => Effect.fail(new TooManyRequests()),
     timeout: () => Effect.never.pipe(Effect.timeout(0)),
   },
 };
@@ -22,6 +23,7 @@ await test("a successful operation resolves with its result", async () => {
 
 await test("a failed operation rejects with its mapped error class", async () => {
   await assert.rejects(promiseClient(effects).example.missing(), NotFoundError);
+  await assert.rejects(promiseClient(effects).example.limited(), TooManyRequestsError);
 });
 
 await test("a timeout rejects with UnavailableError", async () => {

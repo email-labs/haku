@@ -298,7 +298,8 @@ reads an Instance quota, and
 reads a Mail Account quota. Limits and usage are decimal byte
 strings, and `null` clears a limit. Its methods return Promises and reject with
 the plain error classes of `@haku/sdk/errors` (`BadRequestError`,
-`UnauthorizedError`, `ForbiddenError`, `BillingManagedError`, `NotFoundError`, `UnavailableError`
+`UnauthorizedError`, `ForbiddenError`, `BillingManagedError`, `NotFoundError`,
+`TooManyRequestsError`, `UnavailableError`
 and `ServerError`), which callers check with `instanceof`. The Effect client is
 `@haku/sdk/management-effect`.
 

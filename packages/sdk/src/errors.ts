@@ -67,6 +67,11 @@ export class DomainIsLastError extends ConflictError {
   override readonly name = "DomainIsLastError";
 }
 
+/** The request was refused because there were too many like it. Try again later. */
+export class TooManyRequestsError extends Error {
+  override readonly name = "TooManyRequestsError";
+}
+
 /** The API could not be reached in time, or could not reach what it depends on. Retry later. */
 export class UnavailableError extends Error {
   override readonly name = "UnavailableError";
@@ -89,6 +94,7 @@ export type ClientFailure = {
     | "DomainHasMailAccounts"
     | "DomainIsPrimary"
     | "DomainIsLast"
+    | "TooManyRequests"
     | "Unavailable"
     | "TimeoutError"
     | "HttpClientError"
@@ -133,6 +139,8 @@ function rejection(failure: ClientFailure): Error {
       return new DomainIsLastError(
         "The Domain is its Instance's last. Delete the Instance instead",
       );
+    case "TooManyRequests":
+      return new TooManyRequestsError("There were too many requests. Try again later");
     case "Unavailable":
       return new UnavailableError("The management API is unavailable");
     case "TimeoutError":

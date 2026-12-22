@@ -50,6 +50,13 @@ export class Conflict extends HttpApiError.Problem<Conflict>()(
   },
 ) {}
 
+/** The caller, or what it asked about, reached a limit on how often it may ask. */
+export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()("TooManyRequests", {
+  type: problemType("too-many-requests"),
+  status: 429,
+  title: "There were too many requests. Try again later",
+}) {}
+
 /** An unexpected management API failure. */
 export class ServerError extends HttpApiError.Problem<ServerError>()("ServerError", {
   type: problemType("server-error"),
