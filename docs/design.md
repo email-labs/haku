@@ -13,10 +13,11 @@ Technical, between Render and PlanetScale, closest to OpenStatus. Unkey is the r
 - One monospace typeface, Ioskeley Mono, for headings and everything else. Headings below the page title are set light (300).
 - Dark first. Light mode follows the system or a manual override, but it is best effort until its colours and glow get their own pass ([#211](https://github.com/email-labs/haku/issues/211)).
 - Sizes run one step above shadcn: the root font size is 112.5%, and buttons are compact, about 27px tall. Secondary and destructive buttons are a label in brackets, `[ Check now ]`, whose label fills on hover. A `ghost` button, muted and filled on hover, sits inside an input group.
-- Glow is rare: status dots, a faintly lit panel edge, the hover of a primary button, and the envelope on the website's home page.
-- The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states.
+- Glow is rare: status dots, a faintly lit panel edge, the hover of a primary button, the ASCII icon in a console page's header, and the envelope on the website's home page.
+- The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states. Outside them, the one moving ASCII drawing is the icon in the page header.
 - A check in progress, such as a DNS check, is a `StatusMark` with its bracketed `Spinner`, plus the indeterminate `ProgressBar` sweep when it takes a while. No scan lines or other one-off effects.
 - Use `<Glyph name="…" />` from `@haku/ui/components/glyph` for decorative interface marks. Glyph hides every mark from assistive technology. It draws icons from Carbon (`@carbon/icons-react`) in the surrounding text colour: 20px by default, 16px inside a button, and as tall as the text inside a status mark. It draws character marks such as `›`, `×`, `+` and `…` in Ioskeley Mono in a one-character-wide cell; a mark the font lacks, such as the check, is a Carbon icon instead. Large decorative icons use the coverage ASCII form.
+- Each console page's header has its icon in that form, about 110px wide (80px on a phone), with a soft glow. It assembles when the page opens and plays its motion once, and again when the header is hovered. At rest a faint band of light crosses it, and it lights up near the pointer. Under reduced motion it is a still drawing. The same page's icon in the sidebar is a small Carbon icon, dimmer than its label.
 
 ## Words
 
