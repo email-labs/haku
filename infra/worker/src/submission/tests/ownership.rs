@@ -12,9 +12,9 @@ use haku_delivery::{
 use haku_id::{InstanceId, WorkerId};
 use haku_jobs::{
     activation::{ActivationVerifier, LoadedConnection},
+    claims::DEFAULT_INSTANCE_CLAIM_LIMIT,
     retry::RetryPolicy,
     submission::{AttemptOutcome, DeliveryClaim, HandoffRecord},
-    test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use haku_telemetry::redact::ReplyStage;
 use rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer};

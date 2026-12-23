@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use haku_id::InstanceId;
 use haku_jobs::{
+    claims::JobRegistryError,
     outbox::{self, OutboxJob, PublicationError},
-    test_send::JobRegistryError,
 };
 use haku_storage::outbox::OutboxEntry;
 use tokio::{sync::Notify, time::MissedTickBehavior};

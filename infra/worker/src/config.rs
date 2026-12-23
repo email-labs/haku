@@ -16,7 +16,7 @@ use haku_contract::{
 use haku_delivery::relay::RelayClient;
 use haku_id::InstanceId;
 use haku_jobs::{
-    activation::LoadedConnection, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
+    activation::LoadedConnection, claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
 };
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};

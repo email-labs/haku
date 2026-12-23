@@ -1,8 +1,9 @@
 //! Exercises Test Send claims and activation against PostgreSQL.
 
 use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, TestSendId, WorkerId};
-use haku_jobs::test_send::{
-    CredentialFingerprint, DEFAULT_INSTANCE_CLAIM_LIMIT, StartOutcome, TestOutcome, TestQueue,
+use haku_jobs::{
+    claims::DEFAULT_INSTANCE_CLAIM_LIMIT,
+    test_send::{CredentialFingerprint, StartOutcome, TestOutcome, TestQueue},
 };
 use sqlx::{AssertSqlSafe, PgPool, types::Text};
 use uuid::Uuid;

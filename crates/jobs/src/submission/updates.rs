@@ -10,7 +10,7 @@ use haku_id::{InstanceId, JobId, SubmissionId};
 use sqlx::types::{Json, Text};
 
 use super::{DeliveryQueue, checkpoint::DeliveryState};
-use crate::{claims::now_sql, test_send::JobRegistryError};
+use crate::claims::{JobRegistryError, now_sql};
 
 /// The Submission, its Instance, the claim generation and the recipients' state.
 type PendingRow = (

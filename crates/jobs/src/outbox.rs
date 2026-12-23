@@ -10,8 +10,8 @@ use sqlx::{
 };
 
 use crate::{
+    claims::JobRegistryError,
     submission::{QUEUE_CHANNEL, lock_publication},
-    test_send::JobRegistryError,
 };
 
 /// Reuses a Domain's open Outbox flag or opens a new version after the last closed version.

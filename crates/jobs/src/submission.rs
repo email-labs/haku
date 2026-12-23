@@ -12,12 +12,11 @@ use sqlx::{
 
 use crate::{
     claims::{
-        BUSY_INSTANCE_LIMIT, Eligibility, JobKind, candidate, claim_seconds, lock_renewal, now_sql,
-        owns_domain, reserve, window_end_sql,
+        BUSY_INSTANCE_LIMIT, Eligibility, JobKind, JobRegistryError, candidate, claim_seconds,
+        lock_renewal, now_sql, owns_domain, reserve, window_end_sql,
     },
     progress::RecipientProgress,
     retry::RetryPolicy,
-    test_send::JobRegistryError,
 };
 
 mod checkpoint;

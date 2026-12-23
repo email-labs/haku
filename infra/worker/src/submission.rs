@@ -10,12 +10,12 @@ use haku_delivery::{
 use haku_jobs::{
     activation::{ActivationRegistryError, ActivationVerifier, BatchActivation},
     authority::ClaimAuthority,
+    claims::JobRegistryError,
     progress::RecipientProgress,
     submission::{
         AttemptOutcome, Checkpointed, Completion, DeliveryClaim, DeliveryQueue, DomainCheckFailure,
         HandoffRecord, QUEUE_CHANNEL, RecoveredJob, Retry,
     },
-    test_send::JobRegistryError,
 };
 use haku_storage::MessageStorage;
 use haku_telemetry::redact::ReplyStage;
