@@ -34,9 +34,11 @@ export class ComputeRefused extends Data.TaggedError("ComputeRefused")<{
   readonly cause?: unknown;
 }> {}
 
-/** Compute answered with success and a body that is not what the operation promises. */
+/** Compute answered with success, but without a body that is what the operation promises. */
 export class InvalidComputeResponse extends Data.TaggedError("InvalidComputeResponse")<{
   readonly message: string;
+  /** Whether the body was lost on its way, so nobody knows what Compute answered. */
+  readonly lost: boolean;
   readonly cause?: unknown;
 }> {}
 
@@ -49,8 +51,8 @@ type ComputeRequest = {
 const unreachable = (cause: unknown) =>
   new ComputeUnavailable({ message: "Could not reach the Compute API", cause });
 
-const invalidResponse = (cause: unknown) =>
-  new InvalidComputeResponse({ message: "Invalid Compute API response", cause });
+const invalidResponse = (lost: boolean) => (cause: unknown) =>
+  new InvalidComputeResponse({ message: "Invalid Compute API response", lost, cause });
 
 /** How long a whole call may take, so an answer that stalls halfway ends too. */
 const callLimit = Duration.seconds(30);
@@ -125,7 +127,14 @@ export const askCompute = <A, I, RD, RE>(
   answer: Schema.Codec<A, I, RD, RE>,
 ) =>
   request(config, operation, (response) =>
-    HttpClientResponse.schemaBodyJson(answer)(response).pipe(Effect.mapError(invalidResponse)),
+    response.text.pipe(
+      Effect.mapError(invalidResponse(true)),
+      Effect.andThen(
+        HttpClientResponse.schemaBodyJson(answer)(response).pipe(
+          Effect.mapError(invalidResponse(false)),
+        ),
+      ),
+    ),
   );
 
 /** Logs that Compute did not carry out an operation, and reports the API as unavailable. */

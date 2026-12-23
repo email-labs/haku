@@ -4,9 +4,9 @@ import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import { InstanceId, TestSendId } from "@haku/id";
 import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { type controlPlaneConfig, domainName, type testSendConfig } from "./config";
+import { askCompute, type ComputeConfig, type ComputeRefused } from "./compute";
+import { domainName, type testSendConfig } from "./config";
 import { Registry } from "./database";
 import { domains, sendingCatalog, testSendResults } from "./schema";
 
@@ -25,14 +25,14 @@ const testArguments = Schema.Struct({
 });
 
 const ticket = Schema.Struct({ test_id: TestSendId.schema });
-const computeRefusal = Schema.Struct({
-  error: Schema.Literals([
+const isDkimReason = Schema.is(
+  Schema.Literals([
     "dkim_no_active_selector",
     "dkim_kek_missing",
     "dkim_kek_mismatch",
     "dkim_unavailable",
   ]),
-});
+);
 const externalSettings = Schema.Struct({
   kind: Schema.Literal("external_smtp"),
   host: Schema.String,
@@ -161,84 +161,66 @@ const selectCandidate = Effect.fn("selectCandidate")(function* (
   return { instanceId: row.instanceId, connection: row.candidate };
 });
 
+const invalidResponse = (testId: TestSendId, cause: unknown) =>
+  new TestSendFailed({ message: `Invalid response for Test Send ${testId}`, cause });
+
+/** Compute may have queued the test, because its answer was lost or late. */
+const unconfirmed = (testId: TestSendId, cause: unknown) =>
+  new TestSendFailed({ message: `Could not confirm queueing Test Send ${testId}`, cause });
+
 /**
  * Explains why Compute queued nothing. Compute names a refusal that its status does not, so a
  * status shared with a rejected request body is never read as that refusal.
  */
-const refused = Effect.fn("refused")(function* (
-  testId: string,
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const code = yield* HttpClientResponse.schemaBodyJson(computeRefusal)(response).pipe(
-    Effect.map(({ error }) => error),
-    Effect.orElseSucceed(() => null),
-  );
-  if (code !== null) {
+const refused = Effect.fn("refused")(function* (testId: TestSendId, refusal: ComputeRefused) {
+  const { status, reason, answer } = refusal;
+  if (status === 409) {
+    const running = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ticket))(answer).pipe(
+      Effect.mapError((cause) => invalidResponse(testId, cause)),
+    );
     return yield* new TestSendFailed({
-      message: `Domain DKIM signing unavailable (${code})`,
+      message: `Test Send ${running.test_id} is already running for this Domain`,
     });
   }
-  if (response.status === 404) {
+  if (isDkimReason(reason)) {
+    return yield* new TestSendFailed({
+      message: `Domain DKIM signing unavailable (${reason})`,
+    });
+  }
+  if (status === 404) {
     return yield* new TestSendFailed({ message: "Domain or sending Mail Account was not found" });
   }
-  if (response.status === 412) {
+  if (status === 412) {
     return yield* new TestSendFailed({
       message: "The Domain owner or Sending Connection changed before queueing",
     });
   }
   return yield* new TestSendFailed({
-    message: `Compute could not queue Test Send ${testId} (HTTP ${response.status})`,
+    message: `Compute could not queue Test Send ${testId} (HTTP ${status})`,
+    cause: refusal,
   });
 });
 
-const queueTest = Effect.fn("queueTest")(function* (
-  configuration: Effect.Success<typeof controlPlaneConfig>,
-  input: {
-    test_id: string;
-    expected_instance_id: string;
-    domain: string;
-    from: string;
-    to: string;
-    connection: string;
+const queueTest = (
+  config: ComputeConfig,
+  body: {
+    readonly test_id: TestSendId;
+    readonly expected_instance_id: InstanceId;
+    readonly domain: string;
+    readonly from: string;
+    readonly to: string;
+    readonly connection: string;
   },
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(
-    new URL("/internal/sending/test", configuration.computeUrl),
-  ).pipe(
-    HttpClientRequest.bearerToken(configuration.secret),
-    HttpClientRequest.bodyJson(input),
-    Effect.mapError(
-      (cause) => new TestSendFailed({ message: "Could not encode the Test Send request", cause }),
-    ),
+) =>
+  askCompute(config, { path: "/internal/sending/test", body }, ticket).pipe(
+    Effect.map(({ test_id }) => test_id),
+    Effect.catchTags({
+      ComputeUnavailable: (cause) => Effect.fail(unconfirmed(body.test_id, cause)),
+      ComputeRefused: (refusal) => refused(body.test_id, refusal),
+      InvalidComputeResponse: (cause) =>
+        Effect.fail((cause.lost ? unconfirmed : invalidResponse)(body.test_id, cause)),
+    }),
   );
-  const response = yield* client.execute(request).pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.timeout("30 seconds"),
-    Effect.mapError(
-      (cause) =>
-        new TestSendFailed({
-          message: `Could not confirm queueing Test Send ${input.test_id}`,
-          cause,
-        }),
-    ),
-  );
-  if (response.status !== 202 && response.status !== 409) {
-    return yield* refused(input.test_id, response);
-  }
-  const { test_id: id } = yield* HttpClientResponse.schemaBodyJson(ticket)(response).pipe(
-    Effect.mapError(
-      (cause) =>
-        new TestSendFailed({ message: `Invalid response for Test Send ${input.test_id}`, cause }),
-    ),
-  );
-  if (response.status === 409) {
-    return yield* new TestSendFailed({
-      message: `Test Send ${id} is already running for this Domain`,
-    });
-  }
-  return id;
-});
 
 const readResult = Effect.fn("readTestResult")(function* (id: TestSendId, instanceId: InstanceId) {
   const registry = yield* Registry;
