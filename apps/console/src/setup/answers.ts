@@ -4,6 +4,7 @@ import type { RequestIssue } from "@haku/sdk/errors";
 import type { SetupAnswers } from "@haku/sdk/management";
 import { Schema } from "effect";
 
+import { domainNameMistake, isDomainName } from "../domain-name";
 import { isUserEmail, userEmailMistake } from "../user-email";
 
 /** A storage limit as typed. The size is kept while the limit is off. */
@@ -58,7 +59,7 @@ export const toSetupAnswers = (answers: Answers): SetupAnswers => ({
   domain: answers.domain.trim(),
 });
 
-const { administrator, organizationName, instanceLimitBytes, domain } = setupAnswers.fields;
+const { administrator, organizationName, instanceLimitBytes } = setupAnswers.fields;
 const isLimit = Schema.is(instanceLimitBytes);
 const wholeGigabytes = "Enter a whole number of gigabytes, or turn on Unlimited.";
 
@@ -97,8 +98,8 @@ const rules: {
   },
   domain: {
     path: "domain",
-    accepts: (answers) => Schema.is(domain)(answers.domain),
-    mistake: "Enter a domain name, such as example.com.",
+    accepts: (answers) => isDomainName(answers.domain),
+    mistake: domainNameMistake,
   },
 };
 
