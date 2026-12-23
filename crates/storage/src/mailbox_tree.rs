@@ -163,6 +163,14 @@ impl MailboxTree {
         self.mailboxes.iter().find(|mailbox| mailbox.id == id)
     }
 
+    /// Whether any Mailbox sits below `mailbox` in the tree.
+    pub(crate) fn has_children(&self, mailbox: &TreeMailbox) -> bool {
+        self.mailboxes.iter().any(|candidate| {
+            candidate.parent_id.as_deref() == Some(mailbox.id.as_str())
+                || is_below(&candidate.path, &mailbox.path)
+        })
+    }
+
     /// Returns the ancestors of `path` that have no Mailbox, the topmost first.
     pub(crate) fn missing_ancestors(&self, path: &str) -> Vec<String> {
         path.match_indices(DELIMITER)

@@ -2,7 +2,9 @@
 
 use haku_core::{
     email_address::EmailAddress,
-    imap::{AppendOutcome, MailboxContents, MailboxMutationOutcome, TransferOutcome},
+    imap::{
+        AppendOutcome, MailboxContents, MailboxMutationOutcome, SubscribedMailbox, TransferOutcome,
+    },
     message::{ImapMetadata, Uid},
     storage_quota::StorageLimits,
 };
@@ -140,6 +142,16 @@ impl Fixture {
         Ok(self
             .databases
             .rename_mailbox(instance(), &self.account, from, to)
+            .await?)
+    }
+
+    async fn delete(
+        &self,
+        path: &str,
+    ) -> Result<MailboxMutationOutcome, Box<dyn std::error::Error>> {
+        Ok(self
+            .databases
+            .delete_mailbox(instance(), &self.account, path)
             .await?)
     }
 
@@ -411,14 +423,14 @@ async fn imap_rename_of_a_top_level_mailbox_keeps_its_jmap_children_below_it() -
 #[tokio::test]
 async fn delete_removes_only_the_mailbox_at_the_path() -> TestResult {
     let fixture = Fixture::with_two_subs().await?;
-    let delete = async |path: &'static str| {
-        fixture
-            .databases
-            .delete_mailbox(instance(), &fixture.account, path)
-            .await
-    };
-    assert_eq!(delete("Sub").await?, MailboxMutationOutcome::NotFound);
-    assert_eq!(delete("Work/Sub").await?, MailboxMutationOutcome::Ok);
+    assert_eq!(
+        fixture.delete("Sub").await?,
+        MailboxMutationOutcome::NotFound
+    );
+    assert_eq!(
+        fixture.delete("Work/Sub").await?,
+        MailboxMutationOutcome::Ok
+    );
     assert_eq!(
         fixture.paths().await?,
         ["INBOX", "Archive", "Archive/Sub", "Work"]
@@ -701,5 +713,181 @@ async fn imap_rename_carries_the_subscriptions_of_the_whole_branch() -> TestResu
         ["Old", "Old/Plans", "Old/Plans/May", "Old/Sub"]
     );
     assert!(fixture.is_subscribed(ARCHIVE_SUB).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_refuses_a_parent_with_children_from_either_protocol_and_changes_nothing()
+-> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    assert_eq!(
+        fixture.create("Projects/2026").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.create("Projects2").await?,
+        MailboxMutationOutcome::Ok
+    );
+    fixture.append("Archive", 1).await?;
+    fixture.append("Archive/Sub", 2).await?;
+    fixture.append("Projects", 3).await?;
+    fixture.append("Projects/2026", 4).await?;
+    fixture.subscribe("Archive", true).await?;
+    fixture.subscribe("Projects", true).await?;
+
+    let paths_before = fixture.paths().await?;
+    let jmap_before = fixture
+        .databases
+        .mailboxes(instance(), &fixture.account)
+        .await?;
+    let subs_before = fixture
+        .databases
+        .subscribed_mailboxes(instance(), &fixture.account)
+        .await?;
+
+    assert_eq!(
+        fixture.delete("Archive").await?,
+        MailboxMutationOutcome::HasChildren,
+        "parent whose child was created over JMAP must not be deleted"
+    );
+    assert_eq!(
+        fixture.delete("Projects").await?,
+        MailboxMutationOutcome::HasChildren,
+        "parent whose child was created over IMAP must not be deleted"
+    );
+
+    assert_eq!(fixture.paths().await?, paths_before);
+    let jmap_after = fixture
+        .databases
+        .mailboxes(instance(), &fixture.account)
+        .await?;
+    assert_eq!(jmap_after.change_counter, jmap_before.change_counter);
+    assert_eq!(jmap_after.mailboxes, jmap_before.mailboxes);
+    assert_eq!(
+        fixture
+            .databases
+            .subscribed_mailboxes(instance(), &fixture.account)
+            .await?,
+        subs_before
+    );
+    assert_eq!(fixture.message_count("Archive").await?, 1);
+    assert_eq!(fixture.message_count("Archive/Sub").await?, 1);
+    assert_eq!(fixture.message_count("Projects").await?, 1);
+    assert_eq!(fixture.message_count("Projects/2026").await?, 1);
+
+    // Deleting the child unblocks the parent even while a sibling shares its name prefix.
+    assert_eq!(
+        fixture.delete("Projects/2026").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.delete("Projects").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.paths().await?,
+        [
+            "INBOX",
+            "Archive",
+            "Archive/Sub",
+            "Projects2",
+            "Work",
+            "Work/Sub"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_removes_a_branch_bottom_up_by_path_and_keeps_subscriptions() -> TestResult {
+    let fixture = Fixture::new().await?;
+    fixture.jmap_create(ARCHIVE, "Archive", None).await?;
+    fixture
+        .jmap_create(ARCHIVE_SUB, "Sub", Some(MailboxId::from_u128(ARCHIVE)))
+        .await?;
+    fixture
+        .jmap_create(14, "2026", Some(MailboxId::from_u128(ARCHIVE_SUB)))
+        .await?;
+    fixture
+        .jmap_create(20, "Receipts", Some(fixture.inbox))
+        .await?;
+    fixture
+        .jmap_create(21, "May", Some(MailboxId::from_u128(20)))
+        .await?;
+    assert_eq!(
+        fixture.create("Work/2026").await?,
+        MailboxMutationOutcome::Ok
+    );
+    fixture.subscribe("Work", true).await?;
+    fixture.subscribe("Work/2026", true).await?;
+
+    assert_eq!(
+        fixture.delete("Archive").await?,
+        MailboxMutationOutcome::HasChildren
+    );
+    assert_eq!(
+        fixture.delete("Archive/Sub").await?,
+        MailboxMutationOutcome::HasChildren
+    );
+    assert_eq!(
+        fixture.delete("inbox/Receipts").await?,
+        MailboxMutationOutcome::HasChildren
+    );
+    assert_eq!(
+        fixture.delete("INBOX").await?,
+        MailboxMutationOutcome::CannotDeleteInbox
+    );
+
+    assert_eq!(
+        fixture.delete("Archive/Sub/2026").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.delete("Archive/Sub").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(fixture.delete("Archive").await?, MailboxMutationOutcome::Ok);
+    assert_eq!(
+        fixture.delete("inbox/Receipts/May").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.delete("INBOX/Receipts").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.delete("Work/2026").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(fixture.delete("Work").await?, MailboxMutationOutcome::Ok);
+
+    assert_eq!(fixture.paths().await?, ["INBOX"]);
+    let jmap_mailboxes = fixture
+        .databases
+        .mailboxes(instance(), &fixture.account)
+        .await?
+        .mailboxes;
+    assert_eq!(jmap_mailboxes.len(), 1);
+    assert_eq!(jmap_mailboxes[0].id, fixture.inbox);
+    assert_eq!(
+        fixture
+            .databases
+            .subscribed_mailboxes(instance(), &fixture.account)
+            .await?,
+        [
+            SubscribedMailbox {
+                name: "INBOX".into(),
+                selectable: true,
+            },
+            SubscribedMailbox {
+                name: "Work".into(),
+                selectable: false,
+            },
+            SubscribedMailbox {
+                name: "Work/2026".into(),
+                selectable: false,
+            },
+        ]
+    );
     Ok(())
 }

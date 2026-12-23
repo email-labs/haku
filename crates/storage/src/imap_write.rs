@@ -144,7 +144,7 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Deletes a non-INBOX mailbox without deleting its inferior hierarchical mailboxes.
+    /// Deletes a non-INBOX Mailbox that has no child Mailboxes.
     ///
     /// # Errors
     ///
@@ -172,6 +172,9 @@ impl InstanceDatabases {
                 let Some(mailbox) = tree.at_path(&name) else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
+                if tree.has_children(mailbox) {
+                    return Ok(Some(MailboxMutationOutcome::HasChildren));
+                }
                 Ok(
                     try_delete_mailbox(connection, mail_account_id, &account, mailbox)
                         .await?

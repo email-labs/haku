@@ -147,7 +147,7 @@ async fn delete_recreate_and_subscriptions_preserve_imap_rules() -> TestResult {
         MailboxMutationOutcome::Ok
     );
 
-    // Deleting a parent leaves its children intact and preserves subscriptions.
+    // Deleting a parent is refused while it has children, and subscriptions outlive deletion.
     assert_eq!(
         db.set_subscription(instance(1), &account, "Work", true)
             .await?,
@@ -164,12 +164,22 @@ async fn delete_recreate_and_subscriptions_preserve_imap_rules() -> TestResult {
     );
     assert_eq!(
         db.delete_mailbox(instance(1), &account, "Work").await?,
-        MailboxMutationOutcome::Ok
+        MailboxMutationOutcome::HasChildren
     );
     assert_eq!(
         db.mailbox_names(instance(1), &account).await?,
-        ["INBOX", "Work/Projects"]
+        ["INBOX", "Work", "Work/Projects"]
     );
+    assert_eq!(
+        db.delete_mailbox(instance(1), &account, "Work/Projects")
+            .await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        db.delete_mailbox(instance(1), &account, "Work").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(db.mailbox_names(instance(1), &account).await?, ["INBOX"]);
     assert_eq!(
         db.subscribed_mailboxes(instance(1), &account).await?,
         [
