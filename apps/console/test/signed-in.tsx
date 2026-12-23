@@ -1,6 +1,6 @@
 /** The signed-in console of a User with one Organization, against an API that each test answers. */
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import type { Instance } from "@haku/sdk/management";
+import type { Instance, InstanceStorageQuota } from "@haku/sdk/management";
 import type { QueryClient } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { cleanup, configure, render } from "@testing-library/react";
@@ -18,6 +18,20 @@ export const instance = (name: string): Instance => ({
 
 /** The Organization's only Instance, unless a test serves others. */
 export const first = instance("example.test");
+
+/** The request that reads that Instance's Storage Quota. */
+export const readStorageQuota = `GET /v1/instances/${first.id}/storage-quota`;
+
+/** An Instance's Storage Quota as the management API gives it: 10 GB, a fifth of it used. */
+export const instanceStorageQuota = (
+  more: Partial<InstanceStorageQuota> = {},
+): InstanceStorageQuota => ({
+  limitBytes: "10000000000",
+  mailAccountDefaultBytes: "5000000000",
+  usageBytes: "2000000000",
+  billingManaged: false,
+  ...more,
+});
 
 /** The request that says who is signed in. */
 export const readSession = "GET /api/auth/get-session";
@@ -42,6 +56,7 @@ export function serve(more: Record<string, Answer>) {
       Response.json({ id: organizationId, name: "Analytical Engines" }),
     [`GET /v1/organizations/${organizationId}/instances`]: () =>
       Response.json({ data: [first], nextCursor: null }),
+    [readStorageQuota]: () => Response.json(instanceStorageQuota()),
     ...more,
   };
 }

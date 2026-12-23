@@ -28,9 +28,9 @@ import { StepForm } from "./step-form";
 import { steps, stepWithMistake } from "./steps";
 
 /** The mistakes a failed submission is about, if it is about any. */
-function mistakesBehind(error: Error): FieldErrors {
+function mistakesBehind(error: Error, answers: Answers): FieldErrors {
   if (error instanceof BadRequestError) {
-    return refusedFields(error.issues);
+    return refusedFields(answers, error.issues);
   }
   return error instanceof ConflictError ? { domain: domainInUse } : {};
 }
@@ -75,7 +75,7 @@ export function SetupFlow({
     onError: async (error) => {
       // Someone else may have finished first, or the answer to a finished setup was lost.
       await queryClient.refetchQueries({ queryKey: statusQuery.queryKey });
-      const mistakes = mistakesBehind(error);
+      const mistakes = mistakesBehind(error, answers);
       const mistaken = stepWithMistake(mistakes);
       if (mistaken !== -1) {
         show(mistaken, mistakes);
@@ -124,7 +124,7 @@ export function SetupFlow({
   const { error } = complete;
   const failure = error !== null &&
     complete.variables === token &&
-    stepWithMistake(mistakesBehind(error)) === -1 && <Failure error={error} />;
+    stepWithMistake(mistakesBehind(error, answers)) === -1 && <Failure error={error} />;
 
   const summaries = steps.map(({ summary }) => summary(answers));
   if (created) {

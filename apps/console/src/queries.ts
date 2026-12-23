@@ -159,6 +159,13 @@ export const domainQuery = (domainId: DomainId) =>
     queryFn: () => management().domains.read({ params: { domainId } }),
   });
 
+/** What an Instance's mail takes up, its limit, and the default for its Mail Accounts. */
+export const storageQuotaQuery = (instanceId: InstanceId) =>
+  queryOptions({
+    queryKey: ["storage-quota", instanceId],
+    queryFn: () => management().storageQuotas.readInstance({ params: { instanceId } }),
+  });
+
 /**
  * Runs a Domain's Record Checks, after which `domainQuery` has the results. When the Domain no
  * longer exists, `domainQuery` fails with the same `NotFoundError`.

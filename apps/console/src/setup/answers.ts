@@ -5,12 +5,9 @@ import type { SetupAnswers } from "@haku/sdk/management";
 import { Schema } from "effect";
 
 import { domainNameMistake, isDomainName } from "../domain-name";
-import { bytesOfGigabytes } from "../gigabytes";
+import { type Limit, bytesOfLimit, limitMistake } from "../gigabytes";
 import { isOrganizationName, organizationNameMistake } from "../organization-name";
 import { isUserEmail, userEmailMistake } from "../user-email";
-
-/** A storage limit as typed. The size is kept while the limit is off. */
-export type Limit = { readonly unlimited: boolean; readonly gigabytes: string };
 
 /** What has been typed so far. */
 export type Answers = {
@@ -34,8 +31,8 @@ export const noAnswers: Answers = {
   name: "",
   email: "",
   organization: undefined,
-  instanceLimit: { unlimited: true, gigabytes: "" },
-  mailAccountDefault: { unlimited: false, gigabytes: "10" },
+  instanceLimit: { none: true, gigabytes: "" },
+  mailAccountDefault: { none: false, gigabytes: "10" },
   domain: "",
 };
 
@@ -44,12 +41,10 @@ export function organizationNameOf({ organization, name }: Answers) {
   return organization ?? (name.trim() === "" ? "" : `${name.trim()}'s organization`);
 }
 
-/** A limit in bytes, or `null` for none. A size that is not a whole number becomes `""`. */
-const bytesOf = ({ unlimited, gigabytes }: Limit) => {
-  if (unlimited) {
-    return null;
-  }
-  return /^[1-9]\d*$/.test(gigabytes.trim()) ? bytesOfGigabytes(gigabytes.trim()) : "";
+/** A limit in bytes, or `null` for none. One that Haku does not take becomes `""`. */
+const bytesOf = (limit: Limit) => {
+  const bytes = bytesOfLimit(limit, null);
+  return bytes === undefined ? "" : bytes;
 };
 
 /** What the management API is sent for the answers as typed. */
@@ -63,45 +58,44 @@ export const toSetupAnswers = (answers: Answers): SetupAnswers => ({
 
 const { administrator, instanceLimitBytes } = setupAnswers.fields;
 const isLimit = Schema.is(instanceLimitBytes);
-const wholeGigabytes = "Enter a whole number of gigabytes, or turn on Unlimited.";
 
 /** Each field's place in the request, whether the API would take it, and what to do if not. */
 const rules: {
   readonly [Name in FieldName]: {
     readonly path: string;
     readonly accepts: (answers: SetupAnswers) => boolean;
-    readonly mistake: string;
+    readonly mistake: (answers: Answers) => string;
   };
 } = {
   name: {
     path: "administrator.name",
     accepts: (answers) => Schema.is(administrator.fields.name)(answers.administrator.name),
-    mistake: "Enter your name, in up to 200 characters.",
+    mistake: () => "Enter your name, in up to 200 characters.",
   },
   email: {
     path: "administrator.email",
     accepts: (answers) => isUserEmail(answers.administrator.email),
-    mistake: userEmailMistake,
+    mistake: () => userEmailMistake,
   },
   organization: {
     path: "organizationName",
     accepts: (answers) => isOrganizationName(answers.organizationName),
-    mistake: organizationNameMistake,
+    mistake: () => organizationNameMistake,
   },
   instanceLimit: {
     path: "instanceLimitBytes",
     accepts: (answers) => isLimit(answers.instanceLimitBytes),
-    mistake: wholeGigabytes,
+    mistake: ({ instanceLimit }) => limitMistake(instanceLimit, "Unlimited"),
   },
   mailAccountDefault: {
     path: "mailAccountDefaultBytes",
     accepts: (answers) => isLimit(answers.mailAccountDefaultBytes),
-    mistake: wholeGigabytes,
+    mistake: ({ mailAccountDefault }) => limitMistake(mailAccountDefault, "Unlimited"),
   },
   domain: {
     path: "domain",
     accepts: (answers) => isDomainName(answers.domain),
-    mistake: domainNameMistake,
+    mistake: () => domainNameMistake,
   },
 };
 
@@ -109,16 +103,18 @@ const rules: {
 export function mistakesIn(answers: Answers, names: readonly FieldName[]): FieldErrors {
   const sent = toSetupAnswers(answers);
   return Object.fromEntries(
-    names.filter((name) => !rules[name].accepts(sent)).map((name) => [name, rules[name].mistake]),
+    names
+      .filter((name) => !rules[name].accepts(sent))
+      .map((name) => [name, rules[name].mistake(answers)]),
   );
 }
 
-/** The fields that a refusal of the API is about. */
-export function refusedFields(issues: readonly RequestIssue[]): FieldErrors {
+/** The fields that a refusal of the answers by the API is about. */
+export function refusedFields(answers: Answers, issues: readonly RequestIssue[]): FieldErrors {
   const paths = new Set(issues.map(({ path }) => path.slice(1).join(".")));
   return Object.fromEntries(
     Object.entries(rules)
       .filter(([, { path }]) => paths.has(path))
-      .map(([name, { mistake }]) => [name, mistake]),
+      .map(([name, { mistake }]) => [name, mistake(answers)]),
   );
 }

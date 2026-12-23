@@ -11,9 +11,11 @@ import {
   first,
   goOffline,
   goOnline,
+  instanceStorageQuota,
   open,
   organizationId,
   problem,
+  readStorageQuota,
   serve,
   serveUntilDropped,
 } from "./signed-in";
@@ -971,4 +973,123 @@ test("deleting the last Mail Account of a page leads to the page before it", asy
   confirm();
   await findRow("user049@");
   expect(queryRow("zoe@")).toBeNull();
+});
+
+/** Opens the form, and records what it asks the API for each time it is submitted. */
+async function openForm(more: Parameters<typeof serve>[0]) {
+  const asked: unknown[] = [];
+  serve({
+    [listDomains]: () => list([domain]),
+    [listMailAccounts]: () => list([]),
+    [createMailAccount]: async (_, request) => {
+      asked.push(await request.json());
+      return Response.json({ ...alex, password: "generated" }, { status: 201 });
+    },
+    ...more,
+  });
+  open(page);
+  fireEvent.click(await screen.findByRole("button", { name: "Create mail account" }));
+  const form = within(await screen.findByRole("dialog", { name: "Create mail account" }));
+  fireEvent.change(form.getByRole("textbox", { name: "Address" }), { target: { value: "alex" } });
+  const limit = form.getByRole<HTMLInputElement>("textbox", { name: "Storage limit" });
+  const send = () => fireEvent.click(form.getByRole("button", { name: "Create mail account" }));
+  return { asked, form, limit, send };
+}
+
+test("a new Mail Account gets the limited default, which the form shows", async () => {
+  const { asked, form, send } = await openForm({});
+  await form.findByText(/The default is 5 GB\. .*a mail account cannot be unlimited/);
+  expect(form.getByRole("switch", { name: "Default Storage limit" })).toHaveProperty(
+    "ariaChecked",
+    "true",
+  );
+  expect(form.queryByRole("switch", { name: /Unlimited/ })).toBeNull();
+  send();
+  await screen.findByRole("dialog", { name: "Mail account created" });
+  expect(asked).toEqual([{ address: "alex@example.test", storageLimitBytes: null }]);
+});
+
+test("a new Mail Account can have a limit of its own, which must be whole gigabytes", async () => {
+  const { asked, form, limit, send } = await openForm({});
+  await form.findByText(/The default is 5 GB/);
+  fireEvent.click(form.getByRole("switch", { name: "Default Storage limit" }));
+  fireEvent.change(limit, { target: { value: "2.5" } });
+  send();
+  await form.findByText("Enter a whole number of gigabytes, or turn on Default.");
+  expect(limit.value).toBe("2.5");
+  expect(document.activeElement).toBe(limit);
+  expect(asked).toEqual([]);
+  fireEvent.change(limit, { target: { value: "2" } });
+  send();
+  await screen.findByRole("dialog", { name: "Mail account created" });
+  expect(asked).toEqual([{ address: "alex@example.test", storageLimitBytes: "2000000000" }]);
+});
+
+test("a new Mail Account can be unlimited while the default is", async () => {
+  const { asked, form, send } = await openForm({
+    [readStorageQuota]: () =>
+      Response.json(instanceStorageQuota({ mailAccountDefaultBytes: null })),
+  });
+  await form.findByText(/Unlimited is the default/);
+  form.getByRole("switch", { name: "Unlimited Storage limit" });
+  send();
+  await screen.findByRole("dialog", { name: "Mail account created" });
+  expect(asked).toEqual([{ address: "alex@example.test", storageLimitBytes: null }]);
+});
+
+test("a limit stays typed when the answer to a new Mail Account was lost", async () => {
+  const { form, limit, send } = await openForm({ [createMailAccount]: lost });
+  fireEvent.click(form.getByRole("switch", { name: "Default Storage limit" }));
+  fireEvent.change(limit, { target: { value: "2" } });
+  send();
+  await form.findByText(/did not confirm/);
+  expect(limit.value).toBe("2");
+});
+
+test("without knowing the default, a Mail Account is created all the same", async () => {
+  const { form, send } = await openForm({ [readStorageQuota]: () => problem(503, "unavailable") });
+  form.getByText("The default is the limit in Settings for each mail account.");
+  send();
+  await screen.findByRole("dialog", { name: "Mail account created" });
+});
+
+test("a changed default shows on the Mail Accounts that have it, without a connection", async () => {
+  const ben = mailAccount("ben@example.test", "0", "3000000000");
+  const own = { ...ben, storageQuota: { ...ben.storageQuota, limitBytes: "3000000000" } };
+  serve({
+    [listDomains]: () => list([domain]),
+    [listMailAccounts]: () => list([mailAccount("alex@example.test", "0", "5000000000"), own]),
+    [`PATCH /v1/instances/${first.id}/storage-quota`]: () => {
+      goOffline();
+      return Response.json(instanceStorageQuota({ mailAccountDefaultBytes: "6000000000" }));
+    },
+  });
+  const router = open(page);
+  expect(await findRow("alex@")).toContain("0 GB of 5 GB");
+  await router.navigate({ to: `/${organizationId}/${first.id}/settings` });
+  const field = await screen.findByRole("textbox", { name: "Each mail account" });
+  fireEvent.change(field, { target: { value: "6" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limits" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Save limits" }).ariaDisabled).toBe("true"),
+  );
+  await router.navigate({ to: page });
+  expect(await findRow("alex@")).toContain("0 GB of 6 GB");
+  expect(await findRow("ben@")).toContain("0 GB of 3 GB");
+});
+
+test("the advice about a mistaken limit follows the default", async () => {
+  const { form, limit, send } = await openForm({
+    [readStorageQuota]: () =>
+      Response.json(instanceStorageQuota({ mailAccountDefaultBytes: null })),
+  });
+  fireEvent.click(await form.findByRole("switch", { name: "Unlimited Storage limit" }));
+  fireEvent.change(limit, { target: { value: "2.5" } });
+  send();
+  await form.findByText("Enter a whole number of gigabytes, or turn on Unlimited.");
+  answers[readStorageQuota] = () => Response.json(instanceStorageQuota());
+  fireEvent(window, new Event("visibilitychange"));
+  await form.findByText("Enter a whole number of gigabytes, or turn on Default.");
+  expect(form.queryByText(/turn on Unlimited/)).toBeNull();
+  expect(limit.value).toBe("2.5");
 });

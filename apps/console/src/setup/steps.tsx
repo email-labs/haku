@@ -2,15 +2,10 @@
 import type { GlyphName } from "@haku/ui/components/glyph";
 import type { ReactNode } from "react";
 
+import { LimitField } from "../components/limit-field";
 import { TextField } from "../components/text-field";
-import {
-  type Answers,
-  type FieldErrors,
-  type FieldName,
-  type Limit,
-  organizationNameOf,
-} from "./answers";
-import { LimitField } from "./fields";
+import type { Limit } from "../gigabytes";
+import { type Answers, type FieldErrors, type FieldName, organizationNameOf } from "./answers";
 
 /** What a step's fields are given. */
 type StepProps = {
@@ -33,8 +28,8 @@ type SetupStep = {
   readonly content: (props: StepProps) => ReactNode;
 };
 
-const describeLimit = ({ unlimited, gigabytes }: Limit) =>
-  unlimited ? "Unlimited" : `${gigabytes.trim()} GB`;
+const describeLimit = ({ none, gigabytes }: Limit) =>
+  none ? "Unlimited" : `${gigabytes.trim()} GB`;
 
 /** The steps before Haku is set up. */
 export const steps: readonly SetupStep[] = [
@@ -97,6 +92,9 @@ export const steps: readonly SetupStep[] = [
         <LimitField
           label="All mail together"
           description="Mail that would go over a limit is refused. Nothing is deleted."
+          switchLabel="Unlimited"
+          placeholder="No limit"
+          readOnly={false}
           value={answers.instanceLimit}
           error={errors.instanceLimit}
           onChange={(limit) => change("instanceLimit", limit)}
@@ -104,6 +102,9 @@ export const steps: readonly SetupStep[] = [
         <LimitField
           label="Each mail account"
           description="Unless you give an account a limit of its own."
+          switchLabel="Unlimited"
+          placeholder="No limit"
+          readOnly={false}
           value={answers.mailAccountDefault}
           error={errors.mailAccountDefault}
           onChange={(limit) => change("mailAccountDefault", limit)}

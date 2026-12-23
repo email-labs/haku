@@ -30,7 +30,8 @@ export type MailAccountPage = {
   readonly readAfterCreating: readonly MailAccountId[];
 };
 
-const mailAccountsKey = (instanceId: InstanceId) => ["mail-accounts", instanceId];
+/** What the queries of all pages of an Instance's Mail Accounts begin with. */
+export const mailAccountsKey = (instanceId: InstanceId) => ["mail-accounts", instanceId];
 
 /**
  * The Mail Accounts created here in an Instance, newest first. Only the API knows on which page one
@@ -71,36 +72,56 @@ export const mailAccountsQuery = (instanceId: InstanceId, request: MailAccountPa
     },
   });
 
-/** Keeps only some of the Mail Accounts in `createdMailAccountsQuery`. */
-const keepCreated = (
-  cache: QueryClient,
-  instanceId: InstanceId,
-  isKept: (mailAccount: MailAccount) => boolean,
-) =>
-  cache.setQueryData(createdMailAccountsQuery(instanceId).queryKey, (created) =>
-    created?.filter(isKept),
-  );
-
 /**
  * Ends the time that Mail Accounts are shown for having been created here, once the API has put
  * them on a page. From then on only the API says whether they exist.
  */
 export const retireCreated = (cache: QueryClient, instanceId: InstanceId, page: MailAccountPage) =>
-  keepCreated(cache, instanceId, ({ address }) => !hasAddress(page, address));
+  cache.setQueryData(createdMailAccountsQuery(instanceId).queryKey, (created) =>
+    created?.filter(({ address }) => !hasAddress(page, address)),
+  );
+
+/** Changes the Mail Accounts of an Instance everywhere in the cache. */
+function rewrite(
+  cache: QueryClient,
+  instanceId: InstanceId,
+  change: (mailAccounts: readonly MailAccount[]) => readonly MailAccount[],
+) {
+  cache.setQueryData(
+    createdMailAccountsQuery(instanceId).queryKey,
+    (created) => created && change(created),
+  );
+  cache.setQueriesData<MailAccountPage>(
+    { queryKey: mailAccountsKey(instanceId) },
+    (page) => page && { ...page, mailAccounts: change(page.mailAccounts) },
+  );
+}
 
 /** Takes the Mail Accounts that no longer exist out of everything in the cache. */
-function forget(
+const forget = (
   cache: QueryClient,
   instanceId: InstanceId,
   isGone: (mailAccount: MailAccount) => boolean,
-) {
-  const exists = (mailAccount: MailAccount) => !isGone(mailAccount);
-  keepCreated(cache, instanceId, exists);
-  cache.setQueriesData<MailAccountPage>(
-    { queryKey: mailAccountsKey(instanceId) },
-    (page) => page && { ...page, mailAccounts: page.mailAccounts.filter(exists) },
+) =>
+  rewrite(cache, instanceId, (mailAccounts) =>
+    mailAccounts.filter((mailAccount) => !isGone(mailAccount)),
   );
-}
+
+/** Shows a new default on the Mail Accounts of an Instance that have no limit of their own. */
+export const showDefaultLimit = (
+  cache: QueryClient,
+  instanceId: InstanceId,
+  defaultBytes: string | null,
+) =>
+  rewrite(cache, instanceId, (mailAccounts) =>
+    mailAccounts.map((mailAccount) => ({
+      ...mailAccount,
+      storageQuota: {
+        ...mailAccount.storageQuota,
+        effectiveLimitBytes: mailAccount.storageQuota.limitBytes ?? defaultBytes,
+      },
+    })),
+  );
 
 /** The browser had no connection, so the request was never sent. */
 export class OfflineError extends Error {
@@ -173,11 +194,17 @@ async function readExists(instanceId: InstanceId, address: string): Promise<bool
   }
 }
 
-/** A Mail Account to create: the part before the @, and the Domain after it. */
-export type NewMailAccount = { readonly localPart: string; readonly domain: Domain };
+/** The address of a Mail Account to create: the part before the @, and the Domain after it. */
+type NewAddress = { readonly localPart: string; readonly domain: Domain };
+
+/** A Mail Account to create. */
+export type NewMailAccount = NewAddress & {
+  /** Its own limit, or `null` for the Instance's default. */
+  readonly storageLimitBytes: string | null;
+};
 
 /** The address that a new Mail Account would have. */
-export const addressOf = ({ localPart, domain }: NewMailAccount) =>
+export const addressOf = ({ localPart, domain }: NewAddress) =>
   `${localPart.trim()}@${domain.name}`;
 
 /**
@@ -201,7 +228,10 @@ export const useCreateMailAccount = (
     change: async (answers: NewMailAccount) => {
       const asked = addressOf(answers);
       const { password, ...created } = await management()
-        .mailAccounts.create({ params: { instanceId }, payload: { address: asked } })
+        .mailAccounts.create({
+          params: { instanceId },
+          payload: { address: asked, storageLimitBytes: answers.storageLimitBytes },
+        })
         .catch(async (error: unknown) => {
           throw isUnconfirmed(error)
             ? new UnconfirmedCreationError(await readExists(instanceId, asked), error)

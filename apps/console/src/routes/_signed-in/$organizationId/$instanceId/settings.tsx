@@ -12,9 +12,17 @@ import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from "r
 
 import { DeleteInstanceDialog } from "../../../../components/delete-instance";
 import { PageHeading } from "../../../../components/page-heading";
+import { QueryState, RefreshState } from "../../../../components/query-state";
+import { StorageLimitsForm } from "../../../../components/storage-limits-form";
+import { StorageUse } from "../../../../components/storage-use";
 import { TextField } from "../../../../components/text-field";
 import { isOrganizationName, organizationNameMistake } from "../../../../organization-name";
-import { instancesQuery, organizationQuery, useRenameOrganization } from "../../../../queries";
+import {
+  instancesQuery,
+  organizationQuery,
+  storageQuotaQuery,
+  useRenameOrganization,
+} from "../../../../queries";
 
 export const Route = createFileRoute("/_signed-in/$organizationId/$instanceId/settings")({
   head: () => ({ meta: [{ title: "Settings | Haku console" }] }),
@@ -148,6 +156,7 @@ function InstanceSettings({ instance }: { readonly instance: Instance }) {
       <Section title="Domain" detail={`${name}, with every domain linked to it.`}>
         <CopyField label="API ID" value={instance.id} />
       </Section>
+      <StorageSettings instance={instance} />
       <Section title="Delete">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <Text size="xs" className="min-w-0 wrap-anywhere">
@@ -166,5 +175,29 @@ function InstanceSettings({ instance }: { readonly instance: Instance }) {
         />
       )}
     </>
+  );
+}
+
+/** What the Instance's mail takes up, and its limits. */
+function StorageSettings({ instance }: { readonly instance: Instance }) {
+  const storageQuota = useQuery(storageQuotaQuery(instance.id));
+  return (
+    <Section title="Storage">
+      {storageQuota.data === undefined ? (
+        <QueryState query={storageQuota} />
+      ) : (
+        <>
+          <RefreshState queries={[storageQuota]} />
+          <div className="flex flex-col gap-2">
+            <Text variant="label">Used</Text>
+            <StorageUse
+              usageBytes={storageQuota.data.usageBytes}
+              limitBytes={storageQuota.data.limitBytes}
+            />
+          </div>
+          <StorageLimitsForm instanceId={instance.id} storageQuota={storageQuota.data} />
+        </>
+      )}
+    </Section>
   );
 }

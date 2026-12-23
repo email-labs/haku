@@ -20,16 +20,15 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from "@haku/ui/components/pagination";
-import { ProgressBar } from "@haku/ui/components/progress-bar";
 import { StatusMark } from "@haku/ui/components/status-mark";
 import { Text } from "@haku/ui/components/text";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
-import { gigabytesText, shareOf } from "../gigabytes";
 import { createdMailAccountsQuery, mailAccountsQuery, retireCreated } from "../mail-accounts";
 import { after } from "../timers";
 import { QueryState } from "./query-state";
+import { StorageUse } from "./storage-use";
 
 /** What can be done to a Mail Account from its row. */
 export type RowAction = "reset" | "delete";
@@ -264,7 +263,10 @@ function MailAccountRow({
   readonly menuContainer: RefObject<HTMLElement | null>;
   readonly onAction: RowActionHandler;
 }) {
-  const { address, storageQuota } = mailAccount;
+  const {
+    address,
+    storageQuota: { usageBytes, effectiveLimitBytes },
+  } = mailAccount;
   return (
     <LedgerRow>
       <LedgerCell className="whitespace-normal">
@@ -274,12 +276,12 @@ function MailAccountRow({
         {note !== undefined && <Text variant="caption">{note}</Text>}
         <div className="ledger-narrow-only">
           <div className="pt-1">
-            <StorageUse storageQuota={storageQuota} />
+            <StorageUse usageBytes={usageBytes} limitBytes={effectiveLimitBytes} />
           </div>
         </div>
       </LedgerCell>
       <LedgerCell className="ledger-wide-only">
-        <StorageUse storageQuota={storageQuota} />
+        <StorageUse usageBytes={usageBytes} limitBytes={effectiveLimitBytes} />
       </LedgerCell>
       <LedgerCell className="overflow-visible">
         <RowMenu mailAccount={mailAccount} container={menuContainer} onAction={onAction} />
@@ -323,37 +325,5 @@ function RowMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-/** How full a Mail Account may be before its bar warns. */
-const nearlyFull = 0.9;
-
-/** The storage that a Mail Account uses against its limit. */
-function StorageUse({ storageQuota }: Pick<MailAccount, "storageQuota">) {
-  const { usageBytes, effectiveLimitBytes: limit } = storageQuota;
-  const used = gigabytesText(usageBytes);
-  if (limit === null) {
-    return (
-      <Text variant="caption" numeric>
-        {used}, no limit
-      </Text>
-    );
-  }
-  const share = shareOf(usageBytes, limit);
-  return (
-    <div className="flex flex-col gap-1">
-      <Text variant="caption" numeric>
-        {used} of {gigabytesText(limit)}
-      </Text>
-      {/* The line above says the same. */}
-      <ProgressBar
-        aria-hidden
-        label="Storage"
-        hideLabel
-        value={share * 100}
-        color={share >= nearlyFull ? "var(--warning)" : "ink"}
-      />
-    </div>
   );
 }
