@@ -3,6 +3,7 @@
 use std::{
     pin::Pin,
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -16,6 +17,10 @@ use tokio::{
 };
 
 use super::*;
+use crate::compute::{
+    stream::ANSWER_START_TIMEOUT,
+    testing::{MIB, StandIn, ended_at, pass, settle},
+};
 
 const TEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -27,7 +32,12 @@ async fn stalled_compute() -> Result<(TcpListener, SubmissionUpload)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?).parse()?;
     let compute = Compute::new(url, SecretString::from("fixture"))?;
-    let upload = compute
+    let upload = start_submission(&compute)?;
+    Ok((listener, upload))
+}
+
+fn start_submission(compute: &Compute) -> Result<SubmissionUpload> {
+    compute
         .submit_message(
             &SmtpSubmission {
                 submission_id: SubmissionId::from_u128(1),
@@ -43,8 +53,7 @@ async fn stalled_compute() -> Result<(TcpListener, SubmissionUpload)> {
             },
             TransmissionProtocol::Esmtpsa,
         )
-        .map_err(|reason| anyhow::anyhow!("could not start upload: {reason:?}"))?;
-    Ok((listener, upload))
+        .map_err(|reason| anyhow::anyhow!("could not start upload: {reason:?}"))
 }
 
 #[tokio::test]
@@ -109,7 +118,7 @@ async fn final_reply_timeout_closes_the_compute_connection() -> Result<()> {
     .await??;
 
     pause();
-    advance(FINAL_REPLY_TIMEOUT + Duration::from_secs(1)).await;
+    advance(ANSWER_START_TIMEOUT + Duration::from_secs(1)).await;
     assert_eq!(
         poll_once(finish.as_mut()),
         Poll::Ready(SubmissionOutcome::Unknown)
@@ -137,4 +146,53 @@ async fn dropping_an_unfinished_upload_closes_the_compute_connection() -> Result
         .await
         .context("Edge kept the connection open")??;
     Ok(())
+}
+
+#[tokio::test]
+async fn submission_whose_last_part_compute_stops_reading_is_refused() -> Result<()> {
+    let (stand_in, compute) = StandIn::start().await?;
+    let upload = start_submission(&compute)?;
+    let submission = tokio::spawn(async move {
+        // More than the socket holds, so most of the only part waits for Compute.
+        upload.send(vec![b'x'; 32 * MIB]).await?;
+        Ok::<_, SubmissionRejection>(upload.finish().await)
+    });
+    let mut request = stand_in.receive().await?;
+    assert_eq!(
+        ended_at(Duration::from_mins(3), submission).await?,
+        Ok(SubmissionOutcome::Rejected(
+            SubmissionRejection::Unavailable
+        ))
+    );
+    request.closed().await
+}
+
+#[tokio::test]
+async fn final_reply_that_stops_halfway_leaves_the_outcome_unknown() -> Result<()> {
+    let (stand_in, compute) = StandIn::start().await?;
+    let finish = tokio::spawn(start_submission(&compute)?.finish());
+    let mut request = stand_in.receive().await?;
+    assert_eq!(request.body().await?, b"");
+    request.start_answer(100, r#"{"acc"#).await?;
+    let outcome = ended_at(Duration::from_mins(10), finish).await?;
+    assert_eq!(outcome, SubmissionOutcome::Unknown);
+    request.closed().await
+}
+
+#[tokio::test]
+async fn final_reply_that_keeps_trickling_has_ten_minutes_in_total() -> Result<()> {
+    let (stand_in, compute) = StandIn::start().await?;
+    let finish = tokio::spawn(start_submission(&compute)?.finish());
+    let mut request = stand_in.receive().await?;
+    assert_eq!(request.body().await?, b"");
+    pass(Duration::from_mins(4)).await;
+    request.start_answer(100, "{").await?;
+    for _ in 0..2 {
+        settle().await;
+        pass(Duration::from_mins(2)).await;
+        request.write(" ").await?;
+    }
+    let outcome = ended_at(Duration::from_mins(2), finish).await?;
+    assert_eq!(outcome, SubmissionOutcome::Unknown);
+    request.closed().await
 }
