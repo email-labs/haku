@@ -5,7 +5,7 @@ import { appendFile, readdir, readFile, stat, writeFile } from "node:fs/promises
 import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
 
-import { UserId } from "@haku/id";
+import { OrganizationId, UserId } from "@haku/id";
 import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
 import { Schema } from "effect";
@@ -107,6 +107,24 @@ export async function signInAs(page: Page, email: string) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+const decodeCreated = Schema.decodeUnknownSync(Schema.Struct({ id: OrganizationId.schema }));
+
+/**
+ * Creates the first Organization of the signed-in User and returns its ID. This asks the
+ * management API, because the console's menu is only there once they own one.
+ */
+export async function createOrganization(page: Page, name: string) {
+  const answer: unknown = await page.evaluate(async (body) => {
+    const response = await fetch("/v1/organizations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    return response.json();
+  }, JSON.stringify({ name }));
+  return decodeCreated(answer).id;
+}
+
 /** Reads the log of the `api` service. */
 export const apiLog = () => compose("logs", "--no-color", "--no-log-prefix", "api");
 
@@ -176,7 +194,7 @@ export async function openPage(page: Page, name: string) {
 
 /** The menu at the foot of the sidebar, named after the Organization and the User. */
 export const userMenu = (page: Page) =>
-  page.getByRole("button", { name: `Organization: ${administrator.organization}` });
+  page.getByRole("combobox", { name: `Organization: ${administrator.organization}` });
 
 /** Runs the accessibility check on the page as it is now. */
 export async function expectAccessible(page: Page) {

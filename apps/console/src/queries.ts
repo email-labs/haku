@@ -15,8 +15,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
+import { useEffect } from "react";
 
 import { auth, management } from "./api";
+import { logDropped } from "./log";
 
 const sessionQuery = queryOptions({
   queryKey: ["session"],
@@ -36,6 +38,54 @@ const sessionQuery = queryOptions({
 export function useSession({ enabled = true }: { readonly enabled?: boolean } = {}) {
   const { outerQueryClient } = useRouteContext({ from: "__root__" });
   return useQuery({ ...sessionQuery, enabled }, outerQueryClient);
+}
+
+/**
+ * Makes an Organization the active one, which `/` and the User's next sign-in open, each time a
+ * page of another is opened. `owned` tells that the API confirmed the User owns it. No page waits
+ * for this, because what they show comes from the address alone.
+ */
+export function useOpenOrganization(organizationId: OrganizationId, owned: boolean) {
+  const { outerQueryClient } = useRouteContext({ from: "__root__" });
+  const { queryKey } = sessionQuery;
+  const { mutate } = useMutation({
+    // One at a time, so the Organization opened last is also the last that the API hears of.
+    scope: { id: "active-organization" },
+    // Never tried again: by then, another tab can have opened another Organization.
+    retry: false,
+    mutationFn: async (opened: OrganizationId) => {
+      const session = outerQueryClient.getQueryData(queryKey)?.session.id;
+      const { error } = await auth.organization.setActive({ organizationId: opened });
+      switch (error?.status) {
+        case undefined:
+          break;
+        case 401:
+          throw new UnauthorizedError("The session has ended");
+        case 404:
+          throw new NotFoundError("The User does not own this Organization");
+        default:
+          throw new UnavailableError("Haku could not open the Organization");
+      }
+      return session;
+    },
+    onSuccess: (session, activeOrganizationId) => {
+      outerQueryClient.setQueryData(queryKey, (current) =>
+        current && current.session.id === session
+          ? { ...current, session: { ...current.session, activeOrganizationId } }
+          : current,
+      );
+      // Not awaited: a read that began earlier would undo this, so another replaces it.
+      void outerQueryClient.invalidateQueries({ queryKey });
+    },
+    // Not shown: the page works all the same, and opening any Organization sets it again.
+    onError: (error, organizationId) =>
+      logDropped("active_organization_not_set", error, { organizationId }),
+  });
+  useEffect(() => {
+    if (owned) {
+      mutate(organizationId);
+    }
+  }, [organizationId, owned, mutate]);
 }
 
 /** Whether setup is complete and which sign-in methods are on, which needs no session. */
@@ -63,6 +113,12 @@ async function everyPage<Item>(
   }
   return items;
 }
+
+/** Every Organization that the User owns, oldest first. */
+export const organizationsQuery = queryOptions({
+  queryKey: ["organizations"],
+  queryFn: () => everyPage((query) => management().organizations.list({ query })),
+});
 
 /** An Organization that the User owns. */
 export const organizationQuery = (organizationId: OrganizationId) =>
@@ -179,6 +235,19 @@ export function useChange<Input, Output>({
     onError: readAgain,
   });
 }
+
+/** Creates an Organization. */
+export const useCreateOrganization = () =>
+  useChange({
+    change: (name: string) => management().organizations.create({ payload: { name } }),
+    show: (cache, organization) => {
+      cache.setQueryData(organizationQuery(organization.id).queryKey, organization);
+      // A new one has none, so its page opens without a connection too.
+      cache.setQueryData(instancesQuery(organization.id).queryKey, []);
+      cache.setQueryData(organizationsQuery.queryKey, withItem(organization));
+    },
+    refresh: [["organizations"]],
+  });
 
 /** Adds a domain, which creates an Instance with it as the Primary Domain. */
 export const useAddDomain = (organizationId: OrganizationId) =>

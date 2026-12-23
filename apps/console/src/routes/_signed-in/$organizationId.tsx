@@ -6,7 +6,7 @@ import { Outlet, createFileRoute, useParams } from "@tanstack/react-router";
 
 import { NotFoundPage } from "../../components/not-found-page";
 import { QueryState } from "../../components/query-state";
-import { domainQuery, instancesQuery, organizationQuery } from "../../queries";
+import { domainQuery, instancesQuery, organizationQuery, useOpenOrganization } from "../../queries";
 import { AddDomainProvider } from "../../shell/add-domain";
 import { ConsoleShell } from "../../shell/console-shell";
 
@@ -25,6 +25,7 @@ function OrganizationLayout() {
   const { organizationId } = Route.useParams();
   const { instanceId, domainId } = useParams({ strict: false });
   const organization = useQuery(organizationQuery(organizationId));
+  useOpenOrganization(organizationId, organization.data !== undefined);
   const instances = useQuery(instancesQuery(organizationId));
   const [domain] = useQueries({
     queries: [domainId].flatMap((id) => (id === undefined ? [] : [domainQuery(id)])),
@@ -49,7 +50,13 @@ function OrganizationLayout() {
     );
   }
   return (
-    <AddDomainProvider organizationId={organizationId} first={instances.data.length === 0}>
+    // Another Organization starts with nothing being added, so an answer that comes late cannot
+    // reach it.
+    <AddDomainProvider
+      key={organizationId}
+      organizationId={organizationId}
+      first={instances.data.length === 0}
+    >
       <ConsoleShell organization={organization.data} instances={instances.data} chosen={chosen}>
         <Outlet />
       </ConsoleShell>

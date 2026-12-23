@@ -29,7 +29,7 @@ export const ada = {
 };
 
 /** What the API answers a request. */
-export type Answer = (url: URL) => Response | Promise<Response>;
+export type Answer = (url: URL, request: Request) => Response | Promise<Response>;
 
 /** What the API answers now, by request. */
 export let answers: Record<string, Answer> = {};
@@ -58,7 +58,7 @@ vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init);
   const url = new URL(request.url);
   const answer = answers[`${request.method} ${url.pathname}`];
-  return answer?.(url) ?? new Response(null, { status: 404 });
+  return answer?.(url, request) ?? new Response(null, { status: 404 });
 });
 const { getRouter } = await import("../src/router");
 

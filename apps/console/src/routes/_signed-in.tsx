@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { QueryState } from "../components/query-state";
 import { useSession } from "../queries";
+import { CreateOrganizationProvider } from "../shell/create-organization";
 
 export const Route = createFileRoute("/_signed-in")({ component: SignedInLayout });
 
@@ -23,7 +24,9 @@ function SignedInLayout() {
   }
   return (
     <UserCache key={session.data.user.id}>
-      <Outlet />
+      <CreateOrganizationProvider>
+        <Outlet />
+      </CreateOrganizationProvider>
     </UserCache>
   );
 }
