@@ -66,7 +66,20 @@ impl Fixture {
         Ok(fixture)
     }
 
+    /// Creates a Mailbox over JMAP without saying whether it is subscribed.
     async fn jmap_create(&self, id: u128, name: &str, parent: Option<MailboxId>) -> TestResult {
+        self.jmap_create_subscribed(id, name, parent, None).await?;
+        Ok(())
+    }
+
+    /// Creates a Mailbox over JMAP and returns whether the answer says it is subscribed.
+    async fn jmap_create_subscribed(
+        &self,
+        id: u128,
+        name: &str,
+        parent: Option<MailboxId>,
+        is_subscribed: Option<bool>,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
         let result = self
             .databases
             .set_mailboxes(
@@ -81,7 +94,7 @@ impl Fixture {
                         parent_id: parent.map(|id| id.to_string()),
                         role: None,
                         sort_order: 0,
-                        is_subscribed: false,
+                        is_subscribed,
                     }],
                     updates: Vec::new(),
                     destroys: Vec::new(),
@@ -90,7 +103,7 @@ impl Fixture {
             )
             .await?;
         assert_eq!(result.not_created, []);
-        Ok(())
+        Ok(result.created[0].1.is_subscribed)
     }
 
     async fn paths(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
@@ -668,6 +681,54 @@ async fn a_subscription_without_a_mailbox_waits_for_one_at_its_path() -> TestRes
 }
 
 #[tokio::test]
+async fn recreating_a_path_over_jmap_restores_the_subscription_imap_delete_left() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    assert_eq!(
+        fixture.delete("Archive/Sub").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(fixture.lsub().await?, ["Archive/Sub (gone)"]);
+
+    let archive = Some(MailboxId::from_u128(ARCHIVE));
+    assert!(
+        fixture
+            .jmap_create_subscribed(20, "Sub", archive, None)
+            .await?
+    );
+    assert_eq!(fixture.lsub().await?, ["Archive/Sub"]);
+    assert!(fixture.is_subscribed(20).await?);
+
+    assert!(
+        !fixture
+            .jmap_create_subscribed(21, "New", archive, None)
+            .await?
+    );
+    assert_eq!(fixture.lsub().await?, ["Archive/Sub"]);
+    assert!(!fixture.is_subscribed(21).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_jmap_create_can_refuse_the_subscription_imap_delete_left() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    assert_eq!(
+        fixture.delete("Archive/Sub").await?,
+        MailboxMutationOutcome::Ok
+    );
+    let archive = Some(MailboxId::from_u128(ARCHIVE));
+    assert!(
+        !fixture
+            .jmap_create_subscribed(20, "Sub", archive, Some(false))
+            .await?
+    );
+    assert_eq!(fixture.lsub().await?, [""; 0]);
+    assert!(!fixture.is_subscribed(20).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn jmap_can_refuse_the_subscription_waiting_at_a_path() -> TestResult {
     let fixture = Fixture::with_two_subs().await?;
     fixture.subscribe("Work/Later", true).await?;
@@ -968,7 +1029,7 @@ async fn jmap_refuses_a_name_imap_made_under_the_same_parent() -> TestResult {
             parent_id,
             role: None,
             sort_order: 0,
-            is_subscribed: false,
+            is_subscribed: Some(false),
         };
     let result = fixture
         .databases

@@ -316,14 +316,14 @@ impl MailboxTree {
     /// `self` is the tree before the write, and `after` the one it stored. Each subscription follows its Mailbox to the new path,
     /// and one whose Mailbox is gone is removed. A Mailbox that arrives at a path subscribed without
     /// a Mailbox becomes subscribed, unless the client said otherwise: `requested` holds what it asked
-    /// for, by Mailbox ID.
+    /// for, by Mailbox ID. Returns the IDs of the Mailboxes in `after` that are now subscribed.
     pub(crate) async fn settle_subscriptions(
         &self,
         connection: &mut SqliteConnection,
         change: &mut MailAccountChange,
         after: &Self,
         requested: &HashMap<String, bool>,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<HashSet<String>, sqlx::Error> {
         // Every old path is given up first, so a Mailbox that takes one over does not inherit it.
         let mut old_paths = HashMap::with_capacity(self.mailboxes.len());
         for mailbox in self.mailboxes.values() {
@@ -337,10 +337,14 @@ impl MailboxTree {
             old_paths.insert(mailbox.id.as_str(), path);
         }
         let subscribed_paths = read_subscribed_paths(connection, change.mail_account_id()).await?;
+        let mut subscribed_ids = HashSet::new();
         for mailbox in after.mailboxes.values() {
             let path = after.path(mailbox);
             let requested = requested.get(&mailbox.id).copied();
             if requested.is_none() && old_paths.get(mailbox.id.as_str()) == Some(&path) {
+                if mailbox.is_subscribed {
+                    subscribed_ids.insert(mailbox.id.clone());
+                }
                 continue;
             }
             let path_is_subscribed = subscribed_paths.contains(&path);
@@ -348,8 +352,11 @@ impl MailboxTree {
             if subscribed != mailbox.is_subscribed || subscribed != path_is_subscribed {
                 write_subscription(connection, change, &path, Some(mailbox), subscribed).await?;
             }
+            if subscribed {
+                subscribed_ids.insert(mailbox.id.clone());
+            }
         }
-        Ok(())
+        Ok(subscribed_ids)
     }
 }
 

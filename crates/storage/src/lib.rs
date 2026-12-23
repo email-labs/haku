@@ -31,10 +31,10 @@ pub use dkim::{
 pub use fingerprint::DeliveryFingerprint;
 pub use imap_write::{AppendMessage, SearchResult, WriteMailError};
 pub use jmap_write::{
-    CreateMailboxInput, EmailImportFailure, EmailImportResult, EmailPatchInput, EmailSetFailure,
-    EmailSetRequest, EmailSetResult, ImportEmailInput, ImportedEmail, JmapWriteError,
-    MailboxSetFailure, MailboxSetRequest, MailboxSetResult, UPLOAD_RETENTION_SECONDS,
-    UpdateEmailInput, UpdateMailboxInput,
+    CreateMailboxInput, CreatedMailbox, EmailImportFailure, EmailImportResult, EmailPatchInput,
+    EmailSetFailure, EmailSetRequest, EmailSetResult, ImportEmailInput, ImportedEmail,
+    JmapWriteError, MailboxSetFailure, MailboxSetRequest, MailboxSetResult,
+    UPLOAD_RETENTION_SECONDS, UpdateEmailInput, UpdateMailboxInput,
 };
 pub use mailbox_tree::normalize_mailbox_name;
 pub use mailboxes::ReadMailboxError;

@@ -6,10 +6,10 @@ use haku_core::email_address::EmailAddress;
 use haku_core::storage_quota::StorageLimits;
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
 use haku_storage::{
-    CreateMailboxInput, DataType, DeliveryFingerprint, EmailPatchInput, EmailSetFailure,
-    EmailSetRequest, ImportEmailInput, InstanceDatabases, MailboxSetFailure, MailboxSetRequest,
-    MessageDelivery, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS, UpdateEmailInput,
-    UpdateMailboxInput,
+    CreateMailboxInput, CreatedMailbox, DataType, DeliveryFingerprint, EmailPatchInput,
+    EmailSetFailure, EmailSetRequest, ImportEmailInput, InstanceDatabases, MailboxSetFailure,
+    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS,
+    UpdateEmailInput, UpdateMailboxInput,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -106,7 +106,7 @@ fn create_mailbox_input(
         parent_id: parent_id.map(str::to_owned),
         role: role.map(str::to_owned),
         sort_order: 0,
-        is_subscribed: false,
+        is_subscribed: Some(false),
     }
 }
 
@@ -155,7 +155,10 @@ async fn mailbox_set_creates_hierarchy_and_detects_cycles() -> TestResult {
     assert_eq!((result.old_state, result.new_state), (0, 1));
     assert_eq!(
         result.created,
-        [("parent".into(), parent), ("child".into(), child),]
+        [("parent", parent), ("child", child)].map(|(creation_id, id)| {
+            let is_subscribed = false;
+            (creation_id.into(), CreatedMailbox { id, is_subscribed })
+        })
     );
     assert_eq!(result.not_created.len(), 2);
 
