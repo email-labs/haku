@@ -9,6 +9,7 @@ import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from
 
 import { management } from "../api";
 import { WhatToTry } from "../components/what-to-try";
+import { domainInUse } from "../domain-name";
 import { statusQuery } from "../queries";
 import {
   type Answers,
@@ -31,9 +32,7 @@ function mistakesBehind(error: Error): FieldErrors {
   if (error instanceof BadRequestError) {
     return refusedFields(error.issues);
   }
-  return error instanceof ConflictError
-    ? { domain: "This domain is already in use on this server. Enter another one." }
-    : {};
+  return error instanceof ConflictError ? { domain: domainInUse } : {};
 }
 
 /**
