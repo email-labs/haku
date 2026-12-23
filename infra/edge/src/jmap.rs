@@ -26,7 +26,7 @@ use haku_protocol::jmap::{
 };
 
 use crate::{
-    compute::{Compute, JmapAnswer, JmapRequest},
+    compute::{Compute, JmapAnswer, JmapFailure, JmapRequest},
     sign_in::SignInLimits,
 };
 
@@ -164,10 +164,13 @@ async fn upload(State(jmap): State<Jmap>, uri: Uri, headers: HeaderMap, body: Bo
     relay(jmap.compute.jmap_upload(&request, body).await)
 }
 
-/// Turns Compute's answer into the client's, or 502 if Compute could not answer.
-fn relay(answer: Result<JmapAnswer, ()>) -> Response {
-    let Ok(answer) = answer else {
-        return StatusCode::BAD_GATEWAY.into_response();
+/// Turns Compute's answer into the client's, 404 for a path that leaves its JMAP route, or 502 if
+/// Compute could not answer.
+fn relay(answer: Result<JmapAnswer, JmapFailure>) -> Response {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(JmapFailure::OutsideRoute) => return StatusCode::NOT_FOUND.into_response(),
+        Err(JmapFailure::NoAnswer) => return StatusCode::BAD_GATEWAY.into_response(),
     };
     let mut relayed = Response::builder().status(answer.status());
     for name in RELAYED_HEADERS {
@@ -282,7 +285,8 @@ mod tests {
             .route(
                 "/internal/jmap/upload/{*rest}",
                 post(record(Arc::clone(&seen))),
-            );
+            )
+            .fallback(record(Arc::clone(&seen)));
         let compute_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let compute_url = format!("http://{}", compute_listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(compute_listener, compute_application).await });
@@ -418,6 +422,59 @@ mod tests {
         assert_eq!(seen[0].0, "/internal/jmap/upload/a1/");
         assert_eq!(seen[0].1, "Basic abc|");
         assert_eq!(seen[0].2, "Subject: hi\r\n\r\nbody");
+        Ok(())
+    }
+
+    /// Sends a request whose path no HTTP client has tidied, and returns the status line.
+    async fn send_raw(edge: &str, method: &str, path: &str) -> anyhow::Result<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let address = edge.trim_start_matches("http://");
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: edge\r\nAuthorization: Basic abc\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await?;
+        Ok(response.lines().next().unwrap_or_default().to_owned())
+    }
+
+    #[tokio::test]
+    async fn path_that_leaves_its_jmap_route_never_reaches_compute() -> anyhow::Result<()> {
+        let (edge, seen) = edge().await?;
+        for (method, route) in [("POST", "/jmap/upload"), ("GET", "/jmap/download")] {
+            for rest in [
+                "/../../messages/read",
+                "/%2e%2e/%2E%2E/messages/read",
+                "/.%2e/%2e./messages/read",
+                "/a1/../../../messages/read",
+                "/a1/..",
+                "/../api",
+                "/../uploads/a1",
+                "/..\\..\\messages/read",
+            ] {
+                let status = send_raw(&edge, method, &format!("{route}{rest}")).await?;
+                let calls = std::mem::take(&mut *seen.lock().expect("test lock is not poisoned"));
+                let outside = calls
+                    .iter()
+                    .find(|call| !call.0.starts_with(&format!("/internal{route}/")));
+                assert_eq!(outside, None, "{method} {route}{rest} answered {status}");
+            }
+            let status = send_raw(&edge, method, &format!("{route}/../../messages/read")).await?;
+            assert_eq!(status, "HTTP/1.1 404 Not Found");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dots_inside_a_name_are_passed_on() -> anyhow::Result<()> {
+        let (edge, seen) = edge().await?;
+        let status = send_raw(&edge, "GET", "/jmap/download/a1/b2/..notes..%2Etxt").await?;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let seen = seen.lock().expect("test lock is not poisoned");
+        assert_eq!(seen[0].0, "/internal/jmap/download/a1/b2/..notes..%2Etxt");
         Ok(())
     }
 

@@ -12,14 +12,14 @@ use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderValue};
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 use crate::compute::{
-    Compute, JmapAnswer, JmapRequest,
+    Compute, JmapAnswer, JmapFailure, JmapRequest,
     testing::{MIB, StandIn, TEST_IO_TIMEOUT, ended, ended_at, failure_log, pass, settle},
 };
 
 const EVENT_STREAM_OPENED: &str =
     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
 
-type Answer = Result<JmapAnswer, ()>;
+type Answer = Result<JmapAnswer, JmapFailure>;
 
 fn request<'a>(
     path: &'static str,
@@ -328,7 +328,7 @@ async fn stalled_download_is_logged_once_without_private_data() -> Result<()> {
         let answer = compute.jmap_get(&request).await?;
         let mut body = pin!(answer.into_body());
         while let Some(Ok(_part)) = body.next().await {}
-        Ok::<_, ()>(())
+        Ok::<_, JmapFailure>(())
     };
     let (_, lines, log) = failure_log(call, async || {
         let mut received = stand_in.receive().await?;

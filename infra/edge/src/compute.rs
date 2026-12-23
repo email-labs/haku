@@ -11,7 +11,7 @@ mod submission;
 pub(crate) mod testing;
 
 pub(crate) use delivery::{DeliveryOutcome, DeliveryUpload, Envelope};
-pub(crate) use jmap::{JmapAnswer, JmapRequest};
+pub(crate) use jmap::{JmapAnswer, JmapFailure, JmapRequest};
 pub(crate) use submission::SubmissionUpload;
 
 use std::time::Duration;
@@ -269,7 +269,7 @@ impl Compute {
 
     async fn mutate_mailbox<Q: Serialize>(
         &self,
-        path: &str,
+        path: &'static str,
         request: &Q,
     ) -> Option<MailboxMutationOutcome> {
         self.call::<_, MailboxMutationResponse>(SHORT_CALL, path, request)
@@ -348,7 +348,7 @@ impl Compute {
 
     async fn transfer_messages(
         &self,
-        path: &str,
+        path: &'static str,
         access: &MailAccountAccess,
         request: &TransferRequest,
     ) -> Option<TransferOutcome> {
@@ -404,7 +404,7 @@ impl Compute {
     async fn call<Q: Serialize, R: DeserializeOwned>(
         &self,
         kind: CallKind,
-        path: &str,
+        path: &'static str,
         request: &Q,
     ) -> Result<R, ()> {
         let request = self.client.post(path).json(request);
