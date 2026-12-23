@@ -7,7 +7,7 @@ import { useCallback, useState } from "react";
 import { management } from "../api";
 import { CenteredPage } from "../components/centered-page";
 import { QueryState } from "../components/query-state";
-import { sessionQuery, statusQuery } from "../queries";
+import { statusQuery, useSession } from "../queries";
 import { noAnswers } from "../setup/answers";
 import { SetupFlow } from "../setup/flow";
 import { Intro } from "../setup/intro";
@@ -40,10 +40,10 @@ function SetupPage() {
 
   const done =
     link.error instanceof ConflictError || (token === "" && status.data?.setupComplete === true);
-  const session = useQuery({ ...sessionQuery, enabled: done });
+  const session = useSession({ enabled: done });
 
   if (done && session.data) {
-    // The Administrator reloaded after setup. The home page has the records they were publishing.
+    // The Administrator reloaded after setup. The console has the records they were publishing.
     return <Navigate to="/" replace />;
   }
   if (done && !session.isPending) {

@@ -1,6 +1,15 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { administrator, apiLog, expectAccessible, haku, publish, test } from "./install";
+import {
+  administrator,
+  apiLog,
+  expectAccessible,
+  haku,
+  home,
+  publish,
+  test,
+  userMenu,
+} from "./install";
 
 const step = (page: Page, title: string) => page.getByRole("heading", { name: title, level: 1 });
 const field = (page: Page | Locator, name: string) => page.getByRole("textbox", { name });
@@ -155,35 +164,56 @@ test("a fresh install is set up through the link in the log", async ({ page, con
     await expectAccessible(page);
   });
 
-  await test.step("the home page has the same records", async () => {
+  await test.step("the console opens on the Domain's page, which checks its records", async () => {
+    await publish({ "_haku.example.test.": [["haku-verification=mistyped again"]] });
     await press(page, "Open the console");
-    await expect(step(page, administrator.organization)).toBeVisible();
+    await expect(step(page, "example.test")).toBeVisible();
+    await expect(page).toHaveURL(/\/org_\w+\/inst_\w+\/domains\/dom_\w+$/);
     await expect(field(record(page, "TXT"), "Value")).toHaveValue(ownership);
-    await expect(record(page, "TXT")).toContainText("Found instead: haku-verification=mistyped");
+    await expect(record(page, "TXT")).toContainText(
+      "Found instead: haku-verification=mistyped again",
+    );
+    await expect(userMenu(page)).toContainText(administrator.email);
     await expectAccessible(page);
   });
 
-  await test.step("the setup link leads the Administrator to the home page too", async () => {
+  const selector = page.getByRole("combobox", { name: /^Domain: example\.test/ });
+  await test.step("the setup link leads the Administrator to the console too", async () => {
     const reopened = await context.newPage();
     await reopened.goto(link);
-    await expect(step(reopened, administrator.organization)).toBeVisible();
-    await expect(field(record(reopened, "TXT"), "Value")).toHaveValue(ownership);
+    await expect(home(reopened)).toBeVisible();
     await reopened.close();
+  });
+
+  await test.step("a Domain that is not verified is marked in the selector and the list", async () => {
+    await expect(selector).toHaveAccessibleName("Domain: example.test, Not verified yet");
+    await page.getByRole("link", { name: "Domains" }).first().click();
+    await expect(home(page)).toBeVisible();
+    const row = page.getByRole("row", { name: /example\.test/ });
+    await expect(row).toContainText("Primary");
+    await expect(row).toContainText("Not verified yet");
+    await expect(row).toContainText("0 of 2 pass");
+    await expectAccessible(page);
+    await row.getByRole("link", { name: "example.test" }).click();
+    await expect(step(page, "example.test")).toBeVisible();
+    await expect(page.getByText("Checking the records")).toBeHidden();
   });
 
   await test.step("the check that finds the ownership record admits the Domain", async () => {
     const records = { "_haku.example.test.": [[ownership]] };
     await publish({ ...records, "example.test.": ["old.example.test."] });
-    await press(page, "Check records");
+    await press(page, "Check now");
     await expect(record(page, "TXT")).toContainText("Passes");
     await expect(record(page, "MX")).toContainText("Found instead: old.example.test.");
     await expect(outcome).toContainText("example.test is verified. Its mail reaches this server");
+    await expect(selector).toHaveAccessibleName("Domain: example.test");
     await expectAccessible(page);
     await publish({ ...records, "example.test.": ["mx.example.test."] });
-    await press(page, "Check records");
-    await expect(outcome).toContainText("example.test is verified, and all its records pass");
+    // Opening the page checks the records again, without being asked.
     await page.reload();
+    await expect(outcome).toContainText("example.test is verified, and all its records pass");
     await expect(record(page, "MX")).toContainText("Passes");
+    await expect(record(page, "MX").getByRole("time")).toBeVisible();
   });
 
   await test.step("whoever comes too late is told and led to sign-in", async () => {

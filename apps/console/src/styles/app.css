@@ -5,3 +5,8 @@
 @utility grid-cols-rail {
   grid-template-columns: 14rem 1fr;
 }
+
+/* A panel under or over a full-width row of the sidebar, set in from both of its edges. */
+@utility w-anchor-inset {
+  width: calc(var(--anchor-width) - --spacing(4));
+}

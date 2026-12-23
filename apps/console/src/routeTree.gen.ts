@@ -12,8 +12,14 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as SignedInRouteImport } from './routes/_signed-in'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SignedInIndexRouteImport } from './routes/_signed-in/index'
+import { Route as SignedInOrganizationIdRouteImport } from './routes/_signed-in/$organizationId'
 import { Route as SignInIndexRouteImport } from './routes/sign-in/index'
 import { Route as SignInLinkRouteImport } from './routes/sign-in/link'
+import { Route as SignedInOrganizationIdIndexRouteImport } from './routes/_signed-in/$organizationId/index'
+import { Route as SignedInOrganizationIdInstanceIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId'
+import { Route as SignedInOrganizationIdInstanceIdIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/index'
+import { Route as SignedInOrganizationIdInstanceIdDomainsIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/index'
+import { Route as SignedInOrganizationIdInstanceIdDomainsDomainIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/$domainId'
 
 const SignedInRoute = SignedInRouteImport.update({
   id: '/_signed-in',
@@ -29,6 +35,11 @@ const SignedInIndexRoute = SignedInIndexRouteImport.update({
   path: '/',
   getParentRoute: () => SignedInRoute,
 } as any)
+const SignedInOrganizationIdRoute = SignedInOrganizationIdRouteImport.update({
+  id: '/$organizationId',
+  path: '/$organizationId',
+  getParentRoute: () => SignedInRoute,
+} as any)
 const SignInIndexRoute = SignInIndexRouteImport.update({
   id: '/sign-in/',
   path: '/sign-in/',
@@ -39,39 +50,109 @@ const SignInLinkRoute = SignInLinkRouteImport.update({
   path: '/sign-in/link',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SignedInOrganizationIdIndexRoute =
+  SignedInOrganizationIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => SignedInOrganizationIdRoute,
+  } as any)
+const SignedInOrganizationIdInstanceIdRoute =
+  SignedInOrganizationIdInstanceIdRouteImport.update({
+    id: '/$instanceId',
+    path: '/$instanceId',
+    getParentRoute: () => SignedInOrganizationIdRoute,
+  } as any)
+const SignedInOrganizationIdInstanceIdIndexRoute =
+  SignedInOrganizationIdInstanceIdIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
+  } as any)
+const SignedInOrganizationIdInstanceIdDomainsIndexRoute =
+  SignedInOrganizationIdInstanceIdDomainsIndexRouteImport.update({
+    id: '/domains/',
+    path: '/domains/',
+    getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
+  } as any)
+const SignedInOrganizationIdInstanceIdDomainsDomainIdRoute =
+  SignedInOrganizationIdInstanceIdDomainsDomainIdRouteImport.update({
+    id: '/domains/$domainId',
+    path: '/domains/$domainId',
+    getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof SignedInIndexRoute
   '/setup': typeof SetupRoute
+  '/$organizationId': typeof SignedInOrganizationIdRouteWithChildren
   '/sign-in/link': typeof SignInLinkRoute
   '/sign-in/': typeof SignInIndexRoute
+  '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
+  '/$organizationId/': typeof SignedInOrganizationIdIndexRoute
+  '/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
+  '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
+  '/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
 }
 export interface FileRoutesByTo {
   '/setup': typeof SetupRoute
   '/sign-in/link': typeof SignInLinkRoute
   '/': typeof SignedInIndexRoute
   '/sign-in': typeof SignInIndexRoute
+  '/$organizationId': typeof SignedInOrganizationIdIndexRoute
+  '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdIndexRoute
+  '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
+  '/$organizationId/$instanceId/domains': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_signed-in': typeof SignedInRouteWithChildren
   '/setup': typeof SetupRoute
+  '/_signed-in/$organizationId': typeof SignedInOrganizationIdRouteWithChildren
   '/sign-in/link': typeof SignInLinkRoute
   '/_signed-in/': typeof SignedInIndexRoute
   '/sign-in/': typeof SignInIndexRoute
+  '/_signed-in/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
+  '/_signed-in/$organizationId/': typeof SignedInOrganizationIdIndexRoute
+  '/_signed-in/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
+  '/_signed-in/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
+  '/_signed-in/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/setup' | '/sign-in/link' | '/sign-in/'
+  fullPaths:
+    | '/'
+    | '/setup'
+    | '/$organizationId'
+    | '/sign-in/link'
+    | '/sign-in/'
+    | '/$organizationId/$instanceId'
+    | '/$organizationId/'
+    | '/$organizationId/$instanceId/'
+    | '/$organizationId/$instanceId/domains/$domainId'
+    | '/$organizationId/$instanceId/domains/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/setup' | '/sign-in/link' | '/' | '/sign-in'
+  to:
+    | '/setup'
+    | '/sign-in/link'
+    | '/'
+    | '/sign-in'
+    | '/$organizationId'
+    | '/$organizationId/$instanceId'
+    | '/$organizationId/$instanceId/domains/$domainId'
+    | '/$organizationId/$instanceId/domains'
   id:
     | '__root__'
     | '/_signed-in'
     | '/setup'
+    | '/_signed-in/$organizationId'
     | '/sign-in/link'
     | '/_signed-in/'
     | '/sign-in/'
+    | '/_signed-in/$organizationId/$instanceId'
+    | '/_signed-in/$organizationId/'
+    | '/_signed-in/$organizationId/$instanceId/'
+    | '/_signed-in/$organizationId/$instanceId/domains/$domainId'
+    | '/_signed-in/$organizationId/$instanceId/domains/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -104,6 +185,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInIndexRouteImport
       parentRoute: typeof SignedInRoute
     }
+    '/_signed-in/$organizationId': {
+      id: '/_signed-in/$organizationId'
+      path: '/$organizationId'
+      fullPath: '/$organizationId'
+      preLoaderRoute: typeof SignedInOrganizationIdRouteImport
+      parentRoute: typeof SignedInRoute
+    }
     '/sign-in/': {
       id: '/sign-in/'
       path: '/sign-in'
@@ -118,14 +206,89 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignInLinkRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_signed-in/$organizationId/': {
+      id: '/_signed-in/$organizationId/'
+      path: '/'
+      fullPath: '/$organizationId/'
+      preLoaderRoute: typeof SignedInOrganizationIdIndexRouteImport
+      parentRoute: typeof SignedInOrganizationIdRoute
+    }
+    '/_signed-in/$organizationId/$instanceId': {
+      id: '/_signed-in/$organizationId/$instanceId'
+      path: '/$instanceId'
+      fullPath: '/$organizationId/$instanceId'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdRouteImport
+      parentRoute: typeof SignedInOrganizationIdRoute
+    }
+    '/_signed-in/$organizationId/$instanceId/': {
+      id: '/_signed-in/$organizationId/$instanceId/'
+      path: '/'
+      fullPath: '/$organizationId/$instanceId/'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdIndexRouteImport
+      parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
+    }
+    '/_signed-in/$organizationId/$instanceId/domains/': {
+      id: '/_signed-in/$organizationId/$instanceId/domains/'
+      path: '/domains'
+      fullPath: '/$organizationId/$instanceId/domains/'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdDomainsIndexRouteImport
+      parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
+    }
+    '/_signed-in/$organizationId/$instanceId/domains/$domainId': {
+      id: '/_signed-in/$organizationId/$instanceId/domains/$domainId'
+      path: '/domains/$domainId'
+      fullPath: '/$organizationId/$instanceId/domains/$domainId'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRouteImport
+      parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
+    }
   }
 }
 
+interface SignedInOrganizationIdInstanceIdRouteChildren {
+  SignedInOrganizationIdInstanceIdIndexRoute: typeof SignedInOrganizationIdInstanceIdIndexRoute
+  SignedInOrganizationIdInstanceIdDomainsDomainIdRoute: typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
+  SignedInOrganizationIdInstanceIdDomainsIndexRoute: typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
+}
+
+const SignedInOrganizationIdInstanceIdRouteChildren: SignedInOrganizationIdInstanceIdRouteChildren =
+  {
+    SignedInOrganizationIdInstanceIdIndexRoute:
+      SignedInOrganizationIdInstanceIdIndexRoute,
+    SignedInOrganizationIdInstanceIdDomainsDomainIdRoute:
+      SignedInOrganizationIdInstanceIdDomainsDomainIdRoute,
+    SignedInOrganizationIdInstanceIdDomainsIndexRoute:
+      SignedInOrganizationIdInstanceIdDomainsIndexRoute,
+  }
+
+const SignedInOrganizationIdInstanceIdRouteWithChildren =
+  SignedInOrganizationIdInstanceIdRoute._addFileChildren(
+    SignedInOrganizationIdInstanceIdRouteChildren,
+  )
+
+interface SignedInOrganizationIdRouteChildren {
+  SignedInOrganizationIdInstanceIdRoute: typeof SignedInOrganizationIdInstanceIdRouteWithChildren
+  SignedInOrganizationIdIndexRoute: typeof SignedInOrganizationIdIndexRoute
+}
+
+const SignedInOrganizationIdRouteChildren: SignedInOrganizationIdRouteChildren =
+  {
+    SignedInOrganizationIdInstanceIdRoute:
+      SignedInOrganizationIdInstanceIdRouteWithChildren,
+    SignedInOrganizationIdIndexRoute: SignedInOrganizationIdIndexRoute,
+  }
+
+const SignedInOrganizationIdRouteWithChildren =
+  SignedInOrganizationIdRoute._addFileChildren(
+    SignedInOrganizationIdRouteChildren,
+  )
+
 interface SignedInRouteChildren {
+  SignedInOrganizationIdRoute: typeof SignedInOrganizationIdRouteWithChildren
   SignedInIndexRoute: typeof SignedInIndexRoute
 }
 
 const SignedInRouteChildren: SignedInRouteChildren = {
+  SignedInOrganizationIdRoute: SignedInOrganizationIdRouteWithChildren,
   SignedInIndexRoute: SignedInIndexRoute,
 }
 

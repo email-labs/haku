@@ -1,92 +1,41 @@
-import { type DomainId, OrganizationId } from "@haku/id";
+/** The console's own address, which leads to an Organization. */
+import { OrganizationId } from "@haku/id";
 import { Button } from "@haku/ui/components/button";
-import { PageHeader, PageHeaderTitle } from "@haku/ui/components/page-header";
+import { FieldError } from "@haku/ui/components/field";
 import { Text } from "@haku/ui/components/text";
-import { useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { Navigate, createFileRoute } from "@tanstack/react-router";
 
-import { management } from "../../api";
-import { QueryState } from "../../components/query-state";
-import { RequiredRecords } from "../../components/required-records";
-import { domainQuery, sessionQuery, useRecordChecks } from "../../queries";
+import { CenteredPage } from "../../components/centered-page";
+import { useSession } from "../../queries";
+import { signOutFailure, useSignOut } from "../../shell/use-sign-out";
 
-export const Route = createFileRoute("/_signed-in/")({ component: HomePage });
+export const Route = createFileRoute("/_signed-in/")({ component: ActiveOrganization });
 
-/** The active Organization and the records of its first Domain. The resource pages will take its place. */
-function HomePage() {
-  const { data: session } = useQuery(sessionQuery);
+/** Leads to the session's active Organization. */
+function ActiveOrganization() {
+  const { data: session } = useSession();
   const active = session?.session.activeOrganizationId;
-  return (
-    <main className="flex flex-col gap-6 p-6">
-      {OrganizationId.is(active) ? (
-        <ActiveOrganization organizationId={active} />
-      ) : (
-        <PageHeader>
-          <PageHeaderTitle>No organization</PageHeaderTitle>
-          <Text>You do not own an organization yet.</Text>
-        </PageHeader>
-      )}
-    </main>
-  );
-}
-
-function ActiveOrganization({ organizationId }: { organizationId: OrganizationId }) {
-  const organization = useQuery({
-    queryKey: ["organization", organizationId],
-    queryFn: () => management().organizations.read({ params: { organizationId } }),
-  });
-  if (organization.data === undefined) {
-    return <QueryState query={organization} />;
-  }
-  return (
-    <>
-      <PageHeader>
-        <PageHeaderTitle>{organization.data.name}</PageHeaderTitle>
-      </PageHeader>
-      <FirstDomain organizationId={organizationId} />
-    </>
-  );
-}
-
-function FirstDomain({ organizationId }: { organizationId: OrganizationId }) {
-  const instances = useQuery({
-    queryKey: ["first-instance", organizationId],
-    queryFn: () => management().instances.list({ params: { organizationId }, query: { limit: 1 } }),
-  });
-  if (instances.data === undefined) {
-    return <QueryState query={instances} />;
-  }
-  const [first] = instances.data.data;
-  return first ? (
-    <DomainRecords domainId={first.primaryDomain.id} />
+  return OrganizationId.is(active) ? (
+    <Navigate to="/$organizationId" params={{ organizationId: active }} replace />
   ) : (
-    <Text>This organization has no domain yet.</Text>
+    <NoOrganization />
   );
 }
 
-function DomainRecords({ domainId }: { domainId: DomainId }) {
-  const domain = useQuery(domainQuery(domainId));
-  const checks = useRecordChecks(domainId);
-  if (domain.data === undefined) {
-    return <QueryState query={domain} />;
-  }
+function NoOrganization() {
+  const signOut = useSignOut();
   return (
-    <section className="flex w-full max-w-3xl flex-col gap-4">
-      <Text variant="heading" level={2} size="sm" className="break-words">
-        {domain.data.name}
-      </Text>
-      <Text variant="muted" size="xs">
-        Publish these records at your DNS provider, then check them.
-      </Text>
-      <RequiredRecords domain={domain.data} checks={checks} />
+    <CenteredPage title="No organization">
+      <Text>You do not own an organization yet.</Text>
       <Button
+        variant="outline"
         className="self-start"
-        focusableWhenDisabled
-        disabled={checks.isPending}
-        onClick={() => checks.mutate()}
+        disabled={signOut.isPending}
+        onClick={() => signOut.mutate()}
       >
-        Check records
+        Sign out
       </Button>
-    </section>
+      {signOut.isError && <FieldError>{signOutFailure}</FieldError>}
+    </CenteredPage>
   );
 }

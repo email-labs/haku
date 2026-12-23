@@ -1,22 +1,16 @@
 /** The signed-in console. Without a session, every page in it leads to sign-in and back. */
 import { returnPath } from "@haku/contract/return-path";
-import { UnavailableError } from "@haku/sdk/errors";
-import { Button } from "@haku/ui/components/button";
-import { FieldError } from "@haku/ui/components/field";
-import { Logo } from "@haku/ui/components/logo";
-import { Text } from "@haku/ui/components/text";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Outlet, createFileRoute, useRouter } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
-import { auth } from "../api";
 import { QueryState } from "../components/query-state";
-import { sessionQuery } from "../queries";
+import { makeUserQueryClient, useSession } from "../queries";
 
 export const Route = createFileRoute("/_signed-in")({ component: SignedInLayout });
 
 function SignedInLayout() {
-  const session = useQuery(sessionQuery);
+  const session = useSession();
   if (session.data === null) {
     return <ToSignIn />;
   }
@@ -28,17 +22,17 @@ function SignedInLayout() {
     );
   }
   return (
-    <>
-      <header className="flex flex-wrap items-center gap-4 border-b p-4">
-        <Logo label="Haku" className="size-6" />
-        <Text variant="muted" size="xs" className="ml-auto truncate">
-          {session.data.user.email}
-        </Text>
-        <SignOut />
-      </header>
+    <UserCache key={session.data.user.id}>
       <Outlet />
-    </>
+    </UserCache>
   );
+}
+
+/** Gives the pages in it a cache of their own. The key above makes another for another User. */
+function UserCache({ children }: { readonly children: ReactNode }) {
+  const { outerQueryClient } = Route.useRouteContext();
+  const [client] = useState(() => makeUserQueryClient(outerQueryClient));
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
 function ToSignIn() {
@@ -54,27 +48,4 @@ function ToSignIn() {
     });
   }, [router]);
   return null;
-}
-
-function SignOut() {
-  const signOut = useMutation({
-    mutationFn: async () => {
-      const { error } = await auth.signOut();
-      if (error) {
-        throw new UnavailableError("Haku could not sign you out");
-      }
-    },
-    // A new page, so nothing the User could see stays in memory.
-    onSuccess: () => window.location.assign("/sign-in"),
-  });
-  return (
-    <>
-      <Button variant="outline" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
-        Sign out
-      </Button>
-      {signOut.isError && (
-        <FieldError className="w-full">You are still signed in. Try again.</FieldError>
-      )}
-    </>
-  );
 }

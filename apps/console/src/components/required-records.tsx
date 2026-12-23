@@ -61,7 +61,10 @@ function outcomeOf({ name, status, requiredRecords }: Domain): [state: StatusSta
   ];
 }
 
-/** Lists what to publish and what `checks`, which the page has a button for, last found. */
+/**
+ * Lists what to publish and what `checks`, which the page has a button for, last found. Earlier
+ * results stay while the checks run, and when they cannot.
+ */
 export function RequiredRecords({
   domain,
   checks,
@@ -131,7 +134,7 @@ function RecordItem({
           <Text variant="caption">{purposes[purpose]}</Text>
         </div>
         <div className="flex flex-col gap-0.5">
-          {checking ? (
+          {checking && check === null ? (
             <StatusMark state="loading">Checking</StatusMark>
           ) : (
             <StatusMark state={stateOf(record)}>{resultOf(record)}</StatusMark>

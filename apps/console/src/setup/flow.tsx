@@ -135,9 +135,9 @@ export function SetupFlow({
         summaries={[...summaries, dns?.admitted ? "Verified" : "Not verified yet"]}
       >
         {dns ? (
-          <ReadyStep answers={answers} domain={created.primaryDomain.name} {...dns} />
+          <ReadyStep answers={answers} instance={created} {...dns} />
         ) : (
-          <DnsStep primaryDomain={created.primaryDomain} onDone={setDns} />
+          <DnsStep instance={created} onDone={setDns} />
         )}
       </SetupCard>
     );

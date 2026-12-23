@@ -1,12 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-import { administrator, expectAccessible, haku, test } from "./install";
+import { administrator, expectAccessible, haku, home, test, userMenu } from "./install";
 
 const { email } = administrator;
 
 const signIn = (page: Page) => page.getByRole("button", { name: "Sign in" }).click();
-const home = (page: Page) =>
-  page.getByRole("heading", { name: administrator.organization, level: 1 });
 const signInPage = (page: Page) => page.getByRole("heading", { name: "Sign in", level: 1 });
 
 test("a User signs in with a link and signs out", async ({ page, context }) => {
@@ -33,13 +31,13 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
   await test.step("confirming signs in and shows the Organization", async () => {
     await signIn(linked);
     await expect(home(linked)).toBeVisible();
+    await expect(userMenu(linked)).toContainText(email);
     await expectAccessible(linked);
   });
 
-  await test.step("the first tab returns to the page it asked for", async () => {
+  await test.step("the first tab goes on to the console", async () => {
     await page.reload();
     await expect(home(page)).toBeVisible();
-    expect(new URL(page.url()).search).toBe("?from=bookmark");
   });
 
   await test.step("sign-in never returns to another origin", async () => {
@@ -53,7 +51,7 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
     ]) {
       await page.goto(`/sign-in?returnTo=${encodeURIComponent(unsafe)}`);
       await expect(home(page)).toBeVisible();
-      await expect(page).toHaveURL("/");
+      await expect(page).toHaveURL(/^http:\/\/localhost:\d+\/org_\w+\/inst_\w+\/domains$/);
     }
   });
 
@@ -66,7 +64,9 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
   });
 
   await test.step("signing out ends the session", async () => {
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await userMenu(page).click();
+    await expectAccessible(page);
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(signInPage(page)).toBeVisible();
     await page.goto("/");
     await expect(signInPage(page)).toBeVisible();

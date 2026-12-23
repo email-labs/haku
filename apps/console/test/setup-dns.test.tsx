@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { makeQueryClient } from "../src/queries";
+import { makeOuterQueryClient } from "../src/queries";
 import { noAnswers } from "../src/setup/answers";
 import { SetupFlow } from "../src/setup/flow";
 
@@ -64,7 +64,7 @@ test("a verified domain continues to the last step even though its MX record is 
   );
 
   render(
-    <QueryClientProvider client={makeQueryClient()}>
+    <QueryClientProvider client={makeOuterQueryClient()}>
       <SetupFlow
         token="token"
         answers={{ ...noAnswers, name: "Ada", email: "ada@example.test", domain: "example.test" }}
