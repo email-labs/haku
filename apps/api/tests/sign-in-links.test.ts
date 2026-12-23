@@ -3,7 +3,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { setupAnswers } from "@haku/contract/setup";
 import { OrganizationId } from "@haku/id";
-import { eq, like, sql } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 
 import { Registry } from "../src/database";
@@ -225,13 +225,11 @@ describe("a Sign-in Link", () => {
     const opened = signedIn(await redeem(await issue(user.email)));
     expect((await sessionOf(opened))?.session.activeOrganizationId).toBe(first);
 
-    await api.runtime.runPromise(
-      Registry.use((registry) =>
-        registry.execute(
-          sql`UPDATE sessions SET active_organization_id = ${second}, updated_at = now() + interval '1 minute' WHERE active_organization_id = ${first}`,
-        ),
-      ),
+    const chosen = await api.request(
+      { path: "/api/auth/organization/set-active", payload: { organizationId: second } },
+      opened,
     );
+    expect(chosen.status).toBe(200);
     const again = signedIn(await redeem(await issue(user.email)));
     expect((await sessionOf(again))?.session.activeOrganizationId).toBe(second);
   });

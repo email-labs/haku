@@ -62,6 +62,13 @@ export const users = pgTable(
     emailVerified: boolean("email_verified").default(false).notNull(),
     image: text("image"),
     isAdministrator: boolean("is_administrator").default(false).notNull(),
+    /**
+     * What the next sign-in opens, because the session that knew may be gone. A trigger on
+     * `sessions` writes it in the statement that opens an Organization, so the two always agree.
+     */
+    lastOrganizationId: text("last_organization_id")
+      .$type<OrganizationId>()
+      .references((): AnyPgColumn => organizations.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
