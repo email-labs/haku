@@ -1,5 +1,6 @@
 import { DomainId, MailAccountId } from "@haku/id";
 import type { Domain, MailAccount } from "@haku/sdk/management";
+import type { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
@@ -219,6 +220,35 @@ test("two domains that wait for the same name are both offered", async () => {
   await search("example");
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
   expect(screen.getAllByRole("option", { selected: true })).toHaveLength(1);
+});
+
+test("a domain that is renamed while the palette is open is found by its new name", async () => {
+  serveWith();
+  const caches: QueryClient[] = [];
+  open(pathOf("domains"), (cache) => caches.push(cache));
+  await title("Domains");
+  pressShortcut();
+  const field = await search("renamed");
+  await screen.findByText("Nothing matches.");
+
+  const renamed = { ...first.primaryDomain, name: "renamed.test" };
+  serveWith({ [listInstances]: () => list({ ...first, primaryDomain: renamed }) });
+  await Promise.all(caches.map((cache) => cache.invalidateQueries({ queryKey: ["instances"] })));
+  const option = await screen.findByRole("option", { name: /renamed\.test/ });
+  expect(screen.queryByText("Nothing matches.")).toBeNull();
+  await waitFor(() => expect(field.getAttribute("aria-activedescendant")).toBe(option.id));
+  await search("example");
+  await screen.findByText("Nothing matches.");
+});
+
+test("a button closes the palette, also when nothing matches", async () => {
+  serveWith();
+  open(pathOf("domains"));
+  await title("Domains");
+  pressShortcut();
+  await search("nothing like it");
+  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  await waitFor(() => expect(palette()).toBeNull());
 });
 
 test("an action waits for its page, and is forgotten when another one is opened", async () => {
