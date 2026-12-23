@@ -3,10 +3,10 @@
 //! Every limit covers one wait for Compute and runs only while Edge waits for it. Time a client
 //! takes to send or to read therefore never counts.
 
-use std::{io, panic, time::Duration};
+use std::{convert::Infallible, io, iter, panic, pin::pin, time::Duration};
 
 use axum::body::Bytes;
-use futures_util::stream;
+use futures_util::{Stream, StreamExt as _, stream};
 use haku_id::RequestId;
 use reqwest::{Body, RequestBuilder, Response, StatusCode, header::HeaderMap};
 use serde::de::DeserializeOwned;
@@ -36,6 +36,10 @@ pub(super) const ANSWER_PART_TIMEOUT: Duration = Duration::from_mins(3);
 /// and the HTTP client has a buffer of its own.
 const BODY_QUEUE_LENGTH: usize = 1;
 
+/// Size of the parts a body Edge already holds is sent in. Compute has a limit for each part, so
+/// they are small enough for a slow connection that keeps moving to stay well within it.
+const HELD_BODY_PART_SIZE: usize = 64 * 1024;
+
 /// A request being sent to Compute. Reaching a limit or dropping it closes the connection.
 pub(super) struct StreamCall {
     path: &'static str,
@@ -47,8 +51,8 @@ pub(super) struct StreamCall {
 
 /// A request whose body is sent in parts.
 ///
-/// Only [`StreamUpload::finish`] ends the body. Compute sees a dropped upload as a broken
-/// connection, never as a complete Message.
+/// Only [`StreamUpload::finish`] and [`StreamUpload::relay`] end the body. Compute sees a dropped
+/// upload as a broken connection, never as a complete Message.
 pub(super) struct StreamUpload {
     pub(super) call: StreamCall,
     body: StreamBody,
@@ -127,6 +131,14 @@ async fn next_part(
     Some((Err(io::Error::other("upload interrupted")), None))
 }
 
+/// Splits a body Edge already holds into parts for [`StreamUpload::relay`].
+pub(super) fn held_body(mut body: Bytes) -> impl Stream<Item = Result<Bytes, Infallible>> {
+    stream::iter(iter::from_fn(move || {
+        let length = body.len().min(HELD_BODY_PART_SIZE);
+        (length > 0).then(|| Ok(body.split_to(length)))
+    }))
+}
+
 fn started(
     response: Result<Result<Response, CallFailure>, JoinError>,
     unfinished_body: Option<mpsc::Sender<OfferedPart>>,
@@ -196,6 +208,20 @@ impl Drop for StreamCall {
 }
 
 impl StreamBody {
+    /// Sends the whole body as the client provides it and ends it only if the client sent all of
+    /// it. Returns when it ended.
+    async fn send_all<E>(
+        &self,
+        body: impl Stream<Item = Result<Bytes, E>>,
+    ) -> Result<Instant, CallFailure> {
+        let mut body = pin!(body);
+        while let Some(part) = body.next().await {
+            let part = part.map_err(|_client_error| CallFailure::BodyInterrupted)?;
+            self.send(part).await?;
+        }
+        self.end().await
+    }
+
     async fn send(&self, part: Bytes) -> Result<(), CallFailure> {
         if self.offer(Part::Bytes(part)).await?.is_none() {
             tracing::debug!(
@@ -240,8 +266,6 @@ impl StreamBody {
 impl StreamUpload {
     /// Sends the next part of the body, waiting while Compute is behind.
     ///
-    /// Send large content in several parts, because Compute has one limit for each.
-    ///
     /// `Ok` does not mean Compute accepted the part: a request that already ended is reported by
     /// [`Self::finish`].
     pub(super) async fn send(&self, part: Vec<u8>) -> Result<(), CallFailure> {
@@ -254,6 +278,18 @@ impl StreamUpload {
     /// Ends the body and waits for Compute to start answering.
     pub(super) async fn finish(&mut self) -> Result<StreamAnswer, CallFailure> {
         self.call.answer_to(&self.body, self.body.end()).await
+    }
+
+    /// Sends the whole body as the client provides it and waits for Compute to start answering.
+    ///
+    /// Compute has one limit for each part, so split a body Edge already holds with [`held_body`].
+    pub(super) async fn relay<E>(
+        &mut self,
+        body: impl Stream<Item = Result<Bytes, E>>,
+    ) -> Result<StreamAnswer, CallFailure> {
+        self.call
+            .answer_to(&self.body, self.body.send_all(body))
+            .await
     }
 }
 
@@ -277,10 +313,15 @@ impl StreamAnswer {
 
     /// Reads the next part of the answer; `None` once it is complete.
     pub(super) async fn next_part(&mut self) -> Result<Option<Bytes>, CallFailure> {
-        timeout(ANSWER_PART_TIMEOUT, self.response.chunk())
+        timeout(ANSWER_PART_TIMEOUT, self.next_event_part())
             .await
             .map_err(|_elapsed| CallFailure::AnswerTimedOut)?
-            .map_err(CallFailure::incomplete)
+    }
+
+    /// Reads the next part of an open event stream, which has no limit because it is silent for as
+    /// long as nothing changes.
+    pub(super) async fn next_event_part(&mut self) -> Result<Option<Bytes>, CallFailure> {
+        self.response.chunk().await.map_err(CallFailure::incomplete)
     }
 
     /// Reads the rest of the answer, which fails unless it arrives whole.

@@ -63,6 +63,8 @@ pub(super) enum CallFailure {
     InvalidAnswer(serde_json::Error),
     /// Compute stopped accepting the body of a stream before its end.
     BodyStalled,
+    /// The client did not send the whole body of a stream.
+    BodyInterrupted,
     /// Compute stopped answering a stream.
     AnswerTimedOut,
     /// Edge gave up a stream before Compute answered it.
@@ -78,7 +80,9 @@ impl CallFailure {
         match self {
             Self::Incomplete(error) => error.is_timeout(),
             Self::BodyStalled | Self::AnswerTimedOut => true,
-            Self::Refused(_) | Self::InvalidAnswer(_) | Self::Cancelled => false,
+            Self::Refused(_) | Self::InvalidAnswer(_) | Self::BodyInterrupted | Self::Cancelled => {
+                false
+            }
         }
     }
 
@@ -86,7 +90,7 @@ impl CallFailure {
     pub(super) fn precedes_end_of_body(&self) -> bool {
         match self {
             Self::Incomplete(error) => error.is_connect(),
-            Self::BodyStalled => true,
+            Self::BodyStalled | Self::BodyInterrupted => true,
             Self::Refused(_) | Self::InvalidAnswer(_) | Self::AnswerTimedOut | Self::Cancelled => {
                 false
             }
@@ -98,6 +102,7 @@ impl CallFailure {
             Self::Incomplete(_)
             | Self::Refused(_)
             | Self::BodyStalled
+            | Self::BodyInterrupted
             | Self::AnswerTimedOut
             | Self::Cancelled => events.failed,
             Self::InvalidAnswer(_) => events.invalid_answer,
@@ -120,6 +125,7 @@ impl fmt::Display for CallFailure {
                 error.column()
             ),
             Self::BodyStalled => formatter.write_str("Compute stopped accepting the body"),
+            Self::BodyInterrupted => formatter.write_str("the client did not send the whole body"),
             Self::AnswerTimedOut => formatter.write_str("Compute stopped answering"),
             Self::Cancelled => formatter.write_str("Edge gave up the request"),
         }
