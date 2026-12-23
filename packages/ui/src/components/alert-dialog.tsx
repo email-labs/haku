@@ -154,7 +154,12 @@ function AlertDialogConfirmField({
     <div data-slot="alert-dialog-confirm-field" className={cn("flex flex-col gap-2", className)}>
       <Label htmlFor={id}>
         {label ?? (
-          <span>
+          <span
+            className={cn(
+              textVariants({ variant: "body", size: "xs", tone: "foreground" }),
+              "min-w-0 wrap-anywhere",
+            )}
+          >
             Type{" "}
             <span className={cn(textVariants({ tone: "foreground" }), "bg-muted px-1.5 py-0.5")}>
               {confirmText}
