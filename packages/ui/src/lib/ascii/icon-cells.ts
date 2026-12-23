@@ -37,6 +37,36 @@ const envelope = drawing([
   "000000000000000000",
 ]);
 
+/** Three lines, each with a knob on it. The knobs move, so they are drawn apart from the lines. */
+const sliderLines = drawing([
+  "000000000000000000",
+  "0cccccccccccccccc0",
+  "000000000000000000",
+  "000000000000000000",
+  "000000000000000000",
+  "0cccccccccccccccc0",
+  "000000000000000000",
+  "000000000000000000",
+  "000000000000000000",
+  "0cccccccccccccccc0",
+  "000000000000000000",
+  "000000000000000000",
+]);
+const sliderKnobs = drawing([
+  "0000zzz00000000000",
+  "0000zzz00000000000",
+  "0000zzz00000000000",
+  "000000000000000000",
+  "00000000000zzz0000",
+  "00000000000zzz0000",
+  "00000000000zzz0000",
+  "000000000000000000",
+  "000000zzz000000000",
+  "000000zzz000000000",
+  "000000zzz000000000",
+  "000000000000000000",
+]);
+
 /** Each icon `motion` of the way through its movement, from 0 to 1. It is at rest at both ends. */
 const icons = {
   /** Turns once around its vertical axis. */
@@ -52,6 +82,18 @@ const icons = {
   mail: (motion: number): Coverage => {
     const shift = 1.4 * Math.sin(4 * Math.PI * motion) * (1 - motion);
     return (column, row) => envelope(column - shift, row);
+  },
+  /** Slides each knob away along its line and back, one after another. */
+  settings: (motion: number): Coverage => {
+    const shifts = [6, -7, 5].map((reach, line) => {
+      const own = Math.min(1, Math.max(0, (motion - line * 0.12) / 0.76));
+      return reach * Math.sin(Math.PI * own);
+    });
+    return (column, row) =>
+      Math.max(
+        sliderLines(column, row),
+        sliderKnobs(column - (shifts[Math.floor(row / 4)] ?? 0), row),
+      );
   },
 };
 
