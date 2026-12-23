@@ -1,11 +1,15 @@
 //! The internal Compute API, as Edge calls it.
 
+mod call;
 mod submission;
+#[cfg(test)]
+pub(crate) mod testing;
 
 pub(crate) use submission::SubmissionUpload;
 
-use std::{io, net::IpAddr};
+use std::{io, net::IpAddr, time::Duration};
 
+use anyhow::Context as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::stream;
 use haku_contract::{
@@ -17,14 +21,15 @@ use haku_contract::{
     ExpungeMailboxRequest, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE, JMAP_ORIGIN_HEADER,
     LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
     ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
-    MAIL_AUTHORIZATION_HEADER, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH, MailAccountAccess,
-    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationResponse,
-    READ_MAILBOX_PATH, READ_MESSAGE_PATH, RECEIVED_BY_HEADER, RECEIVED_WITH_HEADER,
-    RECIPIENTS_HEADER, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT,
-    ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest,
-    RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORAGE_QUOTA_SCOPE_HEADER,
-    STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
-    StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest, format_recipients,
+    MAIL_AUTHORIZATION_HEADER, MAIL_CHANGE_WAIT, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH,
+    MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
+    MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH, RECEIVED_BY_HEADER,
+    RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER,
+    ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse,
+    ReadMessageRequest, RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+    STORAGE_QUOTA_SCOPE_HEADER, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
+    SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
+    format_recipients,
 };
 use haku_core::{
     email_address::EmailAddress,
@@ -46,15 +51,38 @@ use haku_protocol::{
 use reqwest::{
     Body, Client, Method, StatusCode, Url,
     header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
+    redirect, retry,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc;
 
+use self::call::{CallFailure, CallKind, FailureEvents, SHORT_CALL_TIMEOUT};
 use crate::routing::Route;
 
 /// How long Edge waits for a recipient check before falling back to its routing cache.
-const CHECK_RECIPIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const CHECK_RECIPIENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Time for the HTTP exchange of a routing revision, on top of the time Compute holds it. A missed
+/// revision only delays a refresh, so it is far shorter than [`SHORT_CALL_TIMEOUT`].
+const ROUTING_REVISION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A Mailbox operation or sign-in, which Compute answers from its databases.
+const SHORT_CALL: CallKind = CallKind::Short {
+    limit: SHORT_CALL_TIMEOUT,
+};
+
+/// A Mailbox read behind IMAP IDLE, which Compute holds until the Mail Account changes.
+const MAILBOX_WATCH: CallKind = CallKind::LongWait {
+    held: MAIL_CHANGE_WAIT,
+    limit: SHORT_CALL_TIMEOUT,
+};
+
+/// Event names of a failed sign-in or Mailbox operation.
+const CALL_EVENTS: FailureEvents = FailureEvents {
+    failed: "compute.call_failed",
+    invalid_answer: "compute.invalid_answer",
+};
 
 /// Message parts queued between the SMTP connection and the upload to Compute.
 const UPLOAD_QUEUE_LENGTH: usize = 8;
@@ -85,35 +113,50 @@ pub(crate) struct Upload {
 }
 
 impl Compute {
-    pub(crate) fn new(url: Url, secret: SecretString) -> Self {
-        Self {
-            client: Client::new(),
+    /// Builds the client every call to Compute shares.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP client cannot be initialized.
+    pub(crate) fn new(url: Url, secret: SecretString) -> anyhow::Result<Self> {
+        // A redirect would carry Edge's secret and people's credentials elsewhere, and a request
+        // Compute may have received must not run twice.
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .retry(retry::never())
+            .build()
+            .context("cannot initialize the Compute client")?;
+        Ok(Self {
+            client,
             url,
             secret,
-        }
+        })
     }
 
-    /// Waits for the latest routing revision, including time for the HTTP exchange.
+    /// Waits for the latest routing revision; `Err` means Compute could not answer.
     pub(crate) async fn routing_revision(
         &self,
         since: Option<uuid::Uuid>,
-    ) -> Result<uuid::Uuid, reqwest::Error> {
+    ) -> Result<uuid::Uuid, ()> {
         let mut endpoint = self.endpoint(ROUTING_CHANGES_PATH);
         if let Some(since) = since {
             endpoint
                 .query_pairs_mut()
                 .append_pair("since", &since.to_string());
         }
-        self.client
-            .get(endpoint)
-            .timeout(ROUTING_CHANGE_WAIT + CHECK_RECIPIENT_TIMEOUT)
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await
+        self.exchange(
+            CallKind::LongWait {
+                held: ROUTING_CHANGE_WAIT,
+                limit: ROUTING_REVISION_TIMEOUT,
+            },
+            ROUTING_CHANGES_PATH,
+            FailureEvents {
+                failed: "routing.subscription_failed",
+                invalid_answer: "routing.subscription_failed",
+            },
+            self.client.get(endpoint),
+        )
+        .await
     }
 
     /// Asks Compute where mail for the address goes; `None` when Compute cannot answer.
@@ -122,30 +165,27 @@ impl Compute {
         address: &EmailAddress,
         declared_size: Option<u64>,
     ) -> Option<Route> {
-        let response = self
-            .client
-            .post(self.endpoint(CHECK_RECIPIENT_PATH))
-            .timeout(CHECK_RECIPIENT_TIMEOUT)
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
-            .json(&CheckRecipientRequest {
-                address: address.clone(),
-                declared_size,
-            })
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        let check = match response {
-            Ok(response) => response.json::<CheckRecipientResponse>().await,
-            Err(error) => Err(error),
+        let request = CheckRecipientRequest {
+            address: address.clone(),
+            declared_size,
         };
-        match check {
-            Ok(response) => route(&response),
-            Err(error) => {
-                tracing::warn!(event = "recipient_check.failed", error = %error.without_url(), "recipient check failed");
-                None
-            }
-        }
+        let response = self
+            .exchange::<CheckRecipientResponse>(
+                CallKind::Short {
+                    limit: CHECK_RECIPIENT_TIMEOUT,
+                },
+                CHECK_RECIPIENT_PATH,
+                FailureEvents {
+                    failed: "recipient_check.failed",
+                    invalid_answer: "recipient_check.failed",
+                },
+                self.client
+                    .post(self.endpoint(CHECK_RECIPIENT_PATH))
+                    .json(&request),
+            )
+            .await
+            .ok()?;
+        route(&response)
     }
 
     /// Starts streaming a message with its SMTP details to Compute.
@@ -158,7 +198,7 @@ impl Compute {
             .client
             .post(self.endpoint(DELIVER_MESSAGE_PATH))
             .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
+            .header(REQUEST_ID_HEADER, new_request_id().to_string())
             .header(RECIPIENTS_HEADER, format_recipients(envelope.recipients))
             .header(CLIENT_IP_HEADER, envelope.client_ip.to_string())
             .header(RECEIVED_BY_HEADER, envelope.received_by)
@@ -202,9 +242,13 @@ impl Compute {
             username: credentials.username,
             password: credentials.password,
         };
-        self.call::<_, AuthenticateMailAccountResponse>(AUTHENTICATE_MAIL_ACCOUNT_PATH, &request)
-            .await
-            .map(|response| response.mail_account)
+        self.call::<_, AuthenticateMailAccountResponse>(
+            SHORT_CALL,
+            AUTHENTICATE_MAIL_ACCOUNT_PATH,
+            &request,
+        )
+        .await
+        .map(|response| response.mail_account)
     }
 
     /// Reads the authenticated Mail Account's storage quota.
@@ -216,7 +260,11 @@ impl Compute {
             mail_account: *access,
         };
         let response = self
-            .call::<_, MailAccountStorageQuotaResponse>(MAIL_ACCOUNT_STORAGE_QUOTA_PATH, &request)
+            .call::<_, MailAccountStorageQuotaResponse>(
+                SHORT_CALL,
+                MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+                &request,
+            )
             .await
             .ok()?;
         Some(MailAccountStorageQuota {
@@ -230,7 +278,7 @@ impl Compute {
         let request = ListMailboxesRequest {
             mail_account: *access,
         };
-        self.call::<_, ListMailboxesResponse>(LIST_MAILBOXES_PATH, &request)
+        self.call::<_, ListMailboxesResponse>(SHORT_CALL, LIST_MAILBOXES_PATH, &request)
             .await
             .ok()
             .map(|response| response.names)
@@ -244,10 +292,14 @@ impl Compute {
         let request = ListMailboxesRequest {
             mail_account: *access,
         };
-        self.call::<_, ListSubscribedMailboxesResponse>(LIST_SUBSCRIBED_MAILBOXES_PATH, &request)
-            .await
-            .ok()
-            .map(|response| response.mailboxes)
+        self.call::<_, ListSubscribedMailboxesResponse>(
+            SHORT_CALL,
+            LIST_SUBSCRIBED_MAILBOXES_PATH,
+            &request,
+        )
+        .await
+        .ok()
+        .map(|response| response.mailboxes)
     }
 
     /// Creates a mailbox for the mail account; `None` when Compute could not answer.
@@ -311,13 +363,15 @@ impl Compute {
         path: &str,
         request: &Q,
     ) -> Option<MailboxMutationOutcome> {
-        self.call::<_, MailboxMutationResponse>(path, request)
+        self.call::<_, MailboxMutationResponse>(SHORT_CALL, path, request)
             .await
             .ok()
             .map(|response| response.outcome)
     }
 
     /// Reads a mailbox of the mail account by name.
+    ///
+    /// With `after_change`, Compute holds the read until the Mail Account changes past it.
     pub(crate) async fn read_mailbox(
         &self,
         access: &MailAccountAccess,
@@ -329,8 +383,13 @@ impl Compute {
             name,
             after_change,
         };
+        let kind = if after_change.is_some() {
+            MAILBOX_WATCH
+        } else {
+            SHORT_CALL
+        };
         let Ok(response) = self
-            .call::<_, ReadMailboxResponse>(READ_MAILBOX_PATH, &request)
+            .call::<_, ReadMailboxResponse>(kind, READ_MAILBOX_PATH, &request)
             .await
         else {
             return MailboxRead::Unavailable;
@@ -353,7 +412,16 @@ impl Compute {
             mailbox_id,
             uid,
         };
-        let response = self.post(READ_MESSAGE_PATH, &request).await.ok()?;
+        let request = self
+            .client
+            .post(self.endpoint(READ_MESSAGE_PATH))
+            .header(AUTHORIZATION, self.authorization())
+            .header(REQUEST_ID_HEADER, new_request_id().to_string())
+            .json(&request);
+        let response = call::send(request)
+            .await
+            .map_err(|error| log_failed_call(READ_MESSAGE_PATH, &error))
+            .ok()?;
         match response.bytes().await {
             Ok(bytes) => Some(bytes.into()),
             Err(error) => {
@@ -377,7 +445,7 @@ impl Compute {
             deleted: request.deleted,
             keywords: request.keywords.clone(),
         };
-        self.call(STORE_FLAGS_PATH, &body).await.ok()
+        self.call(SHORT_CALL, STORE_FLAGS_PATH, &body).await.ok()
     }
 
     /// Copies messages from a selected mailbox to another mailbox.
@@ -412,7 +480,7 @@ impl Compute {
             destination_name: request.destination_name.clone(),
             uids: request.uids.clone(),
         };
-        self.call(path, &body).await.ok()
+        self.call(SHORT_CALL, path, &body).await.ok()
     }
 
     /// Expunges `\Deleted` messages from a mailbox.
@@ -426,7 +494,9 @@ impl Compute {
             mailbox_id: request.mailbox_id,
             uids: request.uids.clone(),
         };
-        self.call(EXPUNGE_MAILBOX_PATH, &body).await.ok()
+        self.call(SHORT_CALL, EXPUNGE_MAILBOX_PATH, &body)
+            .await
+            .ok()
     }
 
     /// Appends a message to a mailbox.
@@ -453,24 +523,16 @@ impl Compute {
     }
 
     async fn post_append(&self, header_json: &[u8], message: Vec<u8>) -> Option<AppendOutcome> {
-        let response = self
+        let request = self
             .client
             .post(self.endpoint(APPEND_MESSAGE_PATH))
             .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
+            .header(REQUEST_ID_HEADER, new_request_id().to_string())
             .header(APPEND_REQUEST_HEADER, STANDARD.encode(header_json))
-            .body(message)
-            .send()
+            .body(message);
+        let response = call::send(request)
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|error| {
-                tracing::warn!(
-                    event = "compute.call_failed",
-                    error = %error.without_url(),
-                    path = APPEND_MESSAGE_PATH,
-                    "Compute call failed"
-                );
-            })
+            .map_err(|error| log_failed_call(APPEND_MESSAGE_PATH, &error))
             .ok()?;
         response
             .json::<AppendOutcome>()
@@ -498,7 +560,7 @@ impl Compute {
             criteria: request.criteria.clone(),
         };
         let Ok(response) = self
-            .call::<_, SearchMailboxResponse>(SEARCH_MAILBOX_PATH, &body)
+            .call::<_, SearchMailboxResponse>(SHORT_CALL, SEARCH_MAILBOX_PATH, &body)
             .await
         else {
             return SearchResult::Unavailable;
@@ -509,29 +571,15 @@ impl Compute {
         SearchResult::Found(response.uids)
     }
 
+    /// Sends a sign-in or Mailbox operation as JSON; `Err` means Compute could not answer.
     async fn call<Q: Serialize, R: DeserializeOwned>(
         &self,
+        kind: CallKind,
         path: &str,
         request: &Q,
     ) -> Result<R, ()> {
-        let response = self.post(path, request).await?;
-        response.json::<R>().await.map_err(|error| {
-            tracing::warn!(event = "compute.invalid_answer", error = %error.without_url(), path, "Compute answer is invalid");
-        })
-    }
-
-    async fn post<Q: Serialize>(&self, path: &str, request: &Q) -> Result<reqwest::Response, ()> {
-        self.client
-            .post(self.endpoint(path))
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
-            .json(request)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|error| {
-                tracing::warn!(event = "compute.call_failed", error = %error.without_url(), path, "Compute call failed");
-            })
+        let request = self.client.post(self.endpoint(path)).json(request);
+        self.exchange(kind, path, CALL_EVENTS, request).await
     }
 
     /// Passes a client's JMAP request to Compute at `path`, which may carry a query.
@@ -555,7 +603,7 @@ impl Compute {
             .client
             .request(method, url)
             .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id())
+            .header(REQUEST_ID_HEADER, new_request_id().to_string())
             .body(body);
         if let Some(authorization) = client_headers.get(AUTHORIZATION) {
             request = request.header(MAIL_AUTHORIZATION_HEADER, authorization);
@@ -625,9 +673,13 @@ impl Upload {
     }
 }
 
+fn log_failed_call(path: &str, error: &CallFailure) {
+    tracing::warn!(event = "compute.call_failed", %error, path, "Compute call failed");
+}
+
 /// A fresh ID for one request to Compute, so Compute's logs for it can be found.
-fn new_request_id() -> String {
-    RequestId::generate().to_string()
+fn new_request_id() -> RequestId {
+    RequestId::generate()
 }
 
 /// Result of an inbound SMTP delivery to Compute.
@@ -679,7 +731,7 @@ mod tests {
     async fn requests_received_by_compute() -> anyhow::Result<Vec<String>> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?).parse()?;
-        let compute = Compute::new(url, SecretString::from("0".repeat(64)));
+        let compute = Compute::new(url, SecretString::from("0".repeat(64)))?;
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for _ in 0..2 {

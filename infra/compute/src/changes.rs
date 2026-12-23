@@ -18,9 +18,6 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// Best-effort bound on publishing a `NOTIFY` hint so slow PostgreSQL never stalls writes or delivery.
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Maximum wait for a change hint before IMAP IDLE or JMAP `EventSource` re-reads the instance database.
-pub(crate) const WAIT_TIMEOUT: Duration = Duration::from_secs(15);
-
 /// Starts one registry listener for all waiting requests in this Compute process.
 pub(crate) fn listen(registry: PgPool) -> broadcast::Sender<InstanceId> {
     let (hints, _) = broadcast::channel(64);

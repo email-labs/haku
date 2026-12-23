@@ -26,7 +26,7 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 async fn stalled_compute() -> Result<(TcpListener, SubmissionUpload)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?).parse()?;
-    let compute = Compute::new(url, SecretString::from("fixture"));
+    let compute = Compute::new(url, SecretString::from("fixture"))?;
     let upload = compute
         .submit_message(
             &SmtpSubmission {

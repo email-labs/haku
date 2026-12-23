@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
         .context("cannot load HAKU_TLS_CERTIFICATE and HAKU_TLS_KEY")?;
     let tls = certificates.acceptor()?;
     tokio::spawn(certificates.watch(RELOAD_INTERVAL));
-    let compute = Compute::new(config.compute_url, config.edge_secret);
+    let compute = Compute::new(config.compute_url, config.edge_secret)?;
     let routes = Routes::new(compute.clone());
     refresh_routes_on_hangup(routes.clone())?;
     tokio::spawn(routing::signal_routing_changes(compute.clone()));

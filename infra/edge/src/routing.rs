@@ -42,9 +42,7 @@ pub(crate) async fn signal_routing_changes(compute: Compute) {
 }
 
 async fn receive_routing_change(compute: &Compute, previous: Option<Uuid>) -> Result<Uuid, ()> {
-    let current = compute.routing_revision(previous).await.map_err(|error| {
-        tracing::warn!(event = "routing.subscription_failed", error = %error.without_url(), "routing subscription failed");
-    })?;
+    let current = compute.routing_revision(previous).await?;
     if previous != Some(current) {
         kill_process(getpid(), Signal::HUP).map_err(|error| {
             tracing::warn!(event = "routing.signal_failed", %error, "could not signal a routing change");

@@ -423,9 +423,13 @@ mod tests {
     use haku_core::message::{Uid, UidValidity};
     use haku_id::{InstanceId, MailAccountId, MailboxId};
     use secrecy::{ExposeSecret, SecretString};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-    use crate::compute::Compute;
+    use super::Duration;
+    use crate::compute::{
+        Compute,
+        testing::{StandIn, TEST_IO_TIMEOUT, pass},
+    };
 
     const MESSAGE: &[u8] = b"Subject: Hello\r\n\r\nHello\r\n";
 
@@ -510,14 +514,18 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(listener, application).await });
-        Ok(Compute::new(url, SecretString::from("0".repeat(64))))
+        Compute::new(url, SecretString::from("0".repeat(64)))
     }
 
-    /// Sends the whole script, then returns everything Edge wrote until it closed.
-    async fn converse(compute: Compute, script: &str) -> anyhow::Result<String> {
-        let (mut client, server) = tokio::io::duplex(64 * 1024);
+    /// Starts serving one connection and returns the client's end of it.
+    fn connect(
+        compute: Compute,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<std::io::Result<bool>>,
+    ) {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
         let edge = tokio::spawn(async move {
-            let mut server = server;
             let mut session = haku_protocol::imap::Session::with_max_message_size(
                 haku_protocol::imap::DEFAULT_MAX_APPEND_SIZE,
             );
@@ -531,6 +539,12 @@ mod tests {
             )
             .await
         });
+        (client, edge)
+    }
+
+    /// Sends the whole script, then returns everything Edge wrote until it closed.
+    async fn converse(compute: Compute, script: &str) -> anyhow::Result<String> {
+        let (mut client, edge) = connect(compute);
         client.write_all(script.as_bytes()).await?;
         let mut output = Vec::new();
         client.read_to_end(&mut output).await?;
@@ -544,7 +558,7 @@ mod tests {
             Certificates,
             testing::{TestCertificate, connect},
         };
-        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::io::BufReader;
         let directory = tempfile::tempdir()?;
         let certificate = TestCertificate::generate()?;
         let certificates = Certificates::load(certificate.write(directory.path())?)?;
@@ -667,9 +681,82 @@ mod tests {
         let compute = Compute::new(
             "http://127.0.0.1:9".parse()?,
             SecretString::from("0".repeat(64)),
-        );
+        )?;
         let output = converse(compute, "a LOGIN mail@example.test secret\r\nb LOGOUT\r\n").await?;
         assert!(output.contains("a NO [UNAVAILABLE]"), "{output}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_sign_in_is_unavailable_and_not_counted_as_failed() -> anyhow::Result<()> {
+        let (stand_in, compute) = StandIn::start().await?;
+        // Five failed sign-ins in a minute would lock the Mail Account out of a sixth.
+        let script = "a LOGIN mail@example.test secret\r\n".repeat(6) + "b LOGOUT\r\n";
+        let session = tokio::spawn(async move { converse(compute, &script).await });
+        for _ in 0..6 {
+            let _stalled = stand_in.receive().await?;
+            pass(Duration::from_secs(61)).await;
+        }
+        let output = session.await??;
+        assert_eq!(output.matches("a NO [UNAVAILABLE]").count(), 6, "{output}");
+        Ok(())
+    }
+
+    /// An INBOX holding messages up to `last_uid`, as Compute answers it.
+    fn inbox(last_uid: u32) -> anyhow::Result<String> {
+        Ok(serde_json::to_string(&ReadMailboxResponse {
+            mailbox: Some(MailboxContents {
+                id: INBOX_ID,
+                uid_validity: UidValidity::new(7).expect("fixture UID field is non-zero"),
+                uid_next: test_uid(last_uid + 1),
+                change_counter: last_uid.into(),
+                messages: (1..=last_uid)
+                    .map(|uid| MailboxMessage {
+                        envelope: None,
+                        body_structure: None,
+                        uid: test_uid(uid),
+                        size: MESSAGE.len() as u64,
+                        received_at: 0,
+                        deleted: false,
+                        keywords: Vec::new(),
+                    })
+                    .collect(),
+            }),
+        })?)
+    }
+
+    #[tokio::test]
+    async fn idle_waits_again_after_compute_stalls() -> anyhow::Result<()> {
+        let (stand_in, compute) = StandIn::start().await?;
+        let (mut client, edge) = connect(compute);
+        client
+            .write_all(b"a LOGIN mail@example.test secret\r\nb SELECT INBOX\r\nc IDLE\r\n")
+            .await?;
+        let mut sign_in = stand_in.receive().await?;
+        sign_in
+            .answer(&serde_json::to_string(&AuthenticateMailAccountResponse {
+                mail_account: Some(access()),
+            })?)
+            .await?;
+        let mut select = sign_in.next().await?;
+        select.answer(&inbox(1)?).await?;
+        let mut stalled = select.next().await?;
+        // The limit of the wait, then the pause before Edge starts another.
+        pass(Duration::from_secs(15 + 60 + 3)).await;
+        stalled.closed().await?;
+
+        let mut watch = stand_in.receive().await?;
+        watch.answer(&inbox(2)?).await?;
+        let mut output = String::new();
+        let mut client = tokio::io::BufReader::new(client);
+        tokio::time::timeout(TEST_IO_TIMEOUT, async {
+            while !output.contains("* 2 EXISTS") {
+                assert_ne!(client.read_line(&mut output).await?, 0, "{output}");
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        edge.abort();
         Ok(())
     }
 
@@ -692,7 +779,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(listener, router).await });
         let output = converse(
-            Compute::new(url, SecretString::from("0".repeat(64))),
+            Compute::new(url, SecretString::from("0".repeat(64)))?,
             "a LOGIN mail@example.test secret\r\n\
              b SELECT Broken\r\n\
              c SELECT INBOX\r\n\
@@ -750,7 +837,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(listener, router).await });
         let output = converse(
-            Compute::new(url, SecretString::from("0".repeat(64))),
+            Compute::new(url, SecretString::from("0".repeat(64)))?,
             "a LOGIN mail@example.test secret\r\n\
              b DELETE Archive\r\n\
              c DELETE Future\r\n\
@@ -774,7 +861,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(listener, router).await });
-        Ok(Compute::new(url, SecretString::from("0".repeat(64))))
+        Compute::new(url, SecretString::from("0".repeat(64)))
     }
 
     fn fake_organise_base() -> Router {

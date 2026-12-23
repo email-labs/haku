@@ -43,7 +43,7 @@ impl Compute {
         envelope: &SmtpSubmission,
         protocol: TransmissionProtocol,
     ) -> Result<SubmissionUpload, SubmissionRejection> {
-        let request_id = new_request_id();
+        let request_id = new_request_id().to_string();
         let submission_id = envelope.submission_id;
         let metadata =
             serde_json::to_string(envelope).map_err(|_cause| SubmissionRejection::Unavailable)?;

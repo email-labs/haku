@@ -7,6 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response, Sse, sse::Event},
 };
+use haku_contract::MAIL_CHANGE_WAIT;
 use haku_id::InstanceId;
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +18,7 @@ use tokio::{
 use tracing::Instrument;
 
 use super::{SignedIn, sign_in};
-use crate::{Compute, changes::WAIT_TIMEOUT, internal_error_caused_by};
+use crate::{Compute, internal_error_caused_by};
 
 #[derive(Deserialize)]
 pub(crate) struct EventQuery {
@@ -119,7 +120,7 @@ impl Watch {
             let ping_at = self.ping.map(|ping| self.last_event + ping);
             tokio::select! {
                 () = sleep_until(self.refresh) => {
-                    self.refresh = Instant::now() + WAIT_TIMEOUT;
+                    self.refresh = Instant::now() + MAIL_CHANGE_WAIT;
                     if let Some(event) = self.state().await? {
                         return Ok(Some(event));
                     }

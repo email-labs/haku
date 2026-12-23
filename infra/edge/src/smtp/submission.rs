@@ -176,12 +176,13 @@ fn decode_plain(payload: AuthPayload) -> Option<PlainCredentials> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::{net::Ipv4Addr, time::Duration};
 
     use anyhow::Result;
     use haku_protocol::smtp::{Event, Session, SessionConfig};
 
     use super::*;
+    use crate::compute::testing::{StandIn, pass};
 
     async fn auth_reply(
         connection: &mut Connection<'_>,
@@ -211,7 +212,7 @@ mod tests {
     }
 
     async fn assert_sign_in_is_throttled(authorization: &str, username: &str) -> Result<()> {
-        let compute = Compute::new("http://127.0.0.1:1".parse()?, SecretString::from("fixture"));
+        let compute = Compute::new("http://127.0.0.1:1".parse()?, SecretString::from("fixture"))?;
         let limits = SignInLimits::default();
         let mut connection = Connection {
             compute: &compute,
@@ -257,8 +258,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_sign_in_is_unavailable_and_not_counted_as_failed() -> Result<()> {
+        let (stand_in, compute) = StandIn::start().await?;
+        let limits = SignInLimits::default();
+        let mut connection = Connection {
+            compute: &compute,
+            limits: &limits,
+            access: None,
+            upload: None,
+            refusal: None,
+        };
+        let encoded = STANDARD.encode("\0mail@example.test\0pass");
+        // Five failed sign-ins in a minute would lock the Mail Account out of a sixth.
+        for _ in 0..6 {
+            let stall = async {
+                let _stalled = stand_in.receive().await?;
+                pass(Duration::from_secs(61)).await;
+                anyhow::Ok(())
+            };
+            let (reply, stalled) = tokio::join!(auth_reply(&mut connection, 1, &encoded), stall);
+            stalled?;
+            assert_eq!(reply?, "454 4.7.0 Authentication unavailable\r\n");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn malformed_sasl_plain_keeps_a_syntax_error() -> Result<()> {
-        let compute = Compute::new("http://127.0.0.1:1".parse()?, SecretString::from("fixture"));
+        let compute = Compute::new("http://127.0.0.1:1".parse()?, SecretString::from("fixture"))?;
         let limits = SignInLimits::default();
         let mut connection = Connection {
             compute: &compute,

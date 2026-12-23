@@ -228,6 +228,10 @@ pub const ROUTING_CHANGES_PATH: &str = "/internal/routing/changes";
 /// Maximum time Compute waits before answering a routing subscription.
 pub const ROUTING_CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Maximum time Compute holds a Mailbox read made with `after_change`, for IMAP IDLE, before it
+/// reads the Mailbox anyway. The same time passes between unprompted reads of a JMAP event stream.
+pub const MAIL_CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// The latest routing revision known to Edge.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RoutingChangeQuery {
