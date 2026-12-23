@@ -23,10 +23,10 @@ use crate::{
         write_mail_account,
     },
     mailbox_tree::{
-        INBOX, MailboxTree, PathRename, TreeMailbox, is_below, list_subscriptions,
-        normalize_mailbox_name, read_subscribed_paths, write_subscription,
+        MailboxTree, NewMailbox, PlaceRefusal, TreeMailbox, insert_mailbox, list_subscriptions,
+        normalize_mailbox_name, read_subscribed_paths, store_place, write_subscription,
     },
-    mailboxes::{decode_nonzero, next_uid_validity},
+    mailboxes::decode_nonzero,
     message_write::{
         MessageInsert, Placement, assign_thread, copy_message, delete_unplaced_messages,
         insert_keywords, insert_message, place_message, reserve_uids,
@@ -104,7 +104,7 @@ impl InstanceDatabases {
         Ok(list_subscriptions(&mut connection, mail_account_id).await?)
     }
 
-    /// Creates a mailbox and any missing superior hierarchical mailboxes.
+    /// Creates a Mailbox at this path, and each missing ancestor, in one atomic write.
     ///
     /// # Errors
     ///
@@ -119,9 +119,6 @@ impl InstanceDatabases {
         let Some(name) = normalize_mailbox_name(name) else {
             return Ok(MailboxMutationOutcome::InvalidName);
         };
-        if name == INBOX {
-            return Ok(MailboxMutationOutcome::CannotCreateInbox);
-        }
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -129,13 +126,16 @@ impl InstanceDatabases {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
                 let tree = MailboxTree::read(connection, mail_account_id).await?;
-                if tree.at_path(&name).is_some() {
-                    return Ok(Some(MailboxMutationOutcome::AlreadyExists));
-                }
-                let mut missing = tree.missing_ancestors(&name);
-                missing.push(name.clone());
+                let mut planned = tree.clone();
+                let created = match planned.create_at(&name) {
+                    Ok(created) => created,
+                    Err(refusal) => {
+                        let inbox = MailboxMutationOutcome::CannotCreateInbox;
+                        return Ok(Some(refused(refusal, inbox)));
+                    }
+                };
                 Ok(
-                    try_create_mailboxes(connection, mail_account_id, &account, &tree, &missing)
+                    try_create_mailboxes(connection, &account, &tree, &planned, &created)
                         .await?
                         .then_some(MailboxMutationOutcome::Ok),
                 )
@@ -159,9 +159,6 @@ impl InstanceDatabases {
         let Some(name) = normalize_mailbox_name(name) else {
             return Ok(MailboxMutationOutcome::NotFound);
         };
-        if name == INBOX {
-            return Ok(MailboxMutationOutcome::CannotDeleteInbox);
-        }
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -172,11 +169,14 @@ impl InstanceDatabases {
                 let Some(mailbox) = tree.at_path(&name) else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                if tree.has_children(mailbox) {
+                if tree.is_inbox(&mailbox.id) {
+                    return Ok(Some(MailboxMutationOutcome::CannotDeleteInbox));
+                }
+                if tree.has_children(&mailbox.id) {
                     return Ok(Some(MailboxMutationOutcome::HasChildren));
                 }
                 Ok(
-                    try_delete_mailbox(connection, mail_account_id, &account, mailbox)
+                    try_delete_mailbox(connection, mail_account_id, &account, mailbox, &name)
                         .await?
                         .then_some(MailboxMutationOutcome::Ok),
                 )
@@ -185,7 +185,10 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Renames a mailbox (and its inferiors), handling `INBOX` per RFC 3501 section 6.3.5.
+    /// Moves a Mailbox to a new path, creating missing ancestors. The Mailboxes below it follow.
+    ///
+    /// Renaming INBOX instead moves its Messages to a new Mailbox, and INBOX and its children stay
+    /// (RFC 3501 section 6.3.5).
     ///
     /// # Errors
     ///
@@ -204,9 +207,6 @@ impl InstanceDatabases {
         let Some(to) = normalize_mailbox_name(to) else {
             return Ok(MailboxMutationOutcome::InvalidName);
         };
-        if to == INBOX {
-            return Ok(MailboxMutationOutcome::CannotRenameToInbox);
-        }
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
             async |connection, counter| {
@@ -214,44 +214,29 @@ impl InstanceDatabases {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
                 let tree = MailboxTree::read(connection, mail_account_id).await?;
-                // A path cannot be stored on a Mailbox that has a parent (#382).
-                let Some(source) = tree
-                    .at_path(&from)
-                    .filter(|source| source.parent_id.is_none())
-                else {
+                let Some(source) = tree.at_path(&from) else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                if tree.at_path(&to).is_some() {
-                    return Ok(Some(MailboxMutationOutcome::AlreadyExists));
-                }
-                let mut missing = tree.missing_ancestors(&to);
-                let renamed = if from == INBOX {
-                    missing.push(to.clone());
-                    try_rename_inbox(
-                        connection,
-                        mail_account_id,
-                        &account,
-                        &tree,
-                        source,
-                        &missing,
-                    )
-                    .await?
+                let source_is_inbox = tree.is_inbox(&source.id);
+                let mut planned = tree.clone();
+                let plan = if source_is_inbox {
+                    planned.create_at(&to)
                 } else {
-                    if is_below(&to, &from) {
-                        return Ok(Some(MailboxMutationOutcome::InvalidName));
+                    planned.move_to(&source.id, &to)
+                };
+                let created = match plan {
+                    Ok(created) => created,
+                    Err(refusal) => {
+                        let inbox = MailboxMutationOutcome::CannotRenameToInbox;
+                        return Ok(Some(refused(refusal, inbox)));
                     }
-                    let Some(renames) = tree.plan_rename(source, &to) else {
-                        return Ok(Some(MailboxMutationOutcome::AlreadyExists));
-                    };
-                    try_rename_branch(
-                        connection,
-                        mail_account_id,
-                        &account,
-                        &tree,
-                        &missing,
-                        &renames,
-                    )
-                    .await?
+                };
+                let renamed = if source_is_inbox {
+                    try_rename_inbox(connection, &account, &tree, &planned, &created, &source.id)
+                        .await?
+                } else {
+                    try_move_mailbox(connection, &account, &tree, &planned, &created, &source.id)
+                        .await?
                 };
                 Ok(renamed.then_some(MailboxMutationOutcome::Ok))
             }
@@ -653,23 +638,32 @@ async fn mailbox_exists(
     .await
 }
 
+/// Says why IMAP cannot put a Mailbox at a path, with `inbox` for a path that means INBOX.
+fn refused(refusal: PlaceRefusal, inbox: MailboxMutationOutcome) -> MailboxMutationOutcome {
+    match refusal {
+        PlaceRefusal::ReservedForInbox => inbox,
+        PlaceRefusal::Taken => MailboxMutationOutcome::AlreadyExists,
+        PlaceRefusal::BelowItself
+        | PlaceRefusal::InboxStays
+        | PlaceRefusal::NameHasDelimiter
+        | PlaceRefusal::ParentNotFound => MailboxMutationOutcome::InvalidName,
+    }
+}
+
 async fn try_create_mailboxes(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     tree: &MailboxTree,
-    names: &[String],
+    planned: &MailboxTree,
+    created: &[MailboxId],
 ) -> Result<bool, sqlx::Error> {
     let written = account
         .counter
         .write(connection, async |transaction, change| {
-            if insert_mailboxes(transaction, mail_account_id, account, names, change)
-                .await?
-                .is_none()
-            {
+            if !insert_planned(transaction, change, account, planned, created).await? {
                 return Ok(Attempt::Conflict);
             }
-            tree.settle_subscriptions(transaction, change, &HashMap::new())
+            tree.settle_subscriptions(transaction, change, planned, &HashMap::new())
                 .await?;
             Ok(Attempt::Commit(()))
         })
@@ -677,53 +671,31 @@ async fn try_create_mailboxes(
     Ok(written.is_some())
 }
 
-/// Inserts Mailboxes with these paths, returning their IDs, or `None` on a conflict.
-///
-/// They start unsubscribed, so the caller settles subscriptions once its write is complete.
-async fn insert_mailboxes(
+/// Stores the Mailboxes a plan created, given topmost first, or returns `false` on a conflict.
+async fn insert_planned(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    account: &AccountState,
-    paths: &[String],
     change: &mut MailAccountChange,
-) -> Result<Option<Vec<String>>, sqlx::Error> {
+    account: &AccountState,
+    planned: &MailboxTree,
+    created: &[MailboxId],
+) -> Result<bool, sqlx::Error> {
     let mut last_uid_validity = account.last_uid_validity;
-    let mut ids = Vec::with_capacity(paths.len());
-    for path in paths {
-        let Some(id) =
-            insert_mailbox(transaction, mail_account_id, path, &mut last_uid_validity).await?
-        else {
-            return Ok(None);
+    for id in created {
+        let mailbox = planned
+            .with_id(&id.to_string())
+            .expect("a plan holds every Mailbox it created");
+        let new = NewMailbox {
+            id: *id,
+            name: &mailbox.name,
+            parent_id: mailbox.parent_id.as_deref(),
+            role: None,
+            sort_order: 0,
         };
-        change.record(DataType::Mailbox, &id, ChangeKind::Created);
-        ids.push(id);
+        if !insert_mailbox(transaction, change, &mut last_uid_validity, &new).await? {
+            return Ok(false);
+        }
     }
-    Ok(Some(ids))
-}
-
-async fn insert_mailbox(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    name: &str,
-    last_uid_validity: &mut i64,
-) -> Result<Option<String>, sqlx::Error> {
-    let uid_validity = next_uid_validity(transaction, mail_account_id, last_uid_validity).await?;
-    let Some(uid_validity) = uid_validity else {
-        return Ok(None);
-    };
-    let mailbox_id = MailboxId::generate().to_string();
-    sqlx::query(
-        "INSERT INTO mailboxes
-             (id, mail_account_id, name, role, is_subscribed, uid_validity, uid_next)
-         VALUES (?, ?, ?, NULL, 0, ?, 1)",
-    )
-    .bind(&mailbox_id)
-    .bind(Text(mail_account_id))
-    .bind(name)
-    .bind(uid_validity)
-    .execute(&mut **transaction)
-    .await?;
-    Ok(Some(mailbox_id))
+    Ok(true)
 }
 
 async fn try_delete_mailbox(
@@ -731,11 +703,12 @@ async fn try_delete_mailbox(
     mail_account_id: &MailAccountId,
     account: &AccountState,
     mailbox: &TreeMailbox,
+    path: &str,
 ) -> Result<bool, sqlx::Error> {
     let written = account
         .counter
         .write(connection, async |transaction, change| {
-            delete_mailbox_rows(transaction, mail_account_id, mailbox, change).await
+            delete_mailbox_rows(transaction, mail_account_id, mailbox, path, change).await
         })
         .await?;
     Ok(written.is_some())
@@ -745,6 +718,7 @@ async fn delete_mailbox_rows(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
     mailbox: &TreeMailbox,
+    path: &str,
     change: &mut MailAccountChange,
 ) -> Result<Attempt<()>, sqlx::Error> {
     let removed = sqlx::query_as::<_, (String, String)>(
@@ -770,47 +744,32 @@ async fn delete_mailbox_rows(
     }
     // RFC 3501 DELETE preserves subscribed names as non-selectable, while
     // ensuring unsubscribed deleted mailboxes leave no stale subscription row.
-    write_subscription(
-        transaction,
-        change,
-        &mailbox.path,
-        None,
-        mailbox.is_subscribed,
-    )
-    .await?;
+    write_subscription(transaction, change, path, None, mailbox.is_subscribed).await?;
     change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Destroyed);
     delete_unplaced_messages(transaction, change, removed).await?;
     Ok(Attempt::Commit(()))
 }
 
-/// Renames a non-INBOX Mailbox and those below it, after creating the missing ancestors.
-async fn try_rename_branch(
+/// Stores the planned place of a Mailbox other than INBOX, after the ancestors created for it.
+async fn try_move_mailbox(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     tree: &MailboxTree,
-    missing_ancestors: &[String],
-    renames: &[PathRename<'_>],
+    planned: &MailboxTree,
+    created: &[MailboxId],
+    source_id: &str,
 ) -> Result<bool, sqlx::Error> {
+    let moved = planned
+        .with_id(source_id)
+        .expect("a move keeps the Mailbox in the plan");
     let written = account
         .counter
         .write(connection, async |transaction, change| {
-            if insert_mailboxes(
-                transaction,
-                mail_account_id,
-                account,
-                missing_ancestors,
-                change,
-            )
-            .await?
-            .is_none()
-            {
+            if !insert_planned(transaction, change, account, planned, created).await? {
                 return Ok(Attempt::Conflict);
             }
-            for rename in renames {
-                rename_one_mailbox(transaction, change, rename).await?;
-            }
-            tree.settle_subscriptions(transaction, change, &HashMap::new())
+            store_place(transaction, change, moved).await?;
+            tree.settle_subscriptions(transaction, change, planned, &HashMap::new())
                 .await?;
             Ok(Attempt::Commit(()))
         })
@@ -818,47 +777,27 @@ async fn try_rename_branch(
     Ok(written.is_some())
 }
 
-async fn rename_one_mailbox(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    change: &mut MailAccountChange,
-    PathRename { mailbox, to }: &PathRename<'_>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE mailboxes SET name = ? WHERE id = ?")
-        .bind(to)
-        .bind(&mailbox.id)
-        .execute(&mut **transaction)
-        .await?;
-    change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Updated);
-    Ok(())
-}
-
+/// Moves INBOX's Messages into the last of the Mailboxes created for it.
 async fn try_rename_inbox(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     tree: &MailboxTree,
-    inbox: &TreeMailbox,
-    missing_targets: &[String],
+    planned: &MailboxTree,
+    created: &[MailboxId],
+    inbox_id: &str,
 ) -> Result<bool, sqlx::Error> {
+    let destination_id = created
+        .last()
+        .expect("the target Mailbox itself is created last")
+        .to_string();
     let written = account
         .counter
         .write(connection, async |transaction, change| {
-            let Some(created) = insert_mailboxes(
-                transaction,
-                mail_account_id,
-                account,
-                missing_targets,
-                change,
-            )
-            .await?
-            else {
+            if !insert_planned(transaction, change, account, planned, created).await? {
                 return Ok(Attempt::Conflict);
-            };
-            let destination_id = created
-                .last()
-                .expect("the target Mailbox itself was missing and is created last");
-            move_all_messages(transaction, change, &inbox.id, destination_id).await?;
-            tree.settle_subscriptions(transaction, change, &HashMap::new())
+            }
+            move_all_messages(transaction, change, inbox_id, &destination_id).await?;
+            tree.settle_subscriptions(transaction, change, planned, &HashMap::new())
                 .await?;
             Ok(Attempt::Commit(()))
         })

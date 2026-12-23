@@ -13,8 +13,7 @@ use crate::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
         write_mail_account,
     },
-    mailbox_tree::MailboxTree,
-    mailboxes::next_uid_validity,
+    mailbox_tree::{MailboxTree, NewMailbox, PlaceRefusal, insert_mailbox, store_place},
     message_write::{
         MessageInsert, Placement, assign_thread, delete_messages, delete_unplaced_messages,
         insert_keywords, insert_message, place_message, reserve_uids,
@@ -508,11 +507,26 @@ fn check_state(if_in_state: Option<u64>, current: i64) -> Result<(), JmapWriteEr
 // Mailbox/set snapshot, planner and commit
 // ============================================================================
 
+impl From<PlaceRefusal> for MailboxSetFailure {
+    fn from(refusal: PlaceRefusal) -> Self {
+        match refusal {
+            PlaceRefusal::InboxStays => Self::Forbidden("INBOX cannot be renamed or moved".into()),
+            PlaceRefusal::ParentNotFound => Self::InvalidParent("parentId not found".into()),
+            PlaceRefusal::BelowItself => Self::InvalidParent("parentId creates a cycle".into()),
+            PlaceRefusal::NameHasDelimiter => {
+                Self::InvalidName("Mailbox name must not contain '/'".into())
+            }
+            PlaceRefusal::ReservedForInbox => {
+                Self::InvalidName("INBOX is reserved at the top level".into())
+            }
+            PlaceRefusal::Taken => Self::DuplicateName,
+        }
+    }
+}
+
+/// What `Mailbox/set` checks of a Mailbox besides its place in the tree.
 #[derive(Clone)]
 struct MailboxState {
-    id: String,
-    name: String,
-    parent_id: Option<String>,
     role: Option<String>,
     has_emails: bool,
 }
@@ -520,11 +534,15 @@ struct MailboxState {
 struct MailboxSnapshot {
     counter: ChangeCounter,
     last_uid_validity: i64,
-    mailboxes: HashMap<String, MailboxState>,
+    states: HashMap<String, MailboxState>,
     tree: MailboxTree,
 }
 
 struct MailboxSetPlan {
+    /// The tree as the planned changes leave it.
+    tree: MailboxTree,
+    /// The states by Mailbox ID, as the planned changes leave them.
+    states: HashMap<String, MailboxState>,
     creates: Vec<CreateMailboxInput>,
     updates: Vec<UpdateMailboxInput>,
     destroys: Vec<String>,
@@ -579,40 +597,32 @@ async fn read_mailbox_snapshot(
             .bind(Text(mail_account_id))
             .fetch_one(&mut *connection)
             .await?;
-    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(
-        "SELECT b.id, b.name, b.parent_id, b.role,
+    let rows = sqlx::query_as::<_, (String, Option<String>, bool)>(
+        "SELECT b.id, b.role,
                 EXISTS (SELECT 1 FROM mailbox_messages mm WHERE mm.mailbox_id = b.id)
          FROM mailboxes b WHERE b.mail_account_id = ?",
     )
     .bind(Text(mail_account_id))
     .fetch_all(&mut *connection)
     .await?;
-    let mut mailboxes = HashMap::with_capacity(rows.len());
-    for (id, name, parent_id, role, has_emails) in rows {
-        mailboxes.insert(
-            id.clone(),
-            MailboxState {
-                id,
-                name,
-                parent_id,
-                role,
-                has_emails,
-            },
-        );
-    }
+    let states = rows
+        .into_iter()
+        .map(|(id, role, has_emails)| (id, MailboxState { role, has_emails }))
+        .collect();
     let tree = MailboxTree::read(connection, mail_account_id).await?;
     Ok(MailboxSnapshot {
         counter,
         last_uid_validity,
-        mailboxes,
+        states,
         tree,
     })
 }
 
 fn plan_mailbox_set(snapshot: &MailboxSnapshot, request: &MailboxSetRequest) -> MailboxSetPlan {
-    let mut state_map = snapshot.mailboxes.clone();
     let mut created_ids: HashMap<String, String> = HashMap::new();
     let mut plan = MailboxSetPlan {
+        tree: snapshot.tree.clone(),
+        states: snapshot.states.clone(),
         creates: Vec::new(),
         updates: Vec::new(),
         destroys: Vec::new(),
@@ -625,31 +635,23 @@ fn plan_mailbox_set(snapshot: &MailboxSnapshot, request: &MailboxSetRequest) -> 
         not_destroyed: Vec::new(),
     };
 
-    plan_mailbox_creates(
-        &mut state_map,
-        &mut created_ids,
-        &request.creates,
-        &mut plan,
-    );
+    plan_mailbox_creates(&mut created_ids, &request.creates, &mut plan);
     let destroy_set: HashSet<&str> = request.destroys.iter().map(String::as_str).collect();
-    plan_mailbox_updates(
-        &mut state_map,
-        &created_ids,
-        &destroy_set,
-        &request.updates,
-        &mut plan,
-    );
-    plan_mailbox_destroys(
-        &mut state_map,
-        &request.destroys,
-        request.on_destroy_remove_emails,
-        &mut plan,
-    );
+    for update in &request.updates {
+        let id = update.id.clone();
+        match plan_mailbox_update(&created_ids, &destroy_set, update, &mut plan) {
+            Ok(()) => {
+                plan.updates.push(update.clone());
+                plan.updated.push(id);
+            }
+            Err(failure) => plan.not_updated.push((id, failure)),
+        }
+    }
+    plan_mailbox_destroys(&request.destroys, &mut plan);
     plan
 }
 
 fn plan_mailbox_creates(
-    state_map: &mut HashMap<String, MailboxState>,
     created_ids: &mut HashMap<String, String>,
     creates: &[CreateMailboxInput],
     plan: &mut MailboxSetPlan,
@@ -662,52 +664,33 @@ fn plan_mailbox_creates(
         let mut next_pending = Vec::new();
         let mut progressed = false;
         for mut item in pending {
-            let parent = resolve_create_parent(
+            let planned = match resolve_create_parent(
                 item.parent_id.as_deref(),
                 &creation_set,
                 created_ids,
                 &failed_creations,
-                state_map,
-            );
-            match parent {
+            ) {
                 CreateParent::Wait => {
                     next_pending.push(item);
                     continue;
                 }
-                CreateParent::Error(failure) => {
-                    failed_creations.insert(item.creation_id.clone());
-                    plan.not_created.push((item.creation_id, failure));
-                    progressed = true;
-                    continue;
-                }
+                CreateParent::Error(failure) => Err(failure),
                 CreateParent::Ready(resolved_parent) => {
                     item.parent_id = resolved_parent;
+                    plan_mailbox_create(&item, plan)
                 }
-            }
-            if let Some(failure) = validate_new_mailbox(
-                state_map,
-                None,
-                &item.name,
-                item.parent_id.as_deref(),
-                item.role.as_deref(),
-            ) {
-                failed_creations.insert(item.creation_id.clone());
-                plan.not_created.push((item.creation_id, failure));
-            } else {
-                state_map.insert(
-                    item.assigned_id.to_string(),
-                    MailboxState {
-                        id: item.assigned_id.to_string(),
-                        name: item.name.clone(),
-                        parent_id: item.parent_id.clone(),
-                        role: item.role.clone(),
-                        has_emails: false,
-                    },
-                );
-                created_ids.insert(item.creation_id.clone(), item.assigned_id.to_string());
-                plan.created
-                    .push((item.creation_id.clone(), item.assigned_id));
-                plan.creates.push(item);
+            };
+            match planned {
+                Ok(()) => {
+                    created_ids.insert(item.creation_id.clone(), item.assigned_id.to_string());
+                    plan.created
+                        .push((item.creation_id.clone(), item.assigned_id));
+                    plan.creates.push(item);
+                }
+                Err(failure) => {
+                    failed_creations.insert(item.creation_id.clone());
+                    plan.not_created.push((item.creation_id, failure));
+                }
             }
             progressed = true;
         }
@@ -725,257 +708,138 @@ fn plan_mailbox_creates(
     }
 }
 
+fn plan_mailbox_create(
+    item: &CreateMailboxInput,
+    plan: &mut MailboxSetPlan,
+) -> Result<(), MailboxSetFailure> {
+    let id = item.assigned_id.to_string();
+    check_role_is_free(&plan.states, &id, item.role.as_deref())?;
+    plan.tree
+        .place(&id, item.parent_id.as_deref(), &item.name)?;
+    plan.states.insert(
+        id,
+        MailboxState {
+            role: item.role.clone(),
+            has_emails: false,
+        },
+    );
+    Ok(())
+}
+
+fn check_role_is_free(
+    states: &HashMap<String, MailboxState>,
+    id: &str,
+    role: Option<&str>,
+) -> Result<(), MailboxSetFailure> {
+    let taken = role.is_some()
+        && states
+            .iter()
+            .any(|(other_id, other)| other_id != id && other.role.as_deref() == role);
+    if taken {
+        Err(MailboxSetFailure::DuplicateRole)
+    } else {
+        Ok(())
+    }
+}
+
 enum CreateParent {
     Ready(Option<String>),
     Wait,
     Error(MailboxSetFailure),
 }
 
+/// Replaces a `#` reference to another creation. The tree checks that the parent exists.
 fn resolve_create_parent(
     parent_id: Option<&str>,
     creation_set: &HashSet<&str>,
     created_ids: &HashMap<String, String>,
     failed_creations: &HashSet<String>,
-    state_map: &HashMap<String, MailboxState>,
 ) -> CreateParent {
-    let Some(parent) = parent_id else {
-        return CreateParent::Ready(None);
+    let Some(creation) = parent_id.and_then(|parent| parent.strip_prefix('#')) else {
+        return CreateParent::Ready(parent_id.map(str::to_owned));
     };
-    if let Some(target_creation) = parent.strip_prefix('#') {
-        if let Some(server_id) = created_ids.get(target_creation) {
-            return CreateParent::Ready(Some(server_id.clone()));
-        }
-        if failed_creations.contains(target_creation) {
-            return CreateParent::Error(MailboxSetFailure::InvalidParent(
-                "parent Mailbox failed to create".into(),
-            ));
-        }
-        if creation_set.contains(target_creation) {
-            return CreateParent::Wait;
-        }
+    if let Some(server_id) = created_ids.get(creation) {
+        return CreateParent::Ready(Some(server_id.clone()));
+    }
+    if failed_creations.contains(creation) {
         return CreateParent::Error(MailboxSetFailure::InvalidParent(
-            "parentId not found".into(),
+            "parent Mailbox failed to create".into(),
         ));
     }
-    if state_map.contains_key(parent) {
-        CreateParent::Ready(Some(parent.to_owned()))
-    } else {
-        CreateParent::Error(MailboxSetFailure::InvalidParent(
-            "parentId not found".into(),
-        ))
+    if creation_set.contains(creation) {
+        return CreateParent::Wait;
     }
+    CreateParent::Error(PlaceRefusal::ParentNotFound.into())
 }
 
-fn plan_mailbox_updates(
-    state_map: &mut HashMap<String, MailboxState>,
+fn plan_mailbox_update(
     created_ids: &HashMap<String, String>,
     destroy_set: &HashSet<&str>,
-    updates: &[UpdateMailboxInput],
-    plan: &mut MailboxSetPlan,
-) {
-    for raw in updates {
-        if destroy_set.contains(raw.id.as_str()) {
-            plan.not_updated
-                .push((raw.id.clone(), MailboxSetFailure::WillDestroy));
-            continue;
-        }
-        let Some(current) = state_map.get(&raw.id).cloned() else {
-            plan.not_updated
-                .push((raw.id.clone(), MailboxSetFailure::NotFound));
-            continue;
-        };
-        let mut update = raw.clone();
-        if let Some(Some(parent)) = &update.parent_id
-            && let Some(creation) = parent.strip_prefix('#')
-        {
-            if let Some(server_id) = created_ids.get(creation) {
-                update.parent_id = Some(Some(server_id.clone()));
-            } else {
-                plan.not_updated.push((
-                    update.id,
-                    MailboxSetFailure::InvalidParent("parentId not found".into()),
-                ));
-                continue;
-            }
-        }
-        if let Some(failure) = validate_mailbox_update(state_map, &current, &update) {
-            plan.not_updated.push((update.id, failure));
-            continue;
-        }
-        let next = MailboxState {
-            id: current.id.clone(),
-            name: update.name.clone().unwrap_or(current.name),
-            parent_id: update.parent_id.clone().unwrap_or(current.parent_id),
-            role: update.role.clone().unwrap_or(current.role),
-            has_emails: current.has_emails,
-        };
-        state_map.insert(next.id.clone(), next);
-        plan.updated.push(update.id.clone());
-        plan.updates.push(update);
-    }
-}
-
-fn validate_mailbox_update(
-    state_map: &HashMap<String, MailboxState>,
-    current: &MailboxState,
     update: &UpdateMailboxInput,
-) -> Option<MailboxSetFailure> {
-    let is_inbox = current.role.as_deref() == Some("inbox");
-    if is_inbox {
-        if update.name.as_deref().is_some_and(|n| n != current.name)
-            || update
-                .parent_id
-                .as_ref()
-                .is_some_and(|p| *p != current.parent_id)
-        {
-            return Some(MailboxSetFailure::Forbidden(
-                "INBOX cannot be renamed or moved".into(),
-            ));
-        }
-        if update.role.as_ref().is_some_and(|r| *r != current.role) {
-            return Some(MailboxSetFailure::CannotModifyInboxRole);
-        }
-    }
-    let next_parent = update.parent_id.as_ref().unwrap_or(&current.parent_id);
-    if let Some(parent) = next_parent {
-        if !state_map.contains_key(parent) {
-            return Some(MailboxSetFailure::InvalidParent(
-                "parentId not found".into(),
-            ));
-        }
-        if creates_parent_cycle(state_map, &current.id, parent) {
-            return Some(MailboxSetFailure::InvalidParent(
-                "parentId creates a cycle".into(),
-            ));
-        }
-    }
-    let next_name = update.name.as_deref().unwrap_or(&current.name);
-    let next_role = update
-        .role
-        .as_ref()
-        .map_or(current.role.as_deref(), Option::as_deref);
-    validate_new_mailbox(
-        state_map,
-        Some(&current.id),
-        next_name,
-        next_parent.as_deref(),
-        next_role,
-    )
-}
-
-fn creates_parent_cycle<'a>(
-    state_map: &'a HashMap<String, MailboxState>,
-    mailbox_id: &str,
-    mut cursor: &'a str,
-) -> bool {
-    let mut visited = HashSet::new();
-    loop {
-        if cursor == mailbox_id {
-            return true;
-        }
-        if !visited.insert(cursor) {
-            return true;
-        }
-        let Some(Some(parent)) = state_map.get(cursor).map(|m| m.parent_id.as_deref()) else {
-            return false;
-        };
-        cursor = parent;
-    }
-}
-
-fn validate_mailbox_name(
-    name: &str,
-    parent_id: Option<&str>,
-    is_inbox: bool,
-) -> Option<MailboxSetFailure> {
-    // IMAP uses '/' as its hierarchy delimiter and reserves top-level INBOX in any case (RFC 8621 section 2).
-    if name.contains('/') {
-        return Some(MailboxSetFailure::InvalidName(
-            "Mailbox name must not contain '/'".into(),
-        ));
-    }
-    if !is_inbox && parent_id.is_none() && name.eq_ignore_ascii_case("INBOX") {
-        return Some(MailboxSetFailure::InvalidName(
-            "INBOX is reserved at the top level".into(),
-        ));
-    }
-    None
-}
-
-fn validate_new_mailbox(
-    state_map: &HashMap<String, MailboxState>,
-    self_id: Option<&str>,
-    name: &str,
-    parent_id: Option<&str>,
-    role: Option<&str>,
-) -> Option<MailboxSetFailure> {
-    let is_inbox = self_id
-        .and_then(|id| state_map.get(id))
-        .is_some_and(|mailbox| mailbox.role.as_deref() == Some("inbox"));
-    if let Some(failure) = validate_mailbox_name(name, parent_id, is_inbox) {
-        return Some(failure);
-    }
-    for other in state_map.values() {
-        if self_id == Some(other.id.as_str()) {
-            continue;
-        }
-        if let Some(role) = role
-            && other.role.as_deref() == Some(role)
-        {
-            return Some(MailboxSetFailure::DuplicateRole);
-        }
-        if other.parent_id.as_deref() == parent_id && other.name == name {
-            return Some(MailboxSetFailure::DuplicateName);
-        }
-    }
-    None
-}
-
-fn plan_mailbox_destroys(
-    state_map: &mut HashMap<String, MailboxState>,
-    destroys: &[String],
-    on_destroy_remove_emails: bool,
     plan: &mut MailboxSetPlan,
-) {
+) -> Result<(), MailboxSetFailure> {
+    if destroy_set.contains(update.id.as_str()) {
+        return Err(MailboxSetFailure::WillDestroy);
+    }
+    let (Some(current), Some(state)) = (
+        plan.tree.with_id(&update.id),
+        plan.states.get(&update.id).cloned(),
+    ) else {
+        return Err(MailboxSetFailure::NotFound);
+    };
+    let name = update.name.clone().unwrap_or_else(|| current.name.clone());
+    let parent_id = match &update.parent_id {
+        None => current.parent_id.clone(),
+        Some(None) => None,
+        Some(Some(parent)) => Some(match parent.strip_prefix('#') {
+            Some(creation) => created_ids
+                .get(creation)
+                .ok_or(PlaceRefusal::ParentNotFound)?
+                .clone(),
+            None => parent.clone(),
+        }),
+    };
+    let role = update.role.clone().unwrap_or_else(|| state.role.clone());
+    if plan.tree.is_inbox(&update.id) && role != state.role {
+        return Err(MailboxSetFailure::CannotModifyInboxRole);
+    }
+    check_role_is_free(&plan.states, &update.id, role.as_deref())?;
+    plan.tree.place(&update.id, parent_id.as_deref(), &name)?;
+    plan.states
+        .insert(update.id.clone(), MailboxState { role, ..state });
+    Ok(())
+}
+
+fn plan_mailbox_destroys(destroys: &[String], plan: &mut MailboxSetPlan) {
     let mut pending = Vec::new();
     let mut seen = HashSet::new();
     for id in destroys {
-        if !seen.insert(id.clone()) {
-            plan.not_destroyed
-                .push((id.clone(), MailboxSetFailure::NotFound));
-            continue;
-        }
-        let Some(current) = state_map.get(id) else {
-            plan.not_destroyed
-                .push((id.clone(), MailboxSetFailure::NotFound));
-            continue;
+        let failure = match plan.states.get(id) {
+            Some(_) if !seen.insert(id) => Some(MailboxSetFailure::NotFound),
+            None => Some(MailboxSetFailure::NotFound),
+            Some(_) if plan.tree.is_inbox(id) => Some(MailboxSetFailure::Forbidden(
+                "INBOX cannot be destroyed".into(),
+            )),
+            Some(state) if state.has_emails && !plan.on_destroy_remove_emails => {
+                Some(MailboxSetFailure::MailboxHasEmail)
+            }
+            Some(_) => None,
         };
-        if current.role.as_deref() == Some("inbox") {
-            plan.not_destroyed.push((
-                id.clone(),
-                MailboxSetFailure::Forbidden("INBOX cannot be destroyed".into()),
-            ));
-            continue;
+        match failure {
+            Some(failure) => plan.not_destroyed.push((id.clone(), failure)),
+            None => pending.push(id.clone()),
         }
-        if current.has_emails && !on_destroy_remove_emails {
-            plan.not_destroyed
-                .push((id.clone(), MailboxSetFailure::MailboxHasEmail));
-            continue;
-        }
-        pending.push(id.clone());
     }
 
     loop {
         let mut next_pending = Vec::new();
         let mut progressed = false;
         for id in pending {
-            let has_child = state_map
-                .values()
-                .any(|mailbox| mailbox.parent_id.as_deref() == Some(id.as_str()));
-            if has_child {
+            if plan.tree.has_children(&id) {
                 next_pending.push(id);
             } else {
-                state_map.remove(&id);
+                plan.tree.remove(&id);
+                plan.states.remove(&id);
                 plan.destroyed.push(id.clone());
                 plan.destroys.push(id);
                 progressed = true;
@@ -1003,18 +867,12 @@ async fn commit_mailbox_set(
         .counter
         .write(connection, async |transaction, changes| {
             let mut last_uid_validity = snapshot.last_uid_validity;
-            if !apply_mailbox_creates(
-                transaction,
-                mail_account_id,
-                &plan.creates,
-                &mut last_uid_validity,
-                changes,
-            )
-            .await?
+            if !apply_mailbox_creates(transaction, &plan.creates, &mut last_uid_validity, changes)
+                .await?
             {
                 return Ok(Attempt::Conflict);
             }
-            apply_mailbox_updates(transaction, mail_account_id, &plan.updates, changes).await?;
+            apply_mailbox_updates(transaction, mail_account_id, plan, changes).await?;
             apply_mailbox_destroys(
                 transaction,
                 mail_account_id,
@@ -1025,7 +883,12 @@ async fn commit_mailbox_set(
             .await?;
             snapshot
                 .tree
-                .settle_subscriptions(transaction, changes, &plan.requested_subscriptions())
+                .settle_subscriptions(
+                    transaction,
+                    changes,
+                    &plan.tree,
+                    &plan.requested_subscriptions(),
+                )
                 .await?;
             Ok(Attempt::Commit(MailboxSetResult {
                 old_state: counter_u64(snapshot.counter.value())?,
@@ -1043,36 +906,21 @@ async fn commit_mailbox_set(
 
 async fn apply_mailbox_creates(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
     creates: &[CreateMailboxInput],
     last_uid_validity: &mut i64,
     changes: &mut MailAccountChange,
 ) -> Result<bool, sqlx::Error> {
     for create in creates {
-        let Some(uid_validity) =
-            next_uid_validity(transaction, mail_account_id, last_uid_validity).await?
-        else {
-            return Ok(false);
+        let new = NewMailbox {
+            id: create.assigned_id,
+            name: &create.name,
+            parent_id: create.parent_id.as_deref(),
+            role: create.role.as_deref(),
+            sort_order: create.sort_order,
         };
-        sqlx::query(
-            "INSERT INTO mailboxes
-                 (id, mail_account_id, name, parent_id, role, sort_order, is_subscribed, uid_validity)
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
-        )
-        .bind(Text(create.assigned_id))
-        .bind(Text(mail_account_id))
-        .bind(&create.name)
-        .bind(create.parent_id.as_deref())
-        .bind(create.role.as_deref())
-        .bind(create.sort_order)
-        .bind(uid_validity)
-        .execute(&mut **transaction)
-        .await?;
-        changes.record(
-            DataType::Mailbox,
-            create.assigned_id.to_string(),
-            ChangeKind::Created,
-        );
+        if !insert_mailbox(transaction, changes, last_uid_validity, &new).await? {
+            return Ok(false);
+        }
     }
     Ok(true)
 }
@@ -1080,37 +928,23 @@ async fn apply_mailbox_creates(
 async fn apply_mailbox_updates(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    updates: &[UpdateMailboxInput],
+    plan: &MailboxSetPlan,
     changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
-    for update in updates {
-        apply_one_mailbox_update(transaction, mail_account_id, update, changes).await?;
+    for update in &plan.updates {
+        if let Some(mailbox) = plan.tree.with_id(&update.id) {
+            store_place(transaction, changes, mailbox).await?;
+        }
+        apply_mailbox_role_and_order(transaction, mail_account_id, update).await?;
     }
     Ok(())
 }
 
-async fn apply_one_mailbox_update(
+async fn apply_mailbox_role_and_order(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
     update: &UpdateMailboxInput,
-    changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
-    if let Some(name) = &update.name {
-        sqlx::query("UPDATE mailboxes SET name = ? WHERE id = ? AND mail_account_id = ?")
-            .bind(name)
-            .bind(&update.id)
-            .bind(Text(mail_account_id))
-            .execute(&mut **transaction)
-            .await?;
-    }
-    if let Some(parent_id) = &update.parent_id {
-        sqlx::query("UPDATE mailboxes SET parent_id = ? WHERE id = ? AND mail_account_id = ?")
-            .bind(parent_id.as_deref())
-            .bind(&update.id)
-            .bind(Text(mail_account_id))
-            .execute(&mut **transaction)
-            .await?;
-    }
     if let Some(role) = &update.role {
         sqlx::query("UPDATE mailboxes SET role = ? WHERE id = ? AND mail_account_id = ?")
             .bind(role.as_deref())
@@ -1127,7 +961,6 @@ async fn apply_one_mailbox_update(
             .execute(&mut **transaction)
             .await?;
     }
-    changes.record(DataType::Mailbox, update.id.clone(), ChangeKind::Updated);
     Ok(())
 }
 
