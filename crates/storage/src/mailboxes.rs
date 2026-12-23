@@ -9,7 +9,7 @@ use haku_core::{
 use haku_id::{InstanceId, MailAccountId, MailboxId};
 use sqlx::types::Text;
 
-use crate::{InstanceDatabases, MessageObjectKey};
+use crate::{InstanceDatabases, MessageObjectKey, mailbox_tree::MailboxTree};
 
 /// A mailbox could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -17,7 +17,7 @@ use crate::{InstanceDatabases, MessageObjectKey};
 pub struct ReadMailboxError(#[from] sqlx::Error);
 
 impl InstanceDatabases {
-    /// Returns the names of the mail account's mailboxes, INBOX first.
+    /// Returns the paths of the mail account's mailboxes, INBOX first and then in order.
     ///
     /// # Errors
     ///
@@ -28,17 +28,12 @@ impl InstanceDatabases {
         mail_account_id: &MailAccountId,
     ) -> Result<Vec<String>, ReadMailboxError> {
         let mut connection = self.open(instance_id).await?;
-        let names = sqlx::query_scalar::<_, String>(
-            "SELECT name FROM mailboxes WHERE mail_account_id = ?
-             ORDER BY role IS NOT 'inbox', name",
-        )
-        .bind(Text(mail_account_id))
-        .fetch_all(&mut connection)
-        .await?;
-        Ok(names)
+        Ok(MailboxTree::read(&mut connection, mail_account_id)
+            .await?
+            .into_paths())
     }
 
-    /// Returns the mailbox with this name and its messages, read in one transaction.
+    /// Returns the mailbox at this full path and its messages, read in one transaction.
     ///
     /// # Errors
     ///
@@ -47,25 +42,22 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        name: &str,
+        path: &str,
     ) -> Result<Option<MailboxContents>, ReadMailboxError> {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = sqlx::Connection::begin(&mut connection).await?;
-        let Some((Text(id), uid_validity, uid_next, change_counter)) =
-            sqlx::query_as::<_, (Text<MailboxId>, i64, i64, i64)>(
-                "SELECT b.id, b.uid_validity, b.uid_next, a.change_counter
-             FROM mailboxes b JOIN mail_accounts a ON a.id = b.mail_account_id
-             WHERE b.mail_account_id = ? AND b.name = ?",
-            )
-            .bind(Text(mail_account_id))
-            .bind(name)
-            .fetch_optional(&mut *transaction)
-            .await?
-        else {
+        let change_counter =
+            sqlx::query_scalar::<_, i64>("SELECT change_counter FROM mail_accounts WHERE id = ?")
+                .bind(Text(mail_account_id))
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let tree = MailboxTree::read(&mut transaction, mail_account_id).await?;
+        let (Some(change_counter), Some(mailbox)) = (change_counter, tree.at_path(path)) else {
             return Ok(None);
         };
-        let uid_validity = decode_nonzero(uid_validity)?.into();
-        let uid_next = decode_nonzero(uid_next)?.into();
+        let id: MailboxId = mailbox.id.parse().map_err(|_id_error| invalid())?;
+        let uid_validity = decode_nonzero(mailbox.uid_validity)?.into();
+        let uid_next = decode_nonzero(mailbox.uid_next)?.into();
         let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool, Option<Vec<u8>>, Option<Vec<u8>>)>(
             "SELECT mm.message_id, mm.uid, m.size, m.received_at, mm.deleted != 0, m.imap_envelope, m.imap_body_structure
              FROM mailbox_messages mm JOIN messages m ON m.id = mm.message_id

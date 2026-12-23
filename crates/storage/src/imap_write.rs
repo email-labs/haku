@@ -22,6 +22,7 @@ use crate::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
         write_mail_account,
     },
+    mailbox_tree::{INBOX, MailboxTree, PathRename, TreeMailbox, is_below, normalize_mailbox_name},
     mailboxes::{decode_nonzero, next_uid_validity},
     message_write::{
         MessageInsert, Placement, assign_thread, copy_message, delete_unplaced_messages,
@@ -29,12 +30,6 @@ use crate::{
     },
     storage_quota_charge::{StorageAddition, charge},
 };
-
-/// Hierarchy delimiter in Haku mailbox names (RFC 3501 section 6.3.8).
-const MAILBOX_DELIMITER: char = '/';
-
-/// Maximum length of a mailbox name in octets, matching JMAP `maxSizeMailboxName`.
-const MAX_MAILBOX_NAME_BYTES: usize = 255;
 
 /// A mailbox write could not be completed.
 #[derive(Debug, thiserror::Error)]
@@ -89,38 +84,6 @@ pub struct SearchResult {
     pub found: bool,
     /// Matching UIDs in ascending UID order.
     pub uids: Vec<Uid>,
-}
-
-/// Normalizes an IMAP mailbox name (`INBOX` prefix uppercase, single trailing `/` removed)
-/// and checks structural validity.
-#[must_use]
-pub fn normalize_mailbox_name(raw: &str) -> Option<String> {
-    let trimmed = raw.strip_suffix(MAILBOX_DELIMITER).unwrap_or(raw);
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_MAILBOX_NAME_BYTES
-        || trimmed.starts_with(MAILBOX_DELIMITER)
-        || trimmed.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    {
-        return None;
-    }
-    let mut segments = trimmed.split(MAILBOX_DELIMITER);
-    let first = segments.next()?;
-    if first.is_empty() || segments.clone().any(str::is_empty) {
-        return None;
-    }
-    let mut normalized = if first.eq_ignore_ascii_case("INBOX") {
-        String::from("INBOX")
-    } else {
-        first.to_owned()
-    };
-    for segment in segments {
-        normalized.push(MAILBOX_DELIMITER);
-        normalized.push_str(segment);
-    }
-    if normalized.len() > MAX_MAILBOX_NAME_BYTES {
-        return None;
-    }
-    Some(normalized)
 }
 
 impl InstanceDatabases {
@@ -178,7 +141,7 @@ impl InstanceDatabases {
         let Some(name) = normalize_mailbox_name(name) else {
             return Ok(MailboxMutationOutcome::InvalidName);
         };
-        if name == "INBOX" {
+        if name == INBOX {
             return Ok(MailboxMutationOutcome::CannotCreateInbox);
         }
         let mut connection = self.open(instance_id).await?;
@@ -187,14 +150,12 @@ impl InstanceDatabases {
                 let Some(account) = read_account_state(connection, counter).await? else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                let existing = existing_mailbox_names(connection, mail_account_id).await?;
-                if existing.contains(&name) {
+                let tree = MailboxTree::read(connection, mail_account_id).await?;
+                if tree.at_path(&name).is_some() {
                     return Ok(Some(MailboxMutationOutcome::AlreadyExists));
                 }
-                let missing: Vec<String> = mailbox_ancestors(&name)
-                    .into_iter()
-                    .filter(|ancestor| !existing.contains(ancestor))
-                    .collect();
+                let mut missing = tree.missing_ancestors(&name);
+                missing.push(name.clone());
                 Ok(
                     try_create_mailboxes(connection, mail_account_id, &account, &missing)
                         .await?
@@ -220,7 +181,7 @@ impl InstanceDatabases {
         let Some(name) = normalize_mailbox_name(name) else {
             return Ok(MailboxMutationOutcome::NotFound);
         };
-        if name == "INBOX" {
+        if name == INBOX {
             return Ok(MailboxMutationOutcome::CannotDeleteInbox);
         }
         let mut connection = self.open(instance_id).await?;
@@ -229,16 +190,12 @@ impl InstanceDatabases {
                 let Some(account) = read_account_state(connection, counter).await? else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                let Some(mailbox) =
-                    read_mailbox_by_name(connection, mail_account_id, &name).await?
-                else {
+                let tree = MailboxTree::read(connection, mail_account_id).await?;
+                let Some(mailbox) = tree.at_path(&name) else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                if mailbox.role.as_deref() == Some("inbox") {
-                    return Ok(Some(MailboxMutationOutcome::CannotDeleteInbox));
-                }
                 Ok(
-                    try_delete_mailbox(connection, mail_account_id, &account, &mailbox)
+                    try_delete_mailbox(connection, mail_account_id, &account, mailbox)
                         .await?
                         .then_some(MailboxMutationOutcome::Ok),
                 )
@@ -266,7 +223,7 @@ impl InstanceDatabases {
         let Some(to) = normalize_mailbox_name(to) else {
             return Ok(MailboxMutationOutcome::InvalidName);
         };
-        if to == "INBOX" {
+        if to == INBOX {
             return Ok(MailboxMutationOutcome::CannotRenameToInbox);
         }
         let mut connection = self.open(instance_id).await?;
@@ -275,26 +232,33 @@ impl InstanceDatabases {
                 let Some(account) = read_account_state(connection, counter).await? else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                let Some(source) = read_mailbox_by_name(connection, mail_account_id, &from).await?
+                let tree = MailboxTree::read(connection, mail_account_id).await?;
+                // A path cannot be stored on a Mailbox that has a parent (#382).
+                let Some(source) = tree
+                    .at_path(&from)
+                    .filter(|source| source.parent_id.is_none())
                 else {
                     return Ok(Some(MailboxMutationOutcome::NotFound));
                 };
-                let existing = existing_mailbox_names(connection, mail_account_id).await?;
-                if existing.contains(&to) {
+                if tree.at_path(&to).is_some() {
                     return Ok(Some(MailboxMutationOutcome::AlreadyExists));
                 }
-                if from != "INBOX" && is_child_of(&to, &from) {
-                    return Ok(Some(MailboxMutationOutcome::InvalidName));
-                }
-                Ok(try_rename_mailbox(
-                    connection,
-                    mail_account_id,
-                    &account,
-                    &source,
-                    &to,
-                    &existing,
-                )
-                .await?)
+                let mut missing = tree.missing_ancestors(&to);
+                let renamed = if from == INBOX {
+                    missing.push(to.clone());
+                    try_rename_inbox(connection, mail_account_id, &account, source, &missing)
+                        .await?
+                } else {
+                    if is_below(&to, &from) {
+                        return Ok(Some(MailboxMutationOutcome::InvalidName));
+                    }
+                    let Some(renames) = tree.plan_rename(source, &to) else {
+                        return Ok(Some(MailboxMutationOutcome::AlreadyExists));
+                    };
+                    try_rename_branch(connection, mail_account_id, &account, &missing, &renames)
+                        .await?
+                };
+                Ok(renamed.then_some(MailboxMutationOutcome::Ok))
             }
         })
         .await
@@ -369,9 +333,7 @@ impl InstanceDatabases {
                         false,
                     )));
                 };
-                let Some(_mailbox) =
-                    read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
-                else {
+                if !mailbox_exists(connection, mail_account_id, mailbox_id).await? {
                     return Ok(Some((
                         StoreFlagsOutcome {
                             found: false,
@@ -380,7 +342,7 @@ impl InstanceDatabases {
                         },
                         false,
                     )));
-                };
+                }
                 Ok(try_store_flags(
                     connection,
                     &account,
@@ -494,22 +456,19 @@ impl InstanceDatabases {
                 let Some(account) = read_account_state(connection, counter).await? else {
                     return Ok(Some(TransferOutcome::SourceNotFound));
                 };
-                let Some(source) =
-                    read_mailbox_by_id(connection, mail_account_id, source_mailbox_id).await?
-                else {
+                let tree = MailboxTree::read(connection, mail_account_id).await?;
+                let Some(source) = tree.with_id(source_mailbox_id) else {
                     return Ok(Some(TransferOutcome::SourceNotFound));
                 };
-                let Some(destination) =
-                    read_mailbox_by_name(connection, mail_account_id, &destination_name).await?
-                else {
+                let Some(destination) = tree.at_path(&destination_name) else {
                     return Ok(Some(TransferOutcome::DestinationNotFound));
                 };
                 Ok(try_transfer_messages(
                     connection,
                     mail_account_id,
                     &account,
-                    &source,
-                    &destination,
+                    source,
+                    destination,
                     uids,
                     fallback_message_ids,
                     mode,
@@ -544,15 +503,13 @@ impl InstanceDatabases {
                         expunged_uids: Vec::new(),
                     }));
                 };
-                let Some(_mailbox) =
-                    read_mailbox_by_id(connection, mail_account_id, mailbox_id).await?
-                else {
+                if !mailbox_exists(connection, mail_account_id, mailbox_id).await? {
                     return Ok(Some(ExpungeOutcome {
                         found: false,
                         change_counter: account.change_counter_u64()?,
                         expunged_uids: Vec::new(),
                     }));
-                };
+                }
                 Ok(try_expunge_mailbox(connection, &account, mailbox_id, uids).await?)
             }
         })
@@ -586,9 +543,8 @@ impl InstanceDatabases {
                 let Some(account) = read_account_state(connection, counter).await? else {
                     return Ok(Some(AppendOutcome::MailboxNotFound));
                 };
-                let Some(mailbox) =
-                    read_mailbox_by_name(connection, mail_account_id, &mailbox_name).await?
-                else {
+                let tree = MailboxTree::read(connection, mail_account_id).await?;
+                let Some(mailbox) = tree.at_path(&mailbox_name) else {
                     return Ok(Some(AppendOutcome::MailboxNotFound));
                 };
                 let thread_id =
@@ -597,7 +553,7 @@ impl InstanceDatabases {
                     connection,
                     mail_account_id,
                     &account,
-                    &mailbox,
+                    mailbox,
                     thread_id,
                     message,
                     storage_limits,
@@ -624,14 +580,12 @@ impl InstanceDatabases {
         let mailbox_id = &mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin().await?;
-        let Some(_mailbox) =
-            read_mailbox_by_id(&mut transaction, mail_account_id, mailbox_id).await?
-        else {
+        if !mailbox_exists(&mut transaction, mail_account_id, mailbox_id).await? {
             return Ok(SearchResult {
                 found: false,
                 uids: Vec::new(),
             });
-        };
+        }
         let mut sql = String::from(
             "SELECT mm.uid FROM mailbox_messages mm
              JOIN messages m ON m.id = mm.message_id
@@ -671,15 +625,6 @@ impl AccountState {
     }
 }
 
-struct MailboxRowInfo {
-    id: String,
-    name: String,
-    role: Option<String>,
-    uid_validity: i64,
-    uid_next: i64,
-    is_subscribed: bool,
-}
-
 /// Reads what IMAP writes need of the Mail Account after its Change Counter, which guards both.
 async fn read_account_state(
     connection: &mut SqliteConnection,
@@ -699,86 +644,18 @@ async fn read_account_state(
     }))
 }
 
-async fn read_mailbox_by_name(
-    connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
-    name: &str,
-) -> Result<Option<MailboxRowInfo>, sqlx::Error> {
-    read_mailbox(
-        connection,
-        "SELECT id, name, role, uid_validity, uid_next, is_subscribed != 0 FROM mailboxes
-         WHERE mail_account_id = ? AND name = ?",
-        mail_account_id,
-        name,
-    )
-    .await
-}
-
-async fn read_mailbox_by_id(
+async fn mailbox_exists(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     mailbox_id: &str,
-) -> Result<Option<MailboxRowInfo>, sqlx::Error> {
-    read_mailbox(
-        connection,
-        "SELECT id, name, role, uid_validity, uid_next, is_subscribed != 0 FROM mailboxes
-         WHERE mail_account_id = ? AND id = ?",
-        mail_account_id,
-        mailbox_id,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM mailboxes WHERE mail_account_id = ? AND id = ?)",
     )
+    .bind(Text(mail_account_id))
+    .bind(mailbox_id)
+    .fetch_one(connection)
     .await
-}
-
-async fn read_mailbox(
-    connection: &mut SqliteConnection,
-    sql: &'static str,
-    mail_account_id: &MailAccountId,
-    key: &str,
-) -> Result<Option<MailboxRowInfo>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (String, String, Option<String>, i64, i64, bool)>(sql)
-        .bind(Text(mail_account_id))
-        .bind(key)
-        .fetch_optional(connection)
-        .await?;
-    Ok(row.map(
-        |(id, name, role, uid_validity, uid_next, is_subscribed)| MailboxRowInfo {
-            id,
-            name,
-            role,
-            uid_validity,
-            uid_next,
-            is_subscribed,
-        },
-    ))
-}
-
-async fn existing_mailbox_names(
-    connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
-) -> Result<HashSet<String>, sqlx::Error> {
-    let names =
-        sqlx::query_scalar::<_, String>("SELECT name FROM mailboxes WHERE mail_account_id = ?")
-            .bind(Text(mail_account_id))
-            .fetch_all(connection)
-            .await?;
-    Ok(names.into_iter().collect())
-}
-
-fn mailbox_ancestors(name: &str) -> Vec<String> {
-    let mut ancestors = Vec::new();
-    for (index, ch) in name.char_indices() {
-        if ch == MAILBOX_DELIMITER {
-            ancestors.push(name[..index].to_owned());
-        }
-    }
-    ancestors.push(name.to_owned());
-    ancestors
-}
-
-fn is_child_of(candidate: &str, parent: &str) -> bool {
-    candidate
-        .strip_prefix(parent)
-        .is_some_and(|rest| rest.starts_with(MAILBOX_DELIMITER))
 }
 
 async fn try_create_mailboxes(
@@ -790,20 +667,38 @@ async fn try_create_mailboxes(
     let written = account
         .counter
         .write(connection, async |transaction, change| {
-            let mut last_uid_validity = account.last_uid_validity;
-            for name in names {
-                let Some(mailbox_id) =
-                    insert_mailbox(transaction, mail_account_id, name, &mut last_uid_validity)
-                        .await?
-                else {
-                    return Ok(Attempt::Conflict);
-                };
-                change.record(DataType::Mailbox, mailbox_id, ChangeKind::Created);
-            }
-            Ok(Attempt::Commit(()))
+            Ok(
+                match insert_mailboxes(transaction, mail_account_id, account, names, change).await?
+                {
+                    Some(_) => Attempt::Commit(()),
+                    None => Attempt::Conflict,
+                },
+            )
         })
         .await?;
     Ok(written.is_some())
+}
+
+/// Inserts Mailboxes with these paths, returning their IDs, or `None` on a conflict.
+async fn insert_mailboxes(
+    transaction: &mut Transaction<'_, sqlx::Sqlite>,
+    mail_account_id: &MailAccountId,
+    account: &AccountState,
+    paths: &[String],
+    change: &mut MailAccountChange,
+) -> Result<Option<Vec<String>>, sqlx::Error> {
+    let mut last_uid_validity = account.last_uid_validity;
+    let mut ids = Vec::with_capacity(paths.len());
+    for path in paths {
+        let Some(id) =
+            insert_mailbox(transaction, mail_account_id, path, &mut last_uid_validity).await?
+        else {
+            return Ok(None);
+        };
+        change.record(DataType::Mailbox, &id, ChangeKind::Created);
+        ids.push(id);
+    }
+    Ok(Some(ids))
 }
 
 async fn insert_mailbox(
@@ -853,7 +748,7 @@ async fn try_delete_mailbox(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     account: &AccountState,
-    mailbox: &MailboxRowInfo,
+    mailbox: &TreeMailbox,
 ) -> Result<bool, sqlx::Error> {
     let written = account
         .counter
@@ -867,7 +762,7 @@ async fn try_delete_mailbox(
 async fn delete_mailbox_rows(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
-    mailbox: &MailboxRowInfo,
+    mailbox: &TreeMailbox,
     change: &mut MailAccountChange,
 ) -> Result<Attempt<()>, sqlx::Error> {
     let removed = sqlx::query_as::<_, (String, String)>(
@@ -896,7 +791,7 @@ async fn delete_mailbox_rows(
     set_subscription_row(
         transaction,
         mail_account_id,
-        &mailbox.name,
+        &mailbox.path,
         mailbox.is_subscribed,
     )
     .await?;
@@ -905,177 +800,112 @@ async fn delete_mailbox_rows(
     Ok(Attempt::Commit(()))
 }
 
-async fn try_rename_mailbox(
+/// Renames a non-INBOX Mailbox and those below it, after creating the missing ancestors.
+async fn try_rename_branch(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     account: &AccountState,
-    source: &MailboxRowInfo,
-    to: &str,
-    existing: &HashSet<String>,
-) -> Result<Option<MailboxMutationOutcome>, sqlx::Error> {
-    account
+    missing_ancestors: &[String],
+    renames: &[PathRename<'_>],
+) -> Result<bool, sqlx::Error> {
+    let written = account
         .counter
         .write(connection, async |transaction, change| {
-            let mut last_uid_validity = account.last_uid_validity;
-            let ancestors: Vec<String> = mailbox_ancestors(to)
-                .into_iter()
-                .filter(|ancestor| !existing.contains(ancestor))
-                .collect();
-            let outcome = if source.name == "INBOX" {
-                rename_inbox(
-                    transaction,
-                    mail_account_id,
-                    change,
-                    source,
-                    &ancestors,
-                    &mut last_uid_validity,
-                )
-                .await?
-                .then_some(MailboxMutationOutcome::Ok)
-            } else {
-                rename_regular_mailbox(
-                    transaction,
-                    mail_account_id,
-                    change,
-                    source,
-                    to,
-                    existing,
-                    &ancestors,
-                    &mut last_uid_validity,
-                )
-                .await?
-            };
-            Ok(match outcome {
-                None => Attempt::Conflict,
-                Some(MailboxMutationOutcome::Ok) => Attempt::Commit(MailboxMutationOutcome::Ok),
-                Some(outcome) => Attempt::Abandon(outcome),
-            })
+            if insert_mailboxes(
+                transaction,
+                mail_account_id,
+                account,
+                missing_ancestors,
+                change,
+            )
+            .await?
+            .is_none()
+            {
+                return Ok(Attempt::Conflict);
+            }
+            for rename in renames {
+                rename_one_mailbox(transaction, mail_account_id, change, rename).await?;
+            }
+            Ok(Attempt::Commit(()))
         })
-        .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renames one non-INBOX mailbox and its inferiors in one transaction"
-)]
-async fn rename_regular_mailbox(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    change: &mut MailAccountChange,
-    source: &MailboxRowInfo,
-    to: &str,
-    existing: &HashSet<String>,
-    ancestors: &[String],
-    last_uid_validity: &mut i64,
-) -> Result<Option<MailboxMutationOutcome>, sqlx::Error> {
-    let children = read_child_mailboxes(transaction, mail_account_id, &source.name).await?;
-    let prefix_len = source.name.len();
-    let renames: Vec<(String, String, String, bool)> = children
-        .into_iter()
-        .map(|(id, name, is_subscribed)| {
-            let new_name = format!("{to}{}", &name[prefix_len..]);
-            (id, name, new_name, is_subscribed)
-        })
-        .collect();
-    if renames
-        .iter()
-        .any(|(_, _, target, _)| existing.contains(target))
-    {
-        return Ok(Some(MailboxMutationOutcome::AlreadyExists));
-    }
-    // Superior hierarchical mailboxes are created excluding `to` itself, which receives `source`.
-    for parent in ancestors.iter().filter(|ancestor| ancestor.as_str() != to) {
-        let Some(parent_id) =
-            insert_mailbox(transaction, mail_account_id, parent, last_uid_validity).await?
-        else {
-            return Ok(None);
-        };
-        change.record(DataType::Mailbox, &parent_id, ChangeKind::Created);
-    }
-    rename_one_mailbox(
-        transaction,
-        mail_account_id,
-        change,
-        &source.id,
-        &source.name,
-        to,
-        source.is_subscribed,
-    )
-    .await?;
-    for (child_id, old_name, new_name, was_subscribed) in &renames {
-        rename_one_mailbox(
-            transaction,
-            mail_account_id,
-            change,
-            child_id,
-            old_name,
-            new_name,
-            *was_subscribed,
-        )
         .await?;
-    }
-    Ok(Some(MailboxMutationOutcome::Ok))
+    Ok(written.is_some())
 }
 
 async fn rename_one_mailbox(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
     change: &mut MailAccountChange,
-    mailbox_id: &str,
-    old_name: &str,
-    new_name: &str,
-    was_subscribed: bool,
+    PathRename { mailbox, to }: &PathRename<'_>,
 ) -> Result<(), sqlx::Error> {
-    let target_subscribed = is_name_subscribed(transaction, mail_account_id, new_name).await?;
-    let is_subscribed = was_subscribed || target_subscribed;
+    let target_subscribed = is_name_subscribed(transaction, mail_account_id, to).await?;
     sqlx::query("UPDATE mailboxes SET name = ?, is_subscribed = ? WHERE id = ?")
-        .bind(new_name)
-        .bind(i64::from(is_subscribed))
-        .bind(mailbox_id)
+        .bind(to)
+        .bind(i64::from(mailbox.is_subscribed || target_subscribed))
+        .bind(&mailbox.id)
         .execute(&mut **transaction)
         .await?;
-    if was_subscribed {
-        set_subscription_row(transaction, mail_account_id, old_name, false).await?;
-        set_subscription_row(transaction, mail_account_id, new_name, true).await?;
+    if mailbox.is_subscribed {
+        set_subscription_row(transaction, mail_account_id, &mailbox.path, false).await?;
+        set_subscription_row(transaction, mail_account_id, to, true).await?;
     }
-    change.record(DataType::Mailbox, mailbox_id, ChangeKind::Updated);
+    change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Updated);
     Ok(())
 }
 
-async fn rename_inbox(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
+async fn try_rename_inbox(
+    connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
-    change: &mut MailAccountChange,
-    inbox: &MailboxRowInfo,
+    account: &AccountState,
+    inbox: &TreeMailbox,
     missing_targets: &[String],
-    last_uid_validity: &mut i64,
 ) -> Result<bool, sqlx::Error> {
-    let mut destination_id = None;
-    for target in missing_targets {
-        let Some(id) =
-            insert_mailbox(transaction, mail_account_id, target, last_uid_validity).await?
-        else {
-            return Ok(false);
-        };
-        change.record(DataType::Mailbox, &id, ChangeKind::Created);
-        destination_id = Some(id);
-    }
-    let destination_id = destination_id.expect("target mailbox itself was absent and inserted");
+    let written = account
+        .counter
+        .write(connection, async |transaction, change| {
+            let Some(created) = insert_mailboxes(
+                transaction,
+                mail_account_id,
+                account,
+                missing_targets,
+                change,
+            )
+            .await?
+            else {
+                return Ok(Attempt::Conflict);
+            };
+            let destination_id = created
+                .last()
+                .expect("the target Mailbox itself was missing and is created last");
+            move_all_messages(transaction, change, &inbox.id, destination_id).await?;
+            Ok(Attempt::Commit(()))
+        })
+        .await?;
+    Ok(written.is_some())
+}
+
+/// Moves every Message out of INBOX into a Mailbox just created, numbering UIDs from one.
+async fn move_all_messages(
+    transaction: &mut Transaction<'_, sqlx::Sqlite>,
+    change: &mut MailAccountChange,
+    inbox_id: &str,
+    destination_id: &str,
+) -> Result<(), sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT message_id, deleted != 0 FROM mailbox_messages
          WHERE mailbox_id = ? ORDER BY uid",
     )
-    .bind(&inbox.id)
+    .bind(inbox_id)
     .fetch_all(&mut **transaction)
     .await?;
     sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ?")
-        .bind(&inbox.id)
+        .bind(inbox_id)
         .execute(&mut **transaction)
         .await?;
     for (index, (message_id, deleted)) in rows.iter().enumerate() {
         let uid = i64::try_from(index + 1).expect("UID count fits in i64");
         let placement = Placement {
-            mailbox_id: &destination_id,
+            mailbox_id: destination_id,
             uid,
             deleted: *deleted,
         };
@@ -1085,28 +915,11 @@ async fn rename_inbox(
     let next_uid = i64::try_from(rows.len() + 1).expect("UID count fits in i64");
     sqlx::query("UPDATE mailboxes SET uid_next = ? WHERE id = ?")
         .bind(next_uid)
-        .bind(&destination_id)
+        .bind(destination_id)
         .execute(&mut **transaction)
         .await?;
-    change.record(DataType::Mailbox, &inbox.id, ChangeKind::Counts);
-    Ok(true)
-}
-
-async fn read_child_mailboxes(
-    transaction: &mut Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    parent_name: &str,
-) -> Result<Vec<(String, String, bool)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, String, bool)>(
-        "SELECT id, name, is_subscribed != 0 FROM mailboxes WHERE mail_account_id = ? ORDER BY name",
-    )
-    .bind(Text(mail_account_id))
-    .fetch_all(&mut **transaction)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|(_, name, _)| is_child_of(name, parent_name))
-        .collect())
+    change.record(DataType::Mailbox, inbox_id, ChangeKind::Counts);
+    Ok(())
 }
 
 async fn set_subscription_row(
@@ -1385,8 +1198,8 @@ async fn try_transfer_messages(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     account: &AccountState,
-    source: &MailboxRowInfo,
-    destination: &MailboxRowInfo,
+    source: &TreeMailbox,
+    destination: &TreeMailbox,
     uids: &[Uid],
     fallback_message_ids: &[MessageId],
     mode: TransferMode,
@@ -1497,8 +1310,8 @@ struct TransferEntry {
 
 /// Whether the entry's Message is copied as a new Message instead of shared with the destination.
 fn needs_duplicate(
-    source: &MailboxRowInfo,
-    destination: &MailboxRowInfo,
+    source: &TreeMailbox,
+    destination: &TreeMailbox,
     remove_source: bool,
     existing_in_dest: &HashSet<String>,
     entry: &TransferEntry,
@@ -1560,8 +1373,8 @@ async fn load_mailbox_message_ids(
 async fn apply_transfer(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     change: &mut MailAccountChange,
-    source: &MailboxRowInfo,
-    destination: &MailboxRowInfo,
+    source: &TreeMailbox,
+    destination: &TreeMailbox,
     first_uid: Uid,
     entries: &[TransferEntry],
     existing_in_dest: &HashSet<String>,
@@ -1613,8 +1426,8 @@ async fn apply_transfer(
 async fn transfer_single_entry(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     change: &mut MailAccountChange,
-    source: &MailboxRowInfo,
-    destination: &MailboxRowInfo,
+    source: &TreeMailbox,
+    destination: &TreeMailbox,
     entry: &TransferEntry,
     _new_uid_i64: i64,
     existing_in_dest: &HashSet<String>,
@@ -1746,7 +1559,7 @@ async fn try_append_message(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     account: &AccountState,
-    mailbox: &MailboxRowInfo,
+    mailbox: &TreeMailbox,
     thread_id: ThreadId,
     message: &AppendMessage,
     storage_limits: StorageLimits,

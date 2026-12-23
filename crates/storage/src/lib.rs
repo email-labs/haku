@@ -7,6 +7,7 @@ mod imap_write;
 mod instance_deletion;
 mod jmap_write;
 mod mail_account_write;
+mod mailbox_tree;
 mod mailboxes;
 mod message_storage;
 mod message_write;
@@ -28,13 +29,14 @@ pub use dkim::{
     SelectorRecord, SelectorState,
 };
 pub use fingerprint::DeliveryFingerprint;
-pub use imap_write::{AppendMessage, SearchResult, WriteMailError, normalize_mailbox_name};
+pub use imap_write::{AppendMessage, SearchResult, WriteMailError};
 pub use jmap_write::{
     CreateMailboxInput, EmailImportFailure, EmailImportResult, EmailPatchInput, EmailSetFailure,
     EmailSetRequest, EmailSetResult, ImportEmailInput, ImportedEmail, JmapWriteError,
     MailboxSetFailure, MailboxSetRequest, MailboxSetResult, UPLOAD_RETENTION_SECONDS,
     UpdateEmailInput, UpdateMailboxInput,
 };
+pub use mailbox_tree::normalize_mailbox_name;
 pub use mailboxes::ReadMailboxError;
 pub use message_storage::{
     InvalidMessageObjectKey, MessageObjectKey, MessageStorage, MessageStorageError,
