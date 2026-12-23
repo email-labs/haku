@@ -207,7 +207,11 @@ test("a Mail Account is found, gets a new password and is deleted", async ({ pag
 
   await test.step("a reset replaces its password", async () => {
     await menu(page, address).click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Reset password", "Delete mail account"]);
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Change storage limit",
+      "Reset password",
+      "Delete mail account",
+    ]);
     await expectAccessible(page);
     await page.getByRole("menuitem", { name: "Reset password" }).click();
     const dialog = confirmation(page, "Reset this password?");
@@ -285,6 +289,21 @@ test.describe("on a phone", () => {
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
     await page.getByRole("button", { name: "Cancel" }).click();
+    await menu(page, address).click();
+    await page.getByRole("menuitem", { name: "Change storage limit" }).click();
+    const limit = page.getByRole("dialog", { name: "Change storage limit" });
+    await expect(limit).toBeInViewport({ ratio: 1 });
+    await limit.getByRole("switch", { name: "Default Storage limit" }).click();
+    await limit.getByRole("textbox", { name: "Storage limit" }).fill("9223372036");
+    await expect(limit.getByRole("button", { name: "Save limit" })).toBeInViewport({ ratio: 1 });
+    expect(await limit.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    await limit.getByRole("button", { name: "Save limit" }).click();
+    await expect(limit).toBeHidden();
+    await expect(row(page, address)).toContainText("0 GB of 9,223,372,036 GB");
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
     await searchField(page).fill(`${address}-is-nobody`);
     await expect(page.getByText("No address starts with")).toBeVisible();
     await expectNoSidewaysScroll(page);

@@ -1,5 +1,5 @@
 /** The field of a storage limit. It shows its mistake below it and is described by it. */
-import type { InstanceStorageQuota } from "@haku/sdk/management";
+import type { InstanceId } from "@haku/id";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@haku/ui/components/field";
 import {
   InputGroup,
@@ -9,9 +9,11 @@ import {
 } from "@haku/ui/components/input-group";
 import { Label } from "@haku/ui/components/label";
 import { Switch } from "@haku/ui/components/switch";
+import { useQuery } from "@tanstack/react-query";
 import { type Ref, useId } from "react";
 
 import { type Limit, gigabytesText, limitOfBytes } from "../gigabytes";
+import { storageQuotaQuery } from "../queries";
 import type { FieldProps } from "./text-field";
 
 /** A storage limit in gigabytes, or none, which `switchLabel` gives a name. */
@@ -79,18 +81,24 @@ export function LimitField({
 /**
  * How the field of a Mail Account's limit describes its Instance's default, which the Mail Account
  * has while its own is off. The management API cannot except one from a limited default without
- * giving it a limit, so only an unlimited default is offered as unlimited. The default is not known
- * until `storageQuota` has been read, and the field works all the same.
+ * giving it a limit, so only an unlimited default is offered as unlimited. Others can change the
+ * default, so it counts as known only once it was read after the form opened, and while no later
+ * read fails or waits for a connection. The field works all the same without it.
  */
-export function describeDefault(storageQuota: InstanceStorageQuota | undefined) {
-  if (storageQuota === undefined) {
+export function useDefaultLimit(instanceId: InstanceId) {
+  const storageQuota = useQuery(storageQuotaQuery(instanceId));
+  const unreadable =
+    storageQuota.isError || storageQuota.failureCount > 0 || storageQuota.fetchStatus === "paused";
+  if (unreadable || !storageQuota.isFetchedAfterMount || storageQuota.data === undefined) {
     return {
       switchLabel: "Default",
       placeholder: "",
-      description: "The default is the limit in Settings for each mail account.",
+      description: unreadable
+        ? "The current default could not be read. It is the limit in Settings for each mail account."
+        : "The default is the limit in Settings for each mail account.",
     };
   }
-  const { mailAccountDefaultBytes: bytes } = storageQuota;
+  const { mailAccountDefaultBytes: bytes } = storageQuota.data;
   return bytes === null
     ? {
         switchLabel: "Unlimited",

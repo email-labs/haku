@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
+import { ChangeMailAccountLimitDialog } from "../../../../components/change-mail-account-limit";
 import {
   DeleteMailAccountDialog,
   ResetPasswordDialog,
@@ -108,6 +109,16 @@ function MailAccounts() {
             table.keepInSight(created);
             showPassword("Mail account created", newPassword);
           }}
+        />
+      )}
+      {dialog?.kind === "limit" && (
+        <ChangeMailAccountLimitDialog
+          opened={dialog.mailAccount}
+          listed={[...table.apart, ...table.mailAccounts].find(
+            ({ id }) => id === dialog.mailAccount.id,
+          )}
+          finalFocus={finalFocus}
+          onClose={close}
         />
       )}
       {dialog?.kind === "reset" && (

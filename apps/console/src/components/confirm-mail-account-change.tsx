@@ -22,6 +22,7 @@ import {
   useDeleteMailAccount,
   useResetPassword,
 } from "../mail-accounts";
+import { MailAccountGone } from "./mail-account-gone";
 import { WhatToTry } from "./what-to-try";
 
 type FinalFocus = ComponentProps<typeof AlertDialogContent>["finalFocus"];
@@ -154,10 +155,7 @@ function Confirmation<Output>({
           {busy && <StatusMark state="loading">{running}</StatusMark>}
         </output>
         {gone ? (
-          <Alert variant="destructive">
-            <AlertTitle>This mail account no longer exists</AlertTitle>
-            <AlertDescription>It was deleted, or its deletion has not finished.</AlertDescription>
-          </Alert>
+          <MailAccountGone />
         ) : (
           error !== null && (
             <Alert variant="destructive">

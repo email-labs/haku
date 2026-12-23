@@ -110,7 +110,7 @@ test("the shortcut leaves a password that is shown once alone", async () => {
   await waitFor(() => expect(palette()).not.toBeNull());
 });
 
-test("the shortcut opens nothing over a Mail Account's menu, confirmations and new password", async () => {
+test("the shortcut opens nothing over a Mail Account's menu, dialogs and new password", async () => {
   const alex: MailAccount = {
     id: MailAccountId.make(),
     instanceId: first.id,
@@ -119,8 +119,10 @@ test("the shortcut opens nothing over a Mail Account's menu, confirmations and n
     storageQuota: { limitBytes: null, effectiveLimitBytes: null, usageBytes: "0" },
   };
   const answer = Promise.withResolvers<Response>();
+  const limitAnswer = Promise.withResolvers<Response>();
   serveWith({
     [listMailAccounts]: () => list(alex),
+    [`PATCH /v1/mail-accounts/${alex.id}/storage-quota`]: () => limitAnswer.promise,
     [`POST /v1/mail-accounts/${alex.id}/password-reset`]: () => answer.promise,
   });
   open(pathOf("mail-accounts"));
@@ -128,13 +130,26 @@ test("the shortcut opens nothing over a Mail Account's menu, confirmations and n
     expect(pressShortcut()).toBe(false);
     expect(palette()).toBeNull();
   };
-  const choose = async (action: string) => {
+  const choose = async (action: string, role = "alertdialog") => {
     fireEvent.click(await screen.findByRole("button", { name: `Actions: ${alex.address}` }));
     const item = await screen.findByRole("menuitem", { name: action });
     expectNoPalette();
     fireEvent.click(item);
-    return within(await screen.findByRole("alertdialog"));
+    return within(await screen.findByRole(role));
   };
+
+  const limit = await choose("Change storage limit", "dialog");
+  expectNoPalette();
+  fireEvent.click(limit.getByRole("switch", { name: /Storage limit/ }));
+  const field = limit.getByRole<HTMLInputElement>("textbox", { name: "Storage limit" });
+  fireEvent.change(field, { target: { value: "2" } });
+  expectNoPalette();
+  expect(field.value).toBe("2");
+  fireEvent.click(limit.getByRole("button", { name: "Save limit" }));
+  await limit.findByRole("button", { name: "Saving limit" });
+  expectNoPalette();
+  limitAnswer.resolve(Response.json(alex.storageQuota));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   const deletion = await choose("Delete mail account");
   expectNoPalette();
