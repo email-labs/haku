@@ -1,7 +1,7 @@
 import { Glyph, type GlyphName } from "@haku/ui/components/glyph";
 import { textVariants } from "@haku/ui/components/text";
 import * as React from "react";
-import { Command as CommandPrimitive } from "cmdk";
+import { Command as CommandPrimitive, defaultFilter, useCommandState } from "cmdk";
 import { cn } from "cn";
 
 import {
@@ -13,10 +13,13 @@ import {
 } from "@haku/ui/components/dialog";
 import { InputGroup, InputGroupAddon } from "@haku/ui/components/input-group";
 
+/** `label` names the search field and the menu for assistive technology. */
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
   return (
     <CommandPrimitive
       data-slot="command"
+      // Ctrl K and its like would otherwise move through the list.
+      vimBindings={false}
       className={cn(
         textVariants({ tone: "foreground" }),
         "flex size-full flex-col overflow-hidden bg-popover lit-edge-floating",
@@ -27,44 +30,83 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
   );
 }
 
+/** A command menu over the page. `title` also names its search field. */
 function CommandDialog({
-  title = "Command Palette",
-  description = "Search for a command to run...",
+  title = "Command palette",
+  description = "Search for a command to run",
   children,
   className,
   showCloseButton = false,
+  initialFocus,
+  finalFocus,
+  filter = defaultFilter,
   ...props
-}: Omit<React.ComponentProps<typeof Dialog>, "children"> & {
-  title?: string;
-  description?: string;
-  className?: string;
-  showCloseButton?: boolean;
-  children: React.ReactNode;
-}) {
+}: Omit<React.ComponentProps<typeof Dialog>, "children"> &
+  Pick<React.ComponentProps<typeof DialogContent>, "initialFocus" | "finalFocus"> &
+  Pick<React.ComponentProps<typeof Command>, "filter"> & {
+    title?: string;
+    description?: string;
+    className?: string;
+    showCloseButton?: boolean;
+    children: React.ReactNode;
+  }) {
   return (
     <Dialog {...props}>
       <DialogContent
-        className={cn("top-1/3 translate-y-0 overflow-hidden p-0 sm:max-w-lg", className)}
+        // Higher up on a phone, whose keyboard covers the lower half.
+        className={cn(
+          "top-4 flex max-h-2/3 translate-y-0 flex-col overflow-hidden p-0 sm:top-1/3 sm:max-w-lg",
+          className,
+        )}
         showCloseButton={showCloseButton}
+        initialFocus={initialFocus}
+        finalFocus={finalFocus}
       >
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <Command>{children}</Command>
+        <Command label={title} filter={filter} className="min-h-0">
+          {children}
+        </Command>
       </DialogContent>
     </Dialog>
   );
 }
 
+/**
+ * The ID of the selected item. cmdk looks it up before the items have rendered their new selection,
+ * so its own answer is the one before, or none.
+ */
+function useSelectedItemId(input: React.RefObject<HTMLInputElement | null>) {
+  const [id, setId] = React.useState<string>();
+  const selected = useCommandState(({ value }) => value);
+  const search = useCommandState((state) => state.search);
+  React.useLayoutEffect(() => {
+    const root = input.current?.closest("[cmdk-root]");
+    // oxlint-disable-next-line react/set-state-in-effect -- only the rendered items have the ID
+    setId(root?.querySelector("[cmdk-item][aria-selected=true]")?.id);
+  }, [input, selected, search]);
+  return id;
+}
+
 function CommandInput({
   className,
+  ref,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input>) {
+  const input = React.useRef<HTMLInputElement>(null);
+  React.useImperativeHandle<HTMLInputElement | null, HTMLInputElement | null>(
+    ref,
+    () => input.current,
+  );
+  const selectedItemId = useSelectedItemId(input);
   return (
     <div data-slot="command-input-wrapper" className="border-b border-border px-2">
       <InputGroup className="h-11 border-none bg-transparent dark:bg-transparent *:data-[slot=input-group-addon]:pl-2!">
         <CommandPrimitive.Input
+          ref={input}
+          asChild
           data-slot="command-input"
           className={cn(
             textVariants({ size: "sm" }),
@@ -72,7 +114,10 @@ function CommandInput({
             className,
           )}
           {...props}
-        />
+        >
+          {/* Its own attributes win over those that cmdk gives it. */}
+          <input aria-activedescendant={selectedItemId} />
+        </CommandPrimitive.Input>
         <InputGroupAddon>
           <Glyph name="search" className="opacity-50" />
         </InputGroupAddon>
@@ -94,16 +139,22 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
   );
 }
 
-function CommandEmpty({
-  className,
-  ...props
-}: React.ComponentProps<typeof CommandPrimitive.Empty>) {
+/**
+ * Says that nothing matches. Put it beside `CommandList`, not inside: it is always there and only
+ * its text comes and goes, so that a screen reader announces it.
+ */
+function CommandEmpty({ className, children, ...props }: React.ComponentProps<"output">) {
+  const isEmpty = useCommandState(({ filtered }) => filtered.count === 0);
   return (
-    <CommandPrimitive.Empty
-      data-slot="command-empty"
-      className={cn(textVariants({ size: "xs" }), "py-6 text-center", className)}
-      {...props}
-    />
+    <output data-slot="command-empty" className="block" {...props}>
+      {isEmpty && (
+        <span
+          className={cn(textVariants({ size: "xs" }), "block px-4 py-6 text-center", className)}
+        >
+          {children}
+        </span>
+      )}
+    </output>
   );
 }
 
