@@ -5,7 +5,7 @@ import { Outlet, createFileRoute, useRouter } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { QueryState } from "../components/query-state";
-import { makeUserQueryClient, useSession } from "../queries";
+import { useSession } from "../queries";
 
 export const Route = createFileRoute("/_signed-in")({ component: SignedInLayout });
 
@@ -30,7 +30,7 @@ function SignedInLayout() {
 
 /** Gives the pages in it a cache of their own. The key above makes another for another User. */
 function UserCache({ children }: { readonly children: ReactNode }) {
-  const { outerQueryClient } = Route.useRouteContext();
+  const { outerQueryClient, makeUserQueryClient } = Route.useRouteContext();
   const [client] = useState(() => makeUserQueryClient(outerQueryClient));
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }

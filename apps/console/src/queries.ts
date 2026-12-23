@@ -94,6 +94,14 @@ export const domainQuery = (domainId: DomainId) =>
     queryFn: () => management().domains.read({ params: { domainId } }),
   });
 
+/** Every Mail Account of an Instance, sorted by address. */
+export const mailAccountsQuery = (instanceId: InstanceId) =>
+  queryOptions({
+    queryKey: ["mail-accounts", instanceId],
+    queryFn: () =>
+      everyPage((query) => management().mailAccounts.list({ params: { instanceId }, query })),
+  });
+
 /**
  * Runs a Domain's Record Checks, after which `domainQuery` has the results. When the Domain no
  * longer exists, `domainQuery` fails with the same `NotFoundError`.
@@ -141,7 +149,7 @@ const withItem =
  * connection. The queries under `refresh` are then read again, which nothing waits for.
  * A `mutationKey` lets other components tell that the change is running.
  */
-function useChange<Input, Output>({
+export function useChange<Input, Output>({
   change,
   show,
   refresh,

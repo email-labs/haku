@@ -7,6 +7,7 @@ import {
   expectAccessible,
   expectNoSidewaysScroll,
   home,
+  openPage,
   signInAs,
   test,
   userMenu,
@@ -84,6 +85,7 @@ const createOrganization = (page: Page, name: string) =>
 test("a User browses the Domains of each domain they choose", async ({ page, context }) => {
   await signInAs(page, administrator.email);
   await expect(home(page)).toBeVisible();
+  await openPage(page, "Domains");
   const linkedName = "linked.example.test";
   const list = new URL(page.url()).pathname;
   const [, organizationId = ""] = list.split("/");
@@ -122,7 +124,7 @@ test("a User browses the Domains of each domain they choose", async ({ page, con
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect(selector(page, "second.test, Not verified yet")).toBeVisible();
-    await expect(home(page)).toBeVisible();
+    await expect(title(page, "Domains")).toBeVisible();
     await expect(row(page, "second.test")).toBeVisible();
     await expect(row(page, "example.test")).toBeHidden();
   });
@@ -228,6 +230,7 @@ test("a User adds a domain, links another to it and makes that one primary", asy
   });
 
   await test.step("a name that Haku refuses is marked beside its field", async () => {
+    await openPage(page, "Domains");
     await page.getByRole("button", { name: "Add a domain" }).click();
     for (const name of ["", "not a domain"]) {
       await submit(page, name);
@@ -313,6 +316,9 @@ test.describe("on a phone", () => {
   test("the sidebar opens from a menu button and no page scrolls sideways", async ({ page }) => {
     await signInAs(page, administrator.email);
     await expect(home(page)).toBeVisible();
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("dialog").getByRole("link", { name: "Domains" }).click();
+    await expect(title(page, "Domains")).toBeVisible();
     const longName = "a-rather-long-name-for-a-linked-domain.example.test";
     const list = page.url();
     await page.getByRole("button", { name: "Link domain" }).click();

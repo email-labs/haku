@@ -1,6 +1,8 @@
 /** What a browser test needs from the install it runs against. */
-import { execFile } from "node:child_process";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { appendFile, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
 
 import { UserId } from "@haku/id";
@@ -8,8 +10,32 @@ import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
 import { Schema } from "effect";
 
-/** Playwright's `test`, which also fails when any page throws or logs an error. */
-export const test = base.extend<{ pageErrors: string[] }>({
+const decodePassword = Schema.decodeUnknownSync(Schema.Struct({ password: Schema.String }));
+
+/**
+ * Playwright's `test`, which also fails when any page throws or logs an error. `test-console.sh`
+ * takes the generated passwords out of what it prints, so they are written down for it, each
+ * before the page has it.
+ */
+export const test = base.extend<{ pageErrors: string[]; seenPasswords: undefined }>({
+  seenPasswords: [
+    async ({ context }, use) => {
+      await context.route(/\/v1\/.*mail-accounts/, async (route) => {
+        if (route.request().method() !== "POST") {
+          await route.fallback();
+          return;
+        }
+        const response = await route.fetch();
+        if (response.ok()) {
+          const { password } = decodePassword(await response.json());
+          await appendFile(process.env["HAKU_SEEN_PASSWORDS"] ?? "", `${password}\n`);
+        }
+        await route.fulfill({ response });
+      });
+      await use(undefined);
+    },
+    { auto: true },
+  ],
   pageErrors: [
     async ({ context }, use) => {
       const errors: string[] = [];
@@ -28,6 +54,7 @@ export const test = base.extend<{ pageErrors: string[] }>({
 });
 
 const run = promisify(execFile);
+const repository = `${import.meta.dirname}/../../..`;
 
 /** The Administrator that `setup.spec.ts` creates, and their Organization. */
 export const administrator = {
@@ -38,7 +65,7 @@ export const administrator = {
 
 async function composeWith(settings: Record<string, string>, ...args: string[]) {
   const { stdout } = await run("docker", ["compose", ...args], {
-    cwd: `${import.meta.dirname}/../../..`,
+    cwd: repository,
     env: { ...process.env, ...settings },
   });
   return stdout;
@@ -83,6 +110,9 @@ export async function signInAs(page: Page, email: string) {
 /** Reads the log of the `api` service. */
 export const apiLog = () => compose("logs", "--no-color", "--no-log-prefix", "api");
 
+/** Reads the logs of every service. */
+export const allLogs = () => compose("logs", "--no-color");
+
 /** Undoes quoted-printable, which breaks a link over several lines. */
 const decodeQuotedPrintable = (text: string) =>
   text
@@ -114,8 +144,35 @@ export async function emailsTo(address: string) {
     );
 }
 
+/**
+ * Delivers a message to a Mail Account over SMTP and returns it as IMAP gives it back, with the
+ * connection settings that the console shows. The password goes over standard input: a failure
+ * prints the command.
+ */
+export async function receiveMail(mail: {
+  readonly address: string;
+  readonly password: string;
+  readonly subject: string;
+}) {
+  const client = spawn(
+    "docker",
+    ["compose", "exec", "--no-TTY", "smtp-receiver", "python", "/test-console-mail.py"],
+    { cwd: repository, stdio: ["pipe", "pipe", "inherit"] },
+  );
+  client.stdin.end(JSON.stringify(mail));
+  const [output, [status]] = await Promise.all([text(client.stdout), once(client, "close")]);
+  expect(status, "exit status of the mail client").toBe(0);
+  return output;
+}
+
 /** The heading of the page the console opens on, beside the sidebar. */
-export const home = (page: Page) => page.getByRole("heading", { name: "Domains", level: 1 });
+export const home = (page: Page) => page.getByRole("heading", { name: "Mail accounts", level: 1 });
+
+/** Opens a page of the sidebar. */
+export async function openPage(page: Page, name: string) {
+  await page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
+  await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+}
 
 /** The menu at the foot of the sidebar, named after the Organization and the User. */
 export const userMenu = (page: Page) =>

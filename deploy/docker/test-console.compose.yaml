@@ -1,0 +1,14 @@
+# Test-only overlay for test-console.sh, on top of test.compose.yaml. Edge publishes no port: the
+# tests reach it from inside the Compose network, by the name that its certificate has.
+services:
+  edge:
+    ports: !reset []
+    networks:
+      default:
+        aliases: [mx.example.test]
+
+  # Also the mail client of the tests, because it has Python and shares a network with Edge.
+  smtp-receiver:
+    volumes:
+      - ./deploy/docker/test-console-mail.py:/test-console-mail.py:ro
+      - ${HAKU_TLS_DIRECTORY:?set HAKU_TLS_DIRECTORY}/chain.pem:/edge-certificate.pem:ro

@@ -5,8 +5,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-haku-console-test}
-# The overlay answers Compute's DNS lookups, so no Record Check leaves this machine.
-export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml
+# The first overlay answers Compute's DNS lookups, so no Record Check leaves this machine. The
+# second keeps Edge inside the Compose network.
+export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml:deploy/docker/test-console.compose.yaml
 export HAKU_CONSOLE_PORT=${HAKU_CONSOLE_PORT:-8090}
 export HAKU_EDGE_HOSTNAME=mx.example.test
 for secret in HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_WORKER_REGISTRY_PASSWORD \
@@ -15,8 +16,16 @@ for secret in HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_WORKER_
 done
 fixtures=$(mktemp -d)
 printf '{}' > "$fixtures/records.json"
-export HAKU_DNS_FIXTURE_DIRECTORY=$fixtures HAKU_SMTP_FIXTURES=$fixtures HAKU_TLS_DIRECTORY=$fixtures
+export HAKU_DNS_FIXTURE_DIRECTORY=$fixtures HAKU_SMTP_FIXTURES=$fixtures HAKU_TLS_DIRECTORY=$fixtures/edge
 source deploy/docker/smtp-fixtures.sh
+mkdir "$HAKU_TLS_DIRECTORY"
+source deploy/docker/edge-certificate.sh
+# The tests write each password they are given here, and nothing below prints one of them.
+export HAKU_SEEN_PASSWORDS=$fixtures/seen-passwords
+touch "$HAKU_SEEN_PASSWORDS"
+redact() {
+  python3 deploy/docker/redact-passwords.py "$HAKU_SEEN_PASSWORDS"
+}
 # The receiver is held to what a real server is: a trusted certificate, STARTTLS and a password.
 HAKU_SMTP_URL="smtp://fixture%40example.net:$(cat "$fixtures/password")@smtp-receiver:2587"
 export HAKU_SMTP_URL HAKU_SMTP_FROM='Haku <haku@example.test>'
@@ -27,7 +36,7 @@ export HAKU_EDGE_JMAP_ORIGIN=https://unused.example.test HAKU_SEED_INSTANCE_ID=u
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
-    docker compose logs --no-color >&2 || true
+    docker compose logs --no-color 2>&1 | redact >&2 || true
   fi
   docker compose down --volumes || true
   rm -rf "$fixtures"
@@ -39,6 +48,6 @@ if [ -n "$(docker volume ls --quiet --filter "label=com.docker.compose.project=$
   trap - EXIT
   exit 1
 fi
-docker compose build migrate compute
-docker compose up --wait api compute smtp-receiver
-bun run --cwd apps/console test:e2e
+docker compose build migrate compute edge
+docker compose up --wait api compute edge smtp-receiver
+bun run --cwd apps/console test:e2e 2>&1 | redact
