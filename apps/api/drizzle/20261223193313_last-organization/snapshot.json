@@ -1,0 +1,90 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "d08ae030-4f67-46e8-9fad-1e5f6790afa8",
+  "prevIds": [
+    "e01c21ff-926f-49df-bd90-1febf9116bc3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "users",
+        "last_organization_id"
+      ],
+      "writes": [
+        "s|col|public.users.last_organization_id",
+        "n|col|public.users.last_organization_id",
+        "e|col|public.users.last_organization_id"
+      ],
+      "reads": [
+        "n|tbl|public.users",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "users"
+      ],
+      "writes": [
+        "s|fk|public.users.users_last_organization_id_organizations_id_fkey",
+        "n|fk|public.users.users_last_organization_id_organizations_id_fkey",
+        "e|fk|public.users.users_last_organization_id_organizations_id_fkey",
+        "n|con|public.users.users_last_organization_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.users.last_organization_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "users",
+        "name": "last_organization_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "users",
+        "name": "users_last_organization_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "last_organization_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

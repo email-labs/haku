@@ -1,7 +1,7 @@
 /** Exercises Better Auth through the management API: credentials, closed routes, fixed owners. */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { type OrganizationId, RequestId, SessionId } from "@haku/id";
+import { OrganizationId, RequestId, SessionId } from "@haku/id";
 import { eq } from "drizzle-orm";
 import { Effect, Option, Schema } from "effect";
 
@@ -240,6 +240,8 @@ const servedRoutes = [
   "/api-key/create",
   "/api-key/list",
   "/api-key/delete",
+  // Which Organization `/` opens, for one the User owns.
+  "/organization/set-active",
 ];
 
 describe("Better Auth's other routes", () => {
@@ -261,6 +263,62 @@ describe("Better Auth's other routes", () => {
       await expectProblem(await auth(path, session), 404, "not-found");
       await expectProblem(await auth(path, session, {}), 404, "not-found");
     }
+  });
+
+  test("another spelling or method of an Organization route opens nothing", async () => {
+    const owner = await api.createUser();
+    const organizationId = await api.createOrganization(owner);
+    const paths = await api.runtime.runPromise(
+      callAuth(({ api: endpoints }) =>
+        Promise.resolve(
+          Object.values(endpoints).flatMap(({ path }: { path?: string }) =>
+            path?.startsWith("/organization/") ? [path] : [],
+          ),
+        ),
+      ),
+    );
+    expect(paths).toContain("/organization/set-active");
+    const spellings = (path: string) => [
+      `${path}/`,
+      `/${path}`,
+      path.replace("/organization/", "/organization//"),
+      path.replace("/organization/", "/organization%2F"),
+      path.replace("/organization/", "/%6Frganization/"),
+      path.toUpperCase(),
+      path.replace("/organization/", "/Organization/"),
+      `${path};`,
+      `${path}%00`,
+    ];
+    const request = (path: string, method: string) =>
+      api.request(
+        {
+          path: `/api/auth${path}`,
+          method,
+          ...(method === "GET" ? {} : { payload: { organizationId } }),
+        },
+        owner.session,
+      );
+    const refused: [string, string][] = paths.flatMap((path) => {
+      const served = path === "/organization/set-active";
+      return [
+        ...spellings(path).flatMap((spelling): [string, string][] => [
+          [spelling, "GET"],
+          [spelling, "POST"],
+        ]),
+        ...["GET", "PUT", "PATCH", "DELETE", ...(served ? [] : ["POST"])].map(
+          (method): [string, string] => [path, method],
+        ),
+      ];
+    });
+    const answers = await Promise.all(
+      refused.map(async ([path, method]) => {
+        const response = await request(path, method);
+        return `${method} ${path}: ${response.status}`;
+      }),
+    );
+    expect(answers.filter((answer) => !answer.endsWith(": 404"))).toEqual([]);
+    const session = await (await auth("/get-session", owner.session)).json();
+    expect(session).toMatchObject({ session: { activeOrganizationId: null } });
   });
 
   test("nobody signs up, with or without a session", async () => {
@@ -308,6 +366,145 @@ describe("Better Auth's other routes", () => {
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ code: "KEY_NOT_FOUND" });
     expect(RequestId.is(response.headers.get("x-request-id"))).toBe(true);
+  });
+});
+
+describe("the active Organization", () => {
+  const path = "/organization/set-active";
+  const activeIn = async (credentials: Credentials) => {
+    const response = await auth("/get-session", credentials);
+    return Schema.decodeUnknownSync(
+      Schema.Struct({
+        session: Schema.Struct({ activeOrganizationId: Schema.NullOr(Schema.String) }),
+      }),
+    )(await response.json()).session.activeOrganizationId;
+  };
+  const setUp = async () => {
+    const owner = await api.createUser();
+    const other = await api.createUser();
+    const first = await api.createOrganization(owner, "First");
+    const second = await api.createOrganization(owner, "Second");
+    const foreign = await api.createOrganization(other, "Foreign");
+    expect((await auth(path, owner.session, { organizationId: second })).status).toBe(200);
+    return { owner, other, first, second, foreign };
+  };
+
+  test("is one its User owns, in that session alone, and what their next session opens", async () => {
+    const { owner, first, second } = await setUp();
+    const elsewhere = await api.createSession(owner.id);
+    expect(await activeIn(elsewhere)).toBe(second);
+    expect((await auth(path, elsewhere, { organizationId: first })).status).toBe(200);
+    expect(await activeIn(elsewhere)).toBe(first);
+    expect(await activeIn(owner.session)).toBe(second);
+    expect(await activeIn(await api.createSession(owner.id))).toBe(first);
+  });
+
+  test("is what the User opens again after signing out everywhere", async () => {
+    const { owner, second } = await setUp();
+    expect((await auth("/sign-out", owner.session, {})).status).toBe(200);
+    expect(await activeIn(await api.createSession(owner.id))).toBe(second);
+  });
+
+  test("is never another User's, and a missing one is refused alike", async () => {
+    const { owner, second, foreign } = await setUp();
+    const answers = await Promise.all(
+      [foreign, OrganizationId.make()].map(async (organizationId) => {
+        const response = await auth(path, owner.session, { organizationId });
+        return { status: response.status, body: await response.json() };
+      }),
+    );
+    expect(answers[0]).toMatchObject({ status: 404, body: { code: "ORGANIZATION_NOT_FOUND" } });
+    expect(answers[1]).toEqual(answers[0]);
+    expect(await activeIn(owner.session)).toBe(second);
+    expect(await activeIn(await api.createSession(owner.id))).toBe(second);
+  });
+
+  test("is set only by its ID, and never unset", async () => {
+    const { owner, first, second, foreign } = await setUp();
+    for (const body of [
+      {},
+      { organizationId: null },
+      { organizationId: [first] },
+      { organizationId: "first" },
+      { organizationSlug: first },
+      { organizationSlug: foreign },
+    ]) {
+      expect((await auth(path, owner.session, body)).status).toBe(404);
+    }
+    expect(await activeIn(owner.session)).toBe(second);
+  });
+
+  test("is not set from another origin, or without a session", async () => {
+    const { owner, first, second } = await setUp();
+    const { cookie = "" } = owner.session;
+    for (const from of [{}, { origin: "https://evil.example" }]) {
+      expect((await auth(path, { cookie, ...from }, { organizationId: first })).status).toBe(403);
+    }
+    for (const credentials of [{ origin }, { ...owner.fullKey, origin }]) {
+      expect((await auth(path, credentials, { organizationId: first })).status).toBe(401);
+    }
+    expect((await auth(path, owner.session)).status).toBe(404);
+    expect(await activeIn(owner.session)).toBe(second);
+  });
+
+  test.each(["sessions", "users"])(
+    "changes for this session and the next one, or for neither when %s cannot be written",
+    async (table) => {
+      const { owner, first, second } = await setUp();
+      const run = (statement: string) =>
+        api.runtime.runPromise(Registry.use((registry) => registry.execute(statement)));
+      const column = table === "sessions" ? "user_id" : "id";
+      await run(`CREATE FUNCTION refuse_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF OLD.${column} = '${owner.id}' THEN RAISE 'refused'; END IF;
+          RETURN NEW;
+        END $$`);
+      await run(`CREATE TRIGGER refuse_switch BEFORE UPDATE ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION refuse_switch()`);
+      try {
+        const response = await auth(path, owner.session, { organizationId: first });
+        expect(response.status).toBe(500);
+      } finally {
+        await run(`DROP TRIGGER refuse_switch ON ${table}`);
+        await run("DROP FUNCTION refuse_switch");
+      }
+      expect(await activeIn(owner.session)).toBe(second);
+      expect(await activeIn(await api.createSession(owner.id))).toBe(second);
+    },
+  );
+
+  test("ends as the same one for the session and the next, whatever is asked at once", async () => {
+    const { owner, first, second } = await setUp();
+    for (let round = 0; round < 10; round += 1) {
+      const answers = await Promise.all(
+        [first, second, first, second].map((organizationId) =>
+          auth(path, owner.session, { organizationId }),
+        ),
+      );
+      expect(answers.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+      expect(await activeIn(await api.createSession(owner.id))).toBe(await activeIn(owner.session));
+    }
+  });
+
+  test("is refused alike when the API's own code asks for it", async () => {
+    const { owner, second, foreign } = await setUp();
+    const attempt = (organizationId: string) =>
+      api.runtime.runPromise(
+        callAuth((b) =>
+          b.api.setActiveOrganization({
+            headers: new Headers(owner.session),
+            body: { organizationId },
+          }),
+        ).pipe(
+          Effect.match({
+            onFailure: ({ cause }) => (cause instanceof Error ? cause.message : "unknown"),
+            onSuccess: () => "allowed",
+          }),
+        ),
+      );
+    expect(await attempt(second)).toBe("allowed");
+    expect(await attempt(foreign)).toBe("Organization not found");
+    expect(await attempt(OrganizationId.make())).toBe("Organization not found");
   });
 });
 
@@ -430,6 +627,8 @@ describe("an Organization's owners", () => {
       attempt((b) =>
         b.api.updateOrganization({ headers, body: { organizationId, data: { slug: "acme" } } }),
       ),
+      attempt((b) => b.api.listOrganizations({ headers })),
+      attempt((b) => b.api.getFullOrganization({ headers, query: { organizationId } })),
     ]);
     expect(new Set(refusals)).toEqual(new Set(["An Organization's owners cannot change"]));
     expect(await owners(organizationId)).toEqual(before);

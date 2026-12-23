@@ -24,12 +24,13 @@ import {
   createAuthEndpoint,
   createAuthMiddleware,
   dispatchAuthEndpoint,
+  getSessionFromCtx,
   isAPIError,
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { betterAuth } from "better-auth/minimal";
 import { magicLink, organization } from "better-auth/plugins";
-import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { Context, Data, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import {
   Cookies,
@@ -49,6 +50,9 @@ export class AuthFailed extends Data.TaggedError("AuthFailed")<{ readonly cause:
 
 const basePath = "/api/auth";
 
+/** The route that sets which Organization a session has open. */
+const setActivePath = "/organization/set-active";
+
 /**
  * The only Better Auth routes that are served, besides those of GitHub sign-in. Each one left out is
  * `NotFound`, so a route a plugin or an upgrade adds, such as sign-up, stays closed until it is
@@ -56,6 +60,7 @@ const basePath = "/api/auth";
  */
 const routes = [
   ["GET", "/get-session"],
+  ["POST", setActivePath],
   ["POST", "/sign-out"],
   ["POST", "/api-key/create"],
   ["GET", "/api-key/list"],
@@ -135,15 +140,60 @@ const organizations = organization({
   },
 });
 
+const decodeUserId = Schema.decodeUnknownSync(UserId.schema);
+
+type AuthDatabase = Effect.Success<ReturnType<typeof promiseRegistry>>;
+
+const isActiveChoice = Schema.is(Schema.Struct({ organizationId: OrganizationId.schema }));
+
 /**
- * Refuses every Organization route but creation, also when called in-process. The plugin's own
- * hooks miss some of them, such as leaving an Organization.
+ * Lets a session open only an Organization that its User owns. Better Auth's own route also takes a
+ * slug or nothing, and closes the open Organization when it refuses another. Here every refusal is
+ * the same and changes nothing.
  */
-const refuseOrganizationChanges = createAuthMiddleware(({ path }) =>
-  path?.startsWith("/organization/") && path !== "/organization/create"
-    ? Promise.reject(ownersAreFixed())
-    : Promise.resolve(),
-);
+async function requireOwnedOrganization(
+  database: AuthDatabase,
+  ctx: Parameters<typeof getSessionFromCtx>[0],
+) {
+  // Not refreshed here, where the browser's cookie could not be renewed with it.
+  const session = await getSessionFromCtx(ctx, { disableRefresh: true });
+  if (session === null) {
+    throw new APIError("UNAUTHORIZED");
+  }
+  const body: unknown = ctx.body;
+  const { memberships } = tables;
+  const owned = isActiveChoice(body)
+    ? await database
+        .select({ id: memberships.id })
+        .from(memberships)
+        .where(
+          and(
+            eq(memberships.userId, decodeUserId(session.user.id)),
+            eq(memberships.organizationId, body.organizationId),
+            eq(memberships.role, "owner"),
+          ),
+        )
+    : [];
+  if (owned.length === 0) {
+    throw new APIError("NOT_FOUND", {
+      code: "ORGANIZATION_NOT_FOUND",
+      message: "Organization not found",
+    });
+  }
+}
+
+/**
+ * Refuses every Organization route but creation and choosing the open one, also when called
+ * in-process. The plugin's own hooks miss some of them, such as leaving an Organization.
+ */
+const guardOrganizations = (database: AuthDatabase) =>
+  createAuthMiddleware(async (ctx) => {
+    if (ctx.path === setActivePath) {
+      await requireOwnedOrganization(database, ctx);
+    } else if (ctx.path?.startsWith("/organization/") && ctx.path !== "/organization/create") {
+      throw ownersAreFixed();
+    }
+  });
 
 /** How long every Sign-in Link works. */
 export const signInLinkLifetime = Duration.minutes(10);
@@ -261,21 +311,14 @@ const adapterSettings = {
   },
 } as const;
 
-const decodeUserId = Schema.decodeUnknownSync(UserId.schema);
-
-/** The Organization a User had open last, or else their first one. */
-async function organizationToOpen(
-  database: Effect.Success<ReturnType<typeof promiseRegistry>>,
-  userId: UserId,
-) {
-  const { sessions, memberships } = tables;
+/** The Organization a User opened last, or else their first one. */
+async function organizationToOpen(database: AuthDatabase, userId: UserId) {
+  const { users, memberships } = tables;
   const [last] = await database
-    .select({ id: sessions.activeOrganizationId })
-    .from(sessions)
-    .where(and(eq(sessions.userId, userId), isNotNull(sessions.activeOrganizationId)))
-    .orderBy(desc(sessions.updatedAt))
-    .limit(1);
-  if (last !== undefined) {
+    .select({ id: users.lastOrganizationId })
+    .from(users)
+    .where(eq(users.id, userId));
+  if (last?.id) {
     return last.id;
   }
   const [first] = await database
@@ -332,7 +375,7 @@ const makeAuth = Effect.fn("makeAuth")(function* ({
         isAdministrator: { type: "boolean", required: true, defaultValue: false, input: false },
       },
     },
-    hooks: { before: refuseOrganizationChanges, after: replaceSession },
+    hooks: { before: guardOrganizations(database), after: replaceSession },
     databaseHooks: {
       session: {
         create: {
