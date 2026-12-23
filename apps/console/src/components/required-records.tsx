@@ -94,7 +94,7 @@ export function RequiredRecords({
         ))}
       </ul>
       {/* Announced when it changes, with each result, which the list shows. */}
-      <output>
+      <output className="wrap-anywhere">
         {checks.isPending ? (
           <StatusMark state="loading">Checking the records of {domain.name}</StatusMark>
         ) : (
