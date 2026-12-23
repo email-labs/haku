@@ -46,6 +46,15 @@ pub(crate) struct JmapRequest<'a> {
     pub(crate) origin: Option<&'a HeaderValue>,
 }
 
+/// Why a JMAP request has no answer from Compute.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum JmapFailure {
+    /// The client's path leads out of the JMAP route it was sent to, so nothing was sent.
+    OutsideRoute,
+    /// Compute could not answer, or the client did not send its whole body.
+    NoAnswer,
+}
+
 /// Compute's answer to a JMAP request, of which only the headers have arrived.
 pub(crate) struct JmapAnswer {
     call: StreamCall,
@@ -54,44 +63,55 @@ pub(crate) struct JmapAnswer {
 }
 
 impl Compute {
-    /// Passes on a request without a body; `Err` means Compute could not answer.
-    pub(crate) async fn jmap_get(&self, request: &JmapRequest<'_>) -> Result<JmapAnswer, ()> {
-        let get = self.jmap_request(Method::GET, request);
+    /// Passes on a request without a body.
+    pub(crate) async fn jmap_get(
+        &self,
+        request: &JmapRequest<'_>,
+    ) -> Result<JmapAnswer, JmapFailure> {
+        let get = self.jmap_request(Method::GET, request)?;
         answered(StreamCall::start(request.path, get)).await
     }
 
-    /// Passes on a request with its whole body; `Err` means Compute could not answer.
+    /// Passes on a request with its whole body.
     pub(crate) async fn jmap_post(
         &self,
         request: &JmapRequest<'_>,
         body: Bytes,
-    ) -> Result<JmapAnswer, ()> {
+    ) -> Result<JmapAnswer, JmapFailure> {
         self.jmap_upload(request, held_body(body)).await
     }
 
-    /// Opens an event stream, which then has no limit; `Err` means Compute could not answer.
-    pub(crate) async fn jmap_events(&self, request: &JmapRequest<'_>) -> Result<JmapAnswer, ()> {
+    /// Opens an event stream, which then has no limit.
+    pub(crate) async fn jmap_events(
+        &self,
+        request: &JmapRequest<'_>,
+    ) -> Result<JmapAnswer, JmapFailure> {
         let mut answer = self.jmap_get(request).await?;
         answer.is_open_event_stream = answer.status().is_success();
         Ok(answer)
     }
 
-    /// Passes on a body as the client sends it; `Err` means Compute could not answer, or the client
-    /// did not send the whole body.
+    /// Passes on a body as the client sends it.
     pub(crate) async fn jmap_upload<E>(
         &self,
         request: &JmapRequest<'_>,
         body: impl Stream<Item = Result<Bytes, E>>,
-    ) -> Result<JmapAnswer, ()> {
-        let post = self.jmap_request(Method::POST, request);
+    ) -> Result<JmapAnswer, JmapFailure> {
+        let post = self.jmap_request(Method::POST, request)?;
         let mut upload = StreamUpload::start(request.path, post);
         let answer = upload.relay(body).await;
         JmapAnswer::new(upload.call, answer)
     }
 
-    fn jmap_request(&self, method: Method, request: &JmapRequest<'_>) -> ComputeRequest {
-        let path = format!("{}{}", request.path, request.rest);
-        let mut passed = self.client.request(method, &path, request.query);
+    fn jmap_request(
+        &self,
+        method: Method,
+        request: &JmapRequest<'_>,
+    ) -> Result<ComputeRequest, JmapFailure> {
+        let mut passed = self
+            .client
+            .request_within(method, request.path, request.rest, request.query)
+            .ok_or(JmapFailure::OutsideRoute)?;
         for (name, passed_name) in PASSED_HEADERS {
             if let Some(value) = request.client_headers.get(name) {
                 passed = passed.header(passed_name, value);
@@ -100,17 +120,20 @@ impl Compute {
         if let Some(origin) = request.origin {
             passed = passed.header(JMAP_ORIGIN_HEADER, origin);
         }
-        passed
+        Ok(passed)
     }
 }
 
-async fn answered(mut call: StreamCall) -> Result<JmapAnswer, ()> {
+async fn answered(mut call: StreamCall) -> Result<JmapAnswer, JmapFailure> {
     let answer = call.answer().await;
     JmapAnswer::new(call, answer)
 }
 
 impl JmapAnswer {
-    fn new(call: StreamCall, answer: Result<StreamAnswer, CallFailure>) -> Result<Self, ()> {
+    fn new(
+        call: StreamCall,
+        answer: Result<StreamAnswer, CallFailure>,
+    ) -> Result<Self, JmapFailure> {
         match answer {
             Ok(answer) => Ok(Self {
                 call,
@@ -119,7 +142,7 @@ impl JmapAnswer {
             }),
             Err(failure) => {
                 call.log_failure(&failure, JMAP_EVENTS);
-                Err(())
+                Err(JmapFailure::NoAnswer)
             }
         }
     }

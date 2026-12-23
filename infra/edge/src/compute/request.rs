@@ -47,19 +47,41 @@ impl ComputeClient {
         })
     }
 
-    pub(super) fn post(&self, path: &str) -> ComputeRequest {
-        self.request(Method::POST, path, None)
+    pub(super) fn post(&self, route: &'static str) -> ComputeRequest {
+        self.request(Method::POST, route, None)
     }
 
     pub(super) fn request(
         &self,
         method: Method,
-        path: &str,
+        route: &'static str,
         query: Option<&str>,
     ) -> ComputeRequest {
         let mut url = self.url.clone();
-        url.set_path(path);
+        url.set_path(route);
         url.set_query(query);
+        self.request_to(method, url)
+    }
+
+    /// A request to `route` followed by `rest`, which a client wrote.
+    ///
+    /// Setting a URL's path resolves its `.` and `..` segments, encoded ones too. It answers `None`
+    /// when that leads out of `route`, because Compute trusts Edge's secret on its other routes.
+    pub(super) fn request_within(
+        &self,
+        method: Method,
+        route: &'static str,
+        rest: &str,
+        query: Option<&str>,
+    ) -> Option<ComputeRequest> {
+        let mut url = self.url.clone();
+        url.set_path(&format!("{route}{rest}"));
+        url.set_query(query);
+        let within = url.path().strip_prefix(route)?;
+        (within.is_empty() || within.starts_with('/')).then(|| self.request_to(method, url))
+    }
+
+    fn request_to(&self, method: Method, url: Url) -> ComputeRequest {
         let id = RequestId::generate();
         let authorization = format!("Bearer {}", self.secret.expose_secret());
         ComputeRequest {
