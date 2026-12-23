@@ -19,6 +19,7 @@ import { Route as SignedInOrganizationIdIndexRouteImport } from './routes/_signe
 import { Route as SignedInOrganizationIdInstanceIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId'
 import { Route as SignedInOrganizationIdInstanceIdIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/index'
 import { Route as SignedInOrganizationIdInstanceIdMailAccountsRouteImport } from './routes/_signed-in/$organizationId/$instanceId/mail-accounts'
+import { Route as SignedInOrganizationIdInstanceIdSettingsRouteImport } from './routes/_signed-in/$organizationId/$instanceId/settings'
 import { Route as SignedInOrganizationIdInstanceIdDomainsIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/index'
 import { Route as SignedInOrganizationIdInstanceIdDomainsDomainIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/$domainId'
 
@@ -75,6 +76,12 @@ const SignedInOrganizationIdInstanceIdMailAccountsRoute =
     path: '/mail-accounts',
     getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
   } as any)
+const SignedInOrganizationIdInstanceIdSettingsRoute =
+  SignedInOrganizationIdInstanceIdSettingsRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
+  } as any)
 const SignedInOrganizationIdInstanceIdDomainsIndexRoute =
   SignedInOrganizationIdInstanceIdDomainsIndexRouteImport.update({
     id: '/domains/',
@@ -97,6 +104,7 @@ export interface FileRoutesByFullPath {
   '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
   '/$organizationId/': typeof SignedInOrganizationIdIndexRoute
   '/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
+  '/$organizationId/$instanceId/settings': typeof SignedInOrganizationIdInstanceIdSettingsRoute
   '/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -108,6 +116,7 @@ export interface FileRoutesByTo {
   '/sign-in': typeof SignInIndexRoute
   '/$organizationId': typeof SignedInOrganizationIdIndexRoute
   '/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
+  '/$organizationId/$instanceId/settings': typeof SignedInOrganizationIdInstanceIdSettingsRoute
   '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/$organizationId/$instanceId/domains': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -123,6 +132,7 @@ export interface FileRoutesById {
   '/_signed-in/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
   '/_signed-in/$organizationId/': typeof SignedInOrganizationIdIndexRoute
   '/_signed-in/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
+  '/_signed-in/$organizationId/$instanceId/settings': typeof SignedInOrganizationIdInstanceIdSettingsRoute
   '/_signed-in/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/_signed-in/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/_signed-in/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -138,6 +148,7 @@ export interface FileRouteTypes {
     | '/$organizationId/$instanceId'
     | '/$organizationId/'
     | '/$organizationId/$instanceId/mail-accounts'
+    | '/$organizationId/$instanceId/settings'
     | '/$organizationId/$instanceId/'
     | '/$organizationId/$instanceId/domains/$domainId'
     | '/$organizationId/$instanceId/domains/'
@@ -149,6 +160,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/$organizationId'
     | '/$organizationId/$instanceId/mail-accounts'
+    | '/$organizationId/$instanceId/settings'
     | '/$organizationId/$instanceId'
     | '/$organizationId/$instanceId/domains/$domainId'
     | '/$organizationId/$instanceId/domains'
@@ -163,6 +175,7 @@ export interface FileRouteTypes {
     | '/_signed-in/$organizationId/$instanceId'
     | '/_signed-in/$organizationId/'
     | '/_signed-in/$organizationId/$instanceId/mail-accounts'
+    | '/_signed-in/$organizationId/$instanceId/settings'
     | '/_signed-in/$organizationId/$instanceId/'
     | '/_signed-in/$organizationId/$instanceId/domains/$domainId'
     | '/_signed-in/$organizationId/$instanceId/domains/'
@@ -247,6 +260,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInOrganizationIdInstanceIdMailAccountsRouteImport
       parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
     }
+    '/_signed-in/$organizationId/$instanceId/settings': {
+      id: '/_signed-in/$organizationId/$instanceId/settings'
+      path: '/settings'
+      fullPath: '/$organizationId/$instanceId/settings'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdSettingsRouteImport
+      parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
+    }
     '/_signed-in/$organizationId/$instanceId/domains/': {
       id: '/_signed-in/$organizationId/$instanceId/domains/'
       path: '/domains'
@@ -266,6 +286,7 @@ declare module '@tanstack/react-router' {
 
 interface SignedInOrganizationIdInstanceIdRouteChildren {
   SignedInOrganizationIdInstanceIdMailAccountsRoute: typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
+  SignedInOrganizationIdInstanceIdSettingsRoute: typeof SignedInOrganizationIdInstanceIdSettingsRoute
   SignedInOrganizationIdInstanceIdIndexRoute: typeof SignedInOrganizationIdInstanceIdIndexRoute
   SignedInOrganizationIdInstanceIdDomainsDomainIdRoute: typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   SignedInOrganizationIdInstanceIdDomainsIndexRoute: typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -275,6 +296,8 @@ const SignedInOrganizationIdInstanceIdRouteChildren: SignedInOrganizationIdInsta
   {
     SignedInOrganizationIdInstanceIdMailAccountsRoute:
       SignedInOrganizationIdInstanceIdMailAccountsRoute,
+    SignedInOrganizationIdInstanceIdSettingsRoute:
+      SignedInOrganizationIdInstanceIdSettingsRoute,
     SignedInOrganizationIdInstanceIdIndexRoute:
       SignedInOrganizationIdInstanceIdIndexRoute,
     SignedInOrganizationIdInstanceIdDomainsDomainIdRoute:

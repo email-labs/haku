@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { DeleteDomain } from "../../../../../components/delete-domain";
 import { PageHeading } from "../../../../../components/page-heading";
 import { QueryState } from "../../../../../components/query-state";
 import { RequiredRecords } from "../../../../../components/required-records";
@@ -62,14 +63,17 @@ function DomainRecords({ domainId }: { readonly domainId: DomainId }) {
           </Text>
         }
         actions={
-          <Button
-            variant="outline"
-            focusableWhenDisabled
-            disabled={checks.isPending}
-            onClick={() => check()}
-          >
-            Check now
-          </Button>
+          <>
+            <Button
+              variant="outline"
+              focusableWhenDisabled
+              disabled={checks.isPending}
+              onClick={() => check()}
+            >
+              Check now
+            </Button>
+            <DeleteDomain domain={domain.data} organizationId={organizationId} />
+          </>
         }
       />
       <section className="flex flex-col gap-4">

@@ -120,9 +120,22 @@ export async function createOrganization(page: Page, name: string) {
       headers: { "content-type": "application/json" },
       body,
     });
+    if (!response.ok) {
+      throw new Error(`Creating an Organization was answered with ${response.status}`);
+    }
     return response.json();
   }, JSON.stringify({ name }));
   return decodeCreated(answer).id;
+}
+
+/** Stops Compute while `work` runs, so that nothing kept in an Instance can be reached. */
+export async function withoutCompute(work: () => Promise<void>) {
+  await compose("stop", "--timeout", "2", "compute");
+  try {
+    await work();
+  } finally {
+    await compose("up", "--no-deps", "--wait", "compute");
+  }
 }
 
 /** Reads the log of the `api` service. */
@@ -193,8 +206,8 @@ export async function openPage(page: Page, name: string) {
 }
 
 /** The menu at the foot of the sidebar, named after the Organization and the User. */
-export const userMenu = (page: Page) =>
-  page.getByRole("combobox", { name: `Organization: ${administrator.organization}` });
+export const userMenu = (page: Page, organization = administrator.organization) =>
+  page.getByRole("combobox", { name: `Organization: ${organization}, ` });
 
 /** Runs the accessibility check on the page as it is now. */
 export async function expectAccessible(page: Page) {
