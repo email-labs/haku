@@ -148,6 +148,9 @@ function makeQueryClient(outer: () => QueryClient) {
     mutationCache: new MutationCache({ onError }),
     defaultOptions: {
       queries: { retry: (failures, error) => failures < 2 && error instanceof UnavailableError },
+      // Offline, a change fails at once. By default it would wait, and then run by itself long
+      // after the User asked for it.
+      mutations: { networkMode: "always" },
     },
   });
 }
