@@ -18,8 +18,6 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
   return (
     <CommandPrimitive
       data-slot="command"
-      // Ctrl K and its like would otherwise move through the list.
-      vimBindings={false}
       className={cn(
         textVariants({ tone: "foreground" }),
         "flex size-full flex-col overflow-hidden bg-popover lit-edge-floating",
@@ -66,7 +64,13 @@ function CommandDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <Command label={title} filter={filter} className="min-h-0">
+        <Command
+          label={title}
+          filter={filter}
+          // Ctrl K, which often opens and closes the dialog, would otherwise move up the list.
+          vimBindings={false}
+          className="min-h-0"
+        >
           {children}
         </Command>
       </DialogContent>
@@ -80,13 +84,16 @@ function CommandDialog({
  */
 function useSelectedItemId(input: React.RefObject<HTMLInputElement | null>) {
   const [id, setId] = React.useState<string>();
-  const selected = useCommandState(({ value }) => value);
-  const search = useCommandState((state) => state.search);
+  // Rendered again whenever either changes.
+  useCommandState(({ value }) => value);
+  useCommandState(({ search }) => search);
+  // After every render: an item that is replaced keeps its value and gets another ID.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- the same ID renders nothing again
   React.useLayoutEffect(() => {
     const root = input.current?.closest("[cmdk-root]");
     // oxlint-disable-next-line react/set-state-in-effect -- only the rendered items have the ID
     setId(root?.querySelector("[cmdk-item][aria-selected=true]")?.id);
-  }, [input, selected, search]);
+  });
   return id;
 }
 
@@ -145,9 +152,13 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
  */
 function CommandEmpty({ className, children, ...props }: React.ComponentProps<"output">) {
   const isEmpty = useCommandState(({ filtered }) => filtered.count === 0);
+  // cmdk counts no items until they have registered, which a server never sees.
+  const [isCounted, setCounted] = React.useState(false);
+  // oxlint-disable-next-line react/set-state-in-effect -- items register once they are mounted
+  React.useEffect(() => setCounted(true), []);
   return (
     <output data-slot="command-empty" className="block" {...props}>
-      {isEmpty && (
+      {isCounted && isEmpty && (
         <span
           className={cn(textVariants({ size: "xs" }), "block px-4 py-6 text-center", className)}
         >

@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
   Command,
+  CommandDialog,
   CommandEmpty,
   CommandInput,
   CommandItem,
@@ -45,7 +47,7 @@ it("uses the command labels as selection values when decorative marks are presen
   expect(onSelect.mock.calls).toEqual([["Domains"], ["Add domain"]]);
 });
 
-it("announces that nothing matches, and moves only with the ordinary keys", () => {
+it("announces that nothing matches", () => {
   render(
     <Command label="Command palette">
       <CommandInput />
@@ -58,12 +60,7 @@ it("announces that nothing matches, and moves only with the ordinary keys", () =
   );
   const field = screen.getByRole("combobox", { name: "Command palette" });
   const status = screen.getByRole("status");
-  const selected = () => screen.getByRole("option", { selected: true }).textContent;
   expect(status.textContent).toBe("");
-
-  fireEvent.keyDown(field, { key: "ArrowDown" });
-  fireEvent.keyDown(field, { key: "k", ctrlKey: true });
-  expect(selected()).toContain("Settings");
 
   fireEvent.change(field, { target: { value: "zzz" } });
   expect(screen.getByRole("status")).toBe(status);
@@ -91,4 +88,44 @@ it("tells a screen reader which item is selected, also after typing", () => {
   expect(announced()).toBe("Settings");
   fireEvent.change(field, { target: { value: "zzz" } });
   expect(field.hasAttribute("aria-activedescendant")).toBe(false);
+});
+
+it("says nothing about an empty search before its items are known", () => {
+  const html = renderToString(
+    <Command>
+      <CommandList>
+        <CommandItem>Domains</CommandItem>
+      </CommandList>
+      <CommandEmpty>Nothing matches.</CommandEmpty>
+    </Command>,
+  );
+  expect(html).toContain("<output");
+  expect(html).toContain("Domains");
+  expect(html).not.toContain("Nothing matches.");
+});
+
+const items = (
+  <>
+    <CommandInput />
+    <CommandList>
+      <CommandItem>Domains</CommandItem>
+      <CommandItem>Settings</CommandItem>
+    </CommandList>
+  </>
+);
+
+/** The item selected after the arrow down and then Ctrl K, which is up in Vim. */
+function selectedAfterCtrlK() {
+  const field = screen.getByRole("combobox");
+  fireEvent.keyDown(field, { key: "ArrowDown" });
+  fireEvent.keyDown(field, { key: "k", ctrlKey: true });
+  return screen.getByRole("option", { selected: true }).textContent;
+}
+
+it("moves on Ctrl K inside a page, but not in the dialog that the shortcut opens", () => {
+  const { unmount } = render(<Command>{items}</Command>);
+  expect(selectedAfterCtrlK()).toBe("Domains");
+  unmount();
+  render(<CommandDialog open>{items}</CommandDialog>);
+  expect(selectedAfterCtrlK()).toBe("Settings");
 });
