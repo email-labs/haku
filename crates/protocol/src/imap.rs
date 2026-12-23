@@ -666,6 +666,10 @@ impl Session {
             Some(MailboxMutationOutcome::CannotRenameToInbox) => {
                 self.reply(format!("{tag} NO Cannot rename to INBOX"));
             }
+            Some(MailboxMutationOutcome::HasChildren) => {
+                // RFC 9051 section 7.1 HASCHILDREN response code.
+                self.reply(format!("{tag} NO [HASCHILDREN] Mailbox has children"));
+            }
             None => self.unavailable(&tag),
         }
     }

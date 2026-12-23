@@ -735,6 +735,40 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn unknown_mailbox_mutation_outcome_is_a_temporary_failure() -> anyhow::Result<()> {
+        let router = fake_organise_base().route(
+            DELETE_MAILBOX_PATH,
+            post(|Json(request): Json<DeleteMailboxRequest>| async move {
+                match request.name.as_str() {
+                    "Archive" => r#"{"outcome":"has_children"}"#.into_response(),
+                    _ => r#"{"outcome":"future_outcome"}"#.into_response(),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let output = converse(
+            Compute::new(url, SecretString::from("0".repeat(64))),
+            "a LOGIN mail@example.test secret\r\n\
+             b DELETE Archive\r\n\
+             c DELETE Future\r\n\
+             d LOGOUT\r\n",
+        )
+        .await?;
+        assert!(
+            output.contains("b NO [HASCHILDREN] Mailbox has children\r\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("c NO [UNAVAILABLE] Mail data is unavailable, try again later\r\n"),
+            "{output}"
+        );
+        assert!(!output.contains("c OK"), "{output}");
+        Ok(())
+    }
+
     async fn fake_organise_compute() -> anyhow::Result<Compute> {
         let router = fake_message_organise_routes(fake_mailbox_routes(fake_organise_base()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

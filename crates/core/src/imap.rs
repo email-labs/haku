@@ -38,6 +38,8 @@ pub enum MailboxMutationOutcome {
     CannotDeleteInbox,
     /// A Mailbox cannot be renamed to `INBOX`.
     CannotRenameToInbox,
+    /// The Mailbox has child Mailboxes and cannot be deleted.
+    HasChildren,
 }
 
 /// How `STORE` updates a Message's flags.
@@ -435,9 +437,11 @@ mod tests {
                 MailboxMutationOutcome::CannotRenameToInbox,
                 "cannot_rename_to_inbox",
             ),
+            (MailboxMutationOutcome::HasChildren, "has_children"),
         ] {
             assert_wire(&outcome, json!(wire))?;
         }
+        assert!(serde_json::from_str::<MailboxMutationOutcome>(r#""unknown_outcome""#).is_err());
         Ok(())
     }
 

@@ -800,6 +800,10 @@ fn refused_mailbox_management_commands_name_the_reason() {
             "a NO Cannot rename to INBOX\r\n",
         ),
         (
+            Some(MailboxMutationOutcome::HasChildren),
+            "a NO [HASCHILDREN] Mailbox has children\r\n",
+        ),
+        (
             None,
             "a NO [UNAVAILABLE] Mail data is unavailable, try again later\r\n",
         ),
@@ -810,6 +814,16 @@ fn refused_mailbox_management_commands_name_the_reason() {
         session.mailbox_mutated(outcome);
         assert_eq!(drain(&mut session), reply);
     }
+
+    let Event::DeleteMailbox(name) = next(&mut session, "b DELETE Archive\r\n") else {
+        panic!("expected delete");
+    };
+    assert_eq!(name, "Archive");
+    session.mailbox_mutated(Some(MailboxMutationOutcome::HasChildren));
+    assert_eq!(
+        drain(&mut session),
+        "b NO [HASCHILDREN] Mailbox has children\r\n"
+    );
 }
 
 #[test]
