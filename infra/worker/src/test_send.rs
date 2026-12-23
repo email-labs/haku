@@ -1,15 +1,15 @@
 //! Runs one-shot Test Send Jobs through the candidate Sending Connection.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
 use haku_contract::{RELEASE_TEST_SEND_PATH, ReleaseTestSendRequest, TEST_SEND_DIRECTORY};
 use haku_core::email_address::EmailAddress;
 use haku_delivery::{
-    BatchOutcome, DeliveryAdapter, DeliveryBatch, RecipientOutcome, relay::Correlation,
+    BatchOutcome, DeliveryAdapter, DeliveryBatch, RecipientOutcome,
+    relay::{Correlation, RelayClient},
 };
-use haku_id::WorkerId;
 use haku_jobs::{
     authority::ClaimAuthority,
     claims::JobRegistryError,
@@ -18,179 +18,61 @@ use haku_jobs::{
 use haku_storage::MessageStorage;
 use haku_telemetry::redact::ReplyStage;
 use secrecy::{ExposeSecret, SecretString};
-use sqlx::PgPool;
-use tokio::{
-    task::JoinSet,
-    time::{Instant, MissedTickBehavior},
-};
+use tokio::time::Instant;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{
     claim::log_claim_lost,
-    config::{Config, ConnectionSettings, SendingConfig},
+    config::{ConnectionSettings, SendingConfig},
+    diagnostics::report_registry_error,
     external_smtp::{self, SmtpSetupError},
-    submission::{self, SubmissionDelivery},
-    updates::ComputeUpdates,
 };
 
-/// Bound the number of open SMTP exchanges per Worker in addition to the per-Instance limit.
-const CONCURRENT_ATTEMPTS: usize = 16;
-/// Keep administrator-facing tests responsive without repeatedly querying the registry.
-const QUEUE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// A cleanup call is idempotent and can be retried by a later Worker poll.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// RFC 9106 recommends a fresh 128-bit random salt per credential.
 const CREDENTIAL_SALT_LENGTH: usize = 16;
 
-pub(crate) struct Worker {
-    registry: PgPool,
-    id: WorkerId,
-    config: Config,
+pub(crate) struct TestSendDelivery {
     storage: MessageStorage,
-    pub(crate) submissions: SubmissionDelivery,
+    relay: Option<RelayClient>,
     client: reqwest::Client,
     release_url: reqwest::Url,
-    updates: ComputeUpdates,
+    compute_secret: SecretString,
 }
 
-impl Worker {
+impl TestSendDelivery {
     pub(crate) fn new(
-        registry: PgPool,
-        id: WorkerId,
-        config: Config,
-        verifier: haku_jobs::activation::ActivationVerifier,
-    ) -> Result<Arc<Self>> {
+        directory: &Path,
+        relay: Option<RelayClient>,
+        compute_url: &reqwest::Url,
+        compute_secret: SecretString,
+    ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(RELEASE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
             .context("cannot initialize the Worker client")?;
-        let release_url = config.compute_url.join(RELEASE_TEST_SEND_PATH)?;
-        let storage = MessageStorage::new(config.message_directory.join(TEST_SEND_DIRECTORY));
-        let submissions = SubmissionDelivery::new(
-            config.message_directory.clone(),
-            verifier,
-            config.relay.clone(),
-        );
-        let updates = ComputeUpdates::new(&config.compute_url, config.compute_secret.clone())?;
-        Ok(Arc::new(Self {
-            registry,
-            id,
-            config,
+        let release_url = compute_url.join(RELEASE_TEST_SEND_PATH)?;
+        let storage = MessageStorage::new(directory.join(TEST_SEND_DIRECTORY));
+        Ok(Self {
             storage,
-            submissions,
+            relay,
             client,
             release_url,
-            updates,
-        }))
+            compute_secret,
+        })
     }
 
-    pub(crate) fn sending(&self) -> &SendingConfig {
-        &self.config.sending
-    }
-
-    fn queue(&self) -> TestQueue<'_> {
-        TestQueue::new(&self.registry, self.id, self.config.instance_claim_limit)
-    }
-
-    pub(crate) async fn run(self: &Arc<Self>, wake: &tokio::sync::Notify) {
-        let mut tick = tokio::time::interval(QUEUE_POLL_INTERVAL);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut attempts = JoinSet::new();
-        let mut releases = JoinSet::new();
-        // Apart from delivery, so a slow or absent Compute holds up no Job.
-        let mut updates = JoinSet::new();
-        loop {
-            tokio::select! {
-                () = next_poll(&mut tick, wake) => {
-                    self.poll(&mut attempts).await;
-                    self.poll_submissions(&mut attempts).await;
-                    if releases.is_empty() {
-                        let worker = Arc::clone(self);
-                        releases.spawn(async move { worker.release_objects().await });
-                    }
-                    if updates.is_empty() {
-                        let worker = Arc::clone(self);
-                        updates.spawn(async move {
-                            worker.updates.send(&worker.delivery_queue()).await;
-                        });
-                    }
-                }
-                Some(finished) = attempts.join_next() => report_task(finished),
-                Some(finished) = releases.join_next() => report_task(finished),
-                Some(finished) = updates.join_next() => report_task(finished),
-            }
-        }
-    }
-
-    async fn poll(self: &Arc<Self>, attempts: &mut JoinSet<()>) {
-        let queue = self.queue();
-        match queue.recover().await {
-            Ok(recovered) => recovered.iter().for_each(log_takeover),
-            Err(error) => report_registry_error("sending.test_recovery_failed", &error),
-        }
-        while attempts.len() < CONCURRENT_ATTEMPTS {
-            let claiming_at = Instant::now();
-            let claim = match queue.claim().await {
-                Ok(Some(claim)) => claim,
-                Ok(None) => break,
-                Err(error) => {
-                    report_registry_error("sending.test_claim_failed", &error);
-                    break;
-                }
-            };
-            let worker = Arc::clone(self);
-            attempts.spawn(async move { worker.attempt(claim, claiming_at).await });
-        }
-    }
-
-    async fn poll_submissions(self: &Arc<Self>, attempts: &mut JoinSet<()>) {
-        let queue = self.delivery_queue();
-        submission::recover(&queue).await;
-        submission::expire(&queue).await;
-        if let Err(error) = queue
-            .prune_diagnostics(self.config.diagnostic_retention)
-            .await
-        {
-            report_registry_error("job.diagnostic_prune_failed", &error);
-        }
-        while attempts.len() < CONCURRENT_ATTEMPTS {
-            let claiming_at = Instant::now();
-            let claim = match queue.claim().await {
-                Ok(Some(claim)) => claim,
-                Ok(None) => break,
-                Err(error) => {
-                    report_registry_error("job.claim_failed", &error);
-                    break;
-                }
-            };
-            let worker = Arc::clone(self);
-            attempts.spawn(async move {
-                worker
-                    .submissions
-                    .attempt(
-                        &worker.delivery_queue(),
-                        &worker.config.sending,
-                        claim,
-                        claiming_at,
-                    )
-                    .await;
-            });
-        }
-    }
-
-    fn delivery_queue(&self) -> haku_jobs::submission::DeliveryQueue<'_> {
-        haku_jobs::submission::DeliveryQueue::new(
-            &self.registry,
-            self.id,
-            self.config.instance_claim_limit,
-            self.config.retry,
-        )
-    }
-
-    async fn attempt(&self, claim: TestClaim, claiming_at: Instant) {
+    pub(crate) async fn attempt(
+        &self,
+        queue: &TestQueue<'_>,
+        sending: &SendingConfig,
+        claim: TestClaim,
+        claiming_at: Instant,
+    ) {
         let span = tracing::info_span!(
             "test_send_delivery",
             job_id = %claim.job_id,
@@ -202,12 +84,11 @@ impl Worker {
         );
         async {
             log_claimed(&claim);
-            let queue = self.queue();
             let authority = ClaimAuthority::new(claiming_at);
             let outcome = authority
                 .hold(
-                    || renew(&queue, &claim),
-                    self.deliver(&queue, &claim, &authority),
+                    || renew(queue, &claim),
+                    self.deliver(queue, sending, &claim, &authority),
                 )
                 .await;
             let crossed_handoff = authority.crossed_handoff() && outcome.has_handoff_result();
@@ -220,7 +101,7 @@ impl Worker {
                 }
             }
             log_attempt(&outcome);
-            let save = checkpoint(&queue, &claim, outcome, claiming_at);
+            let save = checkpoint(queue, &claim, outcome, claiming_at);
             let saved = if crossed_handoff {
                 save.await
             } else {
@@ -237,10 +118,11 @@ impl Worker {
     async fn deliver(
         &self,
         queue: &TestQueue<'_>,
+        sending: &SendingConfig,
         claim: &TestClaim,
         authority: &ClaimAuthority,
     ) -> TestOutcome {
-        let Some(connection) = self.config.sending.connection(&claim.connection) else {
+        let Some(connection) = sending.connection(&claim.connection) else {
             return failed(ReplyStage::Connect, "missing_connection");
         };
         let Ok(settings) = serde_json::to_value(&connection.settings) else {
@@ -270,7 +152,7 @@ impl Worker {
                 },
             },
             ConnectionSettings::HakuRelay => {
-                let Some(relay) = &self.config.relay else {
+                let Some(relay) = &self.relay else {
                     return failed(ReplyStage::Connect, "relay_unconfigured");
                 };
                 Box::new(relay.attempt(
@@ -333,8 +215,8 @@ impl Worker {
         }
     }
 
-    async fn release_objects(&self) {
-        let ids = match self.queue().objects_to_release().await {
+    pub(crate) async fn release_objects(&self, queue: &TestQueue<'_>) {
+        let ids = match queue.objects_to_release().await {
             Ok(ids) => ids,
             Err(error) => {
                 report_registry_error("sending.test_cleanup_query_failed", &error);
@@ -345,7 +227,7 @@ impl Worker {
             let released = self
                 .client
                 .post(self.release_url.clone())
-                .bearer_auth(self.config.compute_secret.expose_secret())
+                .bearer_auth(self.compute_secret.expose_secret())
                 .json(&ReleaseTestSendRequest { test_id })
                 .send()
                 .await
@@ -357,10 +239,10 @@ impl Worker {
     }
 }
 
-async fn next_poll(tick: &mut tokio::time::Interval, wake: &tokio::sync::Notify) {
-    tokio::select! {
-        _tick = tick.tick() => {}
-        () = wake.notified() => {}
+pub(crate) async fn recover(queue: &TestQueue<'_>) {
+    match queue.recover().await {
+        Ok(recovered) => recovered.iter().for_each(log_takeover),
+        Err(error) => report_registry_error("sending.test_recovery_failed", &error),
     }
 }
 
@@ -556,20 +438,6 @@ async fn fingerprint(
 
 fn failed(stage: ReplyStage, reason: &'static str) -> TestOutcome {
     TestOutcome::Failed { stage, reason }
-}
-
-fn report_registry_error(event: &'static str, error: &JobRegistryError) {
-    tracing::warn!(
-        event,
-        sqlstate = error.sqlstate().as_deref(),
-        "Job registry operation failed"
-    );
-}
-
-fn report_task(result: Result<(), tokio::task::JoinError>) {
-    if let Err(_error) = result {
-        tracing::error!(event = "job.task_failed", "Job task failed");
-    }
 }
 
 #[cfg(test)]
