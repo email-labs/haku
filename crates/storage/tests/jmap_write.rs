@@ -262,6 +262,112 @@ async fn mailbox_set_destroys_parent_and_child_bottom_up() -> TestResult {
     Ok(())
 }
 
+fn update_mailbox_name_or_parent(
+    id: &str,
+    name: Option<&str>,
+    clear_parent: bool,
+    is_subscribed: Option<bool>,
+) -> UpdateMailboxInput {
+    UpdateMailboxInput {
+        id: id.into(),
+        name: name.map(str::to_owned),
+        parent_id: clear_parent.then_some(None),
+        role: None,
+        sort_order: None,
+        is_subscribed,
+    }
+}
+
+#[tokio::test]
+async fn mailbox_set_refuses_names_imap_cannot_reach() -> TestResult {
+    let s = seeded().await?;
+    let (work, nested_inbox, child_of_inbox) = (mailbox_id(20), mailbox_id(21), mailbox_id(22));
+
+    let refused_only = s
+        .databases
+        .set_mailboxes(
+            instance(1),
+            &s.account,
+            &mailbox_set(
+                Some(0),
+                vec![
+                    create_mailbox_input("slash", mailbox_id(23), "Work/Sub", None, None),
+                    create_mailbox_input("lower", mailbox_id(24), "inbox", None, None),
+                    create_mailbox_input("mixed", mailbox_id(25), "Inbox", None, None),
+                    create_mailbox_input("upper", mailbox_id(26), "INBOX", None, None),
+                ],
+                Vec::new(),
+                Vec::new(),
+                false,
+            ),
+        )
+        .await?;
+    assert_eq!((refused_only.old_state, refused_only.new_state), (0, 0));
+    assert_eq!(refused_only.created, []);
+    assert_eq!(refused_only.not_created.len(), 4);
+    assert!(
+        refused_only
+            .not_created
+            .iter()
+            .all(|(_, failure)| matches!(failure, MailboxSetFailure::InvalidName(_)))
+    );
+
+    let created = s
+        .databases
+        .set_mailboxes(
+            instance(1),
+            &s.account,
+            &mailbox_set(
+                Some(0),
+                vec![
+                    create_mailbox_input("work", work, "Work", None, None),
+                    create_mailbox_input("nested", nested_inbox, "inbox", Some("#work"), None),
+                    create_mailbox_input("sub", child_of_inbox, "Sub", Some(&s.inbox_id), None),
+                ],
+                Vec::new(),
+                Vec::new(),
+                false,
+            ),
+        )
+        .await?;
+    assert_eq!((created.old_state, created.new_state), (0, 1));
+    assert_eq!(created.created.len(), 3);
+
+    let updates = s
+        .databases
+        .set_mailboxes(
+            instance(1),
+            &s.account,
+            &mailbox_set(
+                Some(1),
+                Vec::new(),
+                vec![
+                    update_mailbox_name_or_parent(
+                        &work.to_string(),
+                        Some("Work/Child"),
+                        false,
+                        None,
+                    ),
+                    update_mailbox_name_or_parent(&nested_inbox.to_string(), None, true, None),
+                    update_mailbox_name_or_parent(&s.inbox_id, Some("INBOX"), false, Some(true)),
+                ],
+                Vec::new(),
+                false,
+            ),
+        )
+        .await?;
+    assert_eq!((updates.old_state, updates.new_state), (1, 2));
+    assert_eq!(updates.updated, [s.inbox_id.as_str()]);
+    assert_eq!(updates.not_updated.len(), 2);
+    assert!(
+        updates
+            .not_updated
+            .iter()
+            .all(|(_, failure)| matches!(failure, MailboxSetFailure::InvalidName(_)))
+    );
+    Ok(())
+}
+
 async fn seed_archive_and_two_messages(s: &Seeded, archive_id: MailboxId) -> TestResult {
     s.databases
         .set_mailboxes(

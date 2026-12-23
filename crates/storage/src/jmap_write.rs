@@ -140,6 +140,8 @@ pub enum MailboxSetFailure {
     Forbidden(String),
     /// The Mailbox is also being destroyed in this call.
     WillDestroy,
+    /// `name` cannot be represented in the shared Mailbox hierarchy.
+    InvalidName(String),
     /// `parentId` does not exist or forms a cycle.
     InvalidParent(String),
     /// Another Mailbox with the same parent already has this name.
@@ -868,6 +870,25 @@ fn creates_parent_cycle<'a>(
     }
 }
 
+fn validate_mailbox_name(
+    name: &str,
+    parent_id: Option<&str>,
+    is_inbox: bool,
+) -> Option<MailboxSetFailure> {
+    // IMAP uses '/' as its hierarchy delimiter and reserves top-level INBOX in any case (RFC 8621 section 2).
+    if name.contains('/') {
+        return Some(MailboxSetFailure::InvalidName(
+            "Mailbox name must not contain '/'".into(),
+        ));
+    }
+    if !is_inbox && parent_id.is_none() && name.eq_ignore_ascii_case("INBOX") {
+        return Some(MailboxSetFailure::InvalidName(
+            "INBOX is reserved at the top level".into(),
+        ));
+    }
+    None
+}
+
 fn validate_new_mailbox(
     state_map: &HashMap<String, MailboxState>,
     self_id: Option<&str>,
@@ -875,6 +896,12 @@ fn validate_new_mailbox(
     parent_id: Option<&str>,
     role: Option<&str>,
 ) -> Option<MailboxSetFailure> {
+    let is_inbox = self_id
+        .and_then(|id| state_map.get(id))
+        .is_some_and(|mailbox| mailbox.role.as_deref() == Some("inbox"));
+    if let Some(failure) = validate_mailbox_name(name, parent_id, is_inbox) {
+        return Some(failure);
+    }
     for other in state_map.values() {
         if self_id == Some(other.id.as_str()) {
             continue;

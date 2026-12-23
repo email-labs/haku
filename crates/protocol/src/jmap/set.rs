@@ -674,6 +674,13 @@ fn parse_mailbox_name(field: &Value) -> Result<String, SetError> {
             "Mailbox name must not contain control characters",
         ));
     }
+    // IMAP uses '/' as its hierarchy delimiter, so a JMAP Mailbox name with '/' cannot be reached over IMAP (RFC 8621 section 2).
+    if name.contains('/') {
+        return Err(SetError::invalid_properties(
+            ["name"],
+            "Mailbox name must not contain '/'",
+        ));
+    }
     Ok(name.to_owned())
 }
 
@@ -962,6 +969,21 @@ mod tests {
         assert_eq!(patch.sort_order, Some(5));
         assert_eq!(patch.is_subscribed, Some(true));
         Ok(())
+    }
+
+    #[test]
+    fn mailbox_name_rejects_slashes_on_create_and_update() {
+        for bad in ["Work/Projects", "/", "/Leading", "Trailing/"] {
+            let create_err = parse_mailbox_create(&json!({ "name": bad }))
+                .expect_err("slash in mailbox name must fail on create");
+            assert_eq!(create_err.kind, SetErrorKind::InvalidProperties);
+            assert_eq!(create_err.properties, Some(vec!["name".to_owned()]));
+
+            let patch_err = parse_mailbox_patch(&json!({ "name": bad }))
+                .expect_err("slash in mailbox name must fail on update");
+            assert_eq!(patch_err.kind, SetErrorKind::InvalidProperties);
+            assert_eq!(patch_err.properties, Some(vec!["name".to_owned()]));
+        }
     }
 
     #[test]
