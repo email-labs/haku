@@ -51,6 +51,7 @@ test("a User creates an Organization and switches between those they own", async
   await test.step("the new Organization asks for its first domain", async () => {
     await userMenu(page).click();
     await page.getByRole("button", { name: "Create organization" }).click();
+    await expect(field(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(field(page)).toHaveAccessibleDescription(/Enter a name for the organization/);
     await expectAccessible(page);
