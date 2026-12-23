@@ -51,14 +51,14 @@ impl Compute {
     pub(crate) fn deliver_message(&self, envelope: &Envelope<'_>) -> DeliveryUpload {
         let request = self
             .client
-            .post(self.endpoint(DELIVER_MESSAGE_PATH))
+            .post(DELIVER_MESSAGE_PATH)
             .header(RECIPIENTS_HEADER, format_recipients(envelope.recipients))
             .header(CLIENT_IP_HEADER, envelope.client_ip.to_string())
             .header(RECEIVED_BY_HEADER, envelope.received_by)
             .header(RECEIVED_WITH_HEADER, envelope.protocol.as_str())
             .header(HELO_HEADER, envelope.helo)
             .header(MAIL_FROM_HEADER, envelope.mail_from);
-        DeliveryUpload(self.start_upload(DELIVER_MESSAGE_PATH, request))
+        DeliveryUpload(StreamUpload::start(DELIVER_MESSAGE_PATH, request))
     }
 }
 

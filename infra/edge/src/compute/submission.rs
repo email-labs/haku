@@ -32,12 +32,12 @@ impl Compute {
         metadata.set_sensitive(true);
         let request = self
             .client
-            .post(self.endpoint(SUBMIT_MESSAGE_PATH))
+            .post(SUBMIT_MESSAGE_PATH)
             .header(SUBMISSION_ENVELOPE_HEADER, metadata)
             .header(RECEIVED_WITH_HEADER, protocol.as_str());
         Ok(SubmissionUpload {
             submission_id: envelope.submission_id,
-            upload: self.start_upload(SUBMIT_MESSAGE_PATH, request),
+            upload: StreamUpload::start(SUBMIT_MESSAGE_PATH, request),
         })
     }
 }

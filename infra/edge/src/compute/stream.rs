@@ -8,7 +8,7 @@ use std::{convert::Infallible, io, iter, panic, pin::pin, time::Duration};
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt as _, stream};
 use haku_id::RequestId;
-use reqwest::{Body, RequestBuilder, Response, StatusCode, header::HeaderMap};
+use reqwest::{Body, Response, StatusCode, header::HeaderMap};
 use serde::de::DeserializeOwned;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -17,8 +17,8 @@ use tokio::{
 };
 
 use super::{
-    Compute,
     call::{CallFailure, FailureEvents},
+    request::ComputeRequest,
 };
 
 /// Longest wait for Compute to accept the next part of a body, from RFC 5321 §4.5.3.2.5's DATA
@@ -83,33 +83,6 @@ struct OfferedPart {
     taken: oneshot::Sender<Instant>,
 }
 
-impl Compute {
-    /// Starts a request that already has its whole body, if any.
-    pub(super) fn start_stream(&self, path: &'static str, request: RequestBuilder) -> StreamCall {
-        let (request, request_id) = self.identify(request);
-        let response =
-            tokio::spawn(async move { request.send().await.map_err(CallFailure::incomplete) });
-        StreamCall {
-            path,
-            request_id,
-            response,
-            awaiting_answer_since: Instant::now(),
-        }
-    }
-
-    /// Starts a request whose body follows in parts.
-    pub(super) fn start_upload(&self, path: &'static str, request: RequestBuilder) -> StreamUpload {
-        let (parts, receiver) = mpsc::channel(BODY_QUEUE_LENGTH);
-        let body = Body::wrap_stream(stream::unfold(Some(receiver), next_part));
-        let call = self.start_stream(path, request.body(body));
-        let body = StreamBody {
-            request_id: call.request_id,
-            parts,
-        };
-        StreamUpload { call, body }
-    }
-}
-
 /// Gives the HTTP client the next part, which it asks for once it has room for one.
 ///
 /// Ends the body with an error unless [`Part::End`] is taken, so that a partial upload fails.
@@ -154,6 +127,16 @@ fn started(
 }
 
 impl StreamCall {
+    /// Starts a request that already has its whole body, if any.
+    pub(super) fn start(path: &'static str, request: ComputeRequest) -> Self {
+        Self {
+            path,
+            request_id: request.id(),
+            response: tokio::spawn(request.send_stream()),
+            awaiting_answer_since: Instant::now(),
+        }
+    }
+
     /// Waits for Compute to start answering. The body must already be sent.
     pub(super) async fn answer(&mut self) -> Result<StreamAnswer, CallFailure> {
         timeout_at(self.answer_deadline(), &mut self.response)
@@ -264,6 +247,18 @@ impl StreamBody {
 }
 
 impl StreamUpload {
+    /// Starts a request whose body follows in parts.
+    pub(super) fn start(path: &'static str, request: ComputeRequest) -> Self {
+        let (parts, receiver) = mpsc::channel(BODY_QUEUE_LENGTH);
+        let body = Body::wrap_stream(stream::unfold(Some(receiver), next_part));
+        let call = StreamCall::start(path, request.body(body));
+        let body = StreamBody {
+            request_id: call.request_id,
+            parts,
+        };
+        Self { call, body }
+    }
+
     /// Sends the next part of the body, waiting while Compute is behind.
     ///
     /// `Ok` does not mean Compute accepted the part: a request that already ended is reported by

@@ -4,12 +4,11 @@
 
 use std::{fmt, time::Duration};
 
-use haku_contract::REQUEST_ID_HEADER;
 use haku_id::RequestId;
-use reqwest::{RequestBuilder, Response, StatusCode, header::AUTHORIZATION};
+use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 
-use super::{Compute, new_request_id};
+use super::request::ComputeRequest;
 
 /// Total time for a call Compute answers from its databases, a judgement rather than a
 /// measurement. If a healthy call needs longer, raise the limit for that call.
@@ -18,7 +17,7 @@ pub(super) const SHORT_CALL_TIMEOUT: Duration = Duration::from_mins(1);
 /// What a call with a total limit does at Compute, which decides that limit.
 ///
 /// A call that carries a Message or other content of any size has no total limit, so it is
-/// started with [`Compute::start_stream`] or [`Compute::start_upload`] instead.
+/// started in [`super::stream`] instead.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CallKind {
     /// Compute answers as soon as it can.
@@ -36,7 +35,7 @@ pub(super) enum CallKind {
 }
 
 impl CallKind {
-    fn total_limit(self) -> Duration {
+    pub(super) fn total_limit(self) -> Duration {
         match self {
             Self::Short { limit } => limit,
             Self::LongWait { held, limit } => held + limit,
@@ -132,52 +131,33 @@ impl fmt::Display for CallFailure {
     }
 }
 
-impl Compute {
-    /// Adds Edge's secret and a new Request ID, which is returned too.
-    pub(super) fn identify(&self, request: RequestBuilder) -> (RequestBuilder, RequestId) {
-        let request_id = new_request_id();
-        let request = request
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, request_id.to_string());
-        (request, request_id)
-    }
-
-    /// Sends a request with Edge's secret and a new Request ID, and reads the whole answer
-    /// within the limit of its kind.
-    ///
-    /// `Err` means Compute could not answer, which is already logged. The request may still have
-    /// taken effect, so a change is never sent again.
-    pub(super) async fn exchange<R: DeserializeOwned>(
-        &self,
-        kind: CallKind,
-        path: &str,
-        events: FailureEvents,
-        request: RequestBuilder,
-    ) -> Result<R, ()> {
-        let (request, request_id) = self.identify(request);
-        read_answer(request.timeout(kind.total_limit()))
-            .await
-            .map_err(|failure| failure.log(events, path, request_id))
-    }
-}
-
-async fn read_answer<R: DeserializeOwned>(request: RequestBuilder) -> Result<R, CallFailure> {
-    let answer = send(request)
-        .await?
-        .bytes()
+/// Sends a request and reads the whole answer within the limit of its kind.
+///
+/// `Err` means Compute could not answer, which is already logged. The request may still have
+/// taken effect, so a change is never sent again.
+pub(super) async fn exchange<R: DeserializeOwned>(
+    kind: CallKind,
+    path: &str,
+    events: FailureEvents,
+    request: ComputeRequest,
+) -> Result<R, ()> {
+    let request_id = request.id();
+    read_answer(request, kind)
         .await
-        .map_err(CallFailure::incomplete)?;
-    serde_json::from_slice(&answer).map_err(CallFailure::InvalidAnswer)
+        .map_err(|failure| failure.log(events, path, request_id))
 }
 
-/// Sends a request and accepts only a successful status, so a redirect is a failure too.
-async fn send(request: RequestBuilder) -> Result<Response, CallFailure> {
-    let response = request.send().await.map_err(CallFailure::incomplete)?;
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(CallFailure::Refused(response.status()))
+async fn read_answer<R: DeserializeOwned>(
+    request: ComputeRequest,
+    kind: CallKind,
+) -> Result<R, CallFailure> {
+    let response = request.send(kind).await?;
+    // A redirect is a failure too.
+    if !response.status().is_success() {
+        return Err(CallFailure::Refused(response.status()));
     }
+    let answer = response.bytes().await.map_err(CallFailure::incomplete)?;
+    serde_json::from_slice(&answer).map_err(CallFailure::InvalidAnswer)
 }
 
 #[cfg(test)]

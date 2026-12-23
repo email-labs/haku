@@ -6,14 +6,15 @@ use axum::body::Bytes;
 use futures_util::{Stream, stream};
 use haku_contract::{JMAP_ORIGIN_HEADER, MAIL_AUTHORIZATION_HEADER};
 use reqwest::{
-    Method, RequestBuilder, StatusCode,
+    Method, StatusCode,
     header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
 
 use super::{
     Compute,
     call::{CallFailure, FailureEvents},
-    stream::{StreamAnswer, StreamCall, held_body},
+    request::ComputeRequest,
+    stream::{StreamAnswer, StreamCall, StreamUpload, held_body},
 };
 
 const JMAP_EVENTS: FailureEvents = FailureEvents {
@@ -56,7 +57,7 @@ impl Compute {
     /// Passes on a request without a body; `Err` means Compute could not answer.
     pub(crate) async fn jmap_get(&self, request: &JmapRequest<'_>) -> Result<JmapAnswer, ()> {
         let get = self.jmap_request(Method::GET, request);
-        answered(self.start_stream(request.path, get)).await
+        answered(StreamCall::start(request.path, get)).await
     }
 
     /// Passes on a request with its whole body; `Err` means Compute could not answer.
@@ -83,15 +84,14 @@ impl Compute {
         body: impl Stream<Item = Result<Bytes, E>>,
     ) -> Result<JmapAnswer, ()> {
         let post = self.jmap_request(Method::POST, request);
-        let mut upload = self.start_upload(request.path, post);
+        let mut upload = StreamUpload::start(request.path, post);
         let answer = upload.relay(body).await;
         JmapAnswer::new(upload.call, answer)
     }
 
-    fn jmap_request(&self, method: Method, request: &JmapRequest<'_>) -> RequestBuilder {
-        let mut url = self.endpoint(&format!("{}{}", request.path, request.rest));
-        url.set_query(request.query);
-        let mut passed = self.client.request(method, url);
+    fn jmap_request(&self, method: Method, request: &JmapRequest<'_>) -> ComputeRequest {
+        let path = format!("{}{}", request.path, request.rest);
+        let mut passed = self.client.request(method, &path, request.query);
         for (name, passed_name) in PASSED_HEADERS {
             if let Some(value) = request.client_headers.get(name) {
                 passed = passed.header(passed_name, value);
