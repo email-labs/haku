@@ -1,6 +1,7 @@
 //! Registry handlers for outbound delivery Jobs.
 
 pub mod activation;
+pub mod attempt;
 pub mod authority;
 pub mod claims;
 pub mod outbox;

@@ -9,6 +9,7 @@ use haku_delivery::{
 };
 use haku_jobs::{
     activation::{ActivationRegistryError, ActivationVerifier, BatchActivation},
+    attempt::{self, JobAttempt, SaveResult},
     authority::ClaimAuthority,
     claims::JobRegistryError,
     progress::RecipientProgress,
@@ -28,7 +29,6 @@ use tracing::Instrument as _;
 
 use crate::{
     activation,
-    claim::log_claim_lost,
     config::{ConnectionSettings, SendingConfig},
     external_smtp::{self, SmtpSetupError},
 };
@@ -97,40 +97,15 @@ impl SubmissionDelivery {
             queue_age_ms = claim.queue_age_ms,
             destination_domain = tracing::field::Empty,
         );
-        let authority = ClaimAuthority::new(claiming_at);
         async {
             tracing::info!(event = "job.claimed", "claimed Submission delivery Job");
-            let (batch, outcome) = authority
-                .hold(
-                    || renew(queue, &claim),
-                    self.deliver(queue, sending, &claim, &authority),
-                )
-                .await;
-            let claim = batch.as_ref();
-            let crossed_handoff = authority.crossed_handoff() && outcome.has_handoff_result();
-            let lost = !authority.has_authority();
-            if lost {
-                log_claim_lost(
-                    &lost_stage(crossed_handoff, claim, &outcome),
-                    !crossed_handoff,
-                );
-                if !crossed_handoff {
-                    return;
-                }
-            }
-            log_attempt(claim, &outcome);
-            let save = checkpoint(queue, claim, &outcome);
-            let saved = if crossed_handoff {
-                save.await
-            } else {
-                authority.checkpoint_while_live(save).await == Some(true)
+            let job = ClaimedSubmission {
+                delivery: self,
+                queue,
+                sending,
+                claim: &claim,
             };
-            if !saved && !lost {
-                log_claim_lost(
-                    &lost_stage(crossed_handoff, claim, &outcome),
-                    !crossed_handoff,
-                );
-            }
+            attempt::run(&job, claiming_at).await;
         }
         .instrument(span)
         .await;
@@ -302,21 +277,53 @@ impl SubmissionDelivery {
     }
 }
 
-async fn renew(queue: &DeliveryQueue<'_>, claim: &DeliveryClaim) -> Result<bool, JobRegistryError> {
-    queue.renew(claim).await.inspect_err(|error| {
-        tracing::warn!(
-            event = "job.renewal_failed",
-            sqlstate = error.sqlstate().as_deref(),
-            "could not renew the claim"
-        );
-    })
+/// A claimed Submission and what delivering it needs.
+struct ClaimedSubmission<'a> {
+    delivery: &'a SubmissionDelivery,
+    queue: &'a DeliveryQueue<'a>,
+    sending: &'a SendingConfig,
+    claim: &'a DeliveryClaim,
 }
 
-/// Where the exchange stood when authority was lost.
-fn lost_stage(crossed_handoff: bool, claim: &DeliveryClaim, outcome: &AttemptOutcome) -> String {
-    if crossed_handoff {
-        return ReplyStage::FinalReply.as_str().to_owned();
+impl<'a> JobAttempt for ClaimedSubmission<'a> {
+    /// The recipients attempted, which a Relay batch narrows, and what came of them.
+    type Outcome = (Cow<'a, DeliveryClaim>, AttemptOutcome);
+
+    async fn renew(&self) -> Result<bool, JobRegistryError> {
+        self.queue.renew(self.claim).await.inspect_err(|error| {
+            tracing::warn!(
+                event = "job.renewal_failed",
+                sqlstate = error.sqlstate().as_deref(),
+                "could not renew the claim"
+            );
+        })
     }
+
+    async fn deliver(&self, authority: &ClaimAuthority) -> Self::Outcome {
+        self.delivery
+            .deliver(self.queue, self.sending, self.claim, authority)
+            .await
+    }
+
+    async fn save(&self, (claim, outcome): &Self::Outcome) -> SaveResult {
+        checkpoint(self.queue, claim, outcome).await
+    }
+
+    fn has_handoff_result(&self, (_claim, outcome): &Self::Outcome) -> bool {
+        outcome.has_handoff_result()
+    }
+
+    fn stopped_stage(&self, (claim, outcome): &Self::Outcome) -> Cow<'static, str> {
+        stopped_stage(claim, outcome).into()
+    }
+
+    fn log_attempt(&self, (claim, outcome): &Self::Outcome) {
+        log_attempt(claim, outcome);
+    }
+}
+
+/// Where the exchange stood when it was stopped before the handoff.
+fn stopped_stage(claim: &DeliveryClaim, outcome: &AttemptOutcome) -> String {
     let diagnostics: Vec<_> = claim
         .assess(outcome)
         .into_iter()
@@ -487,26 +494,24 @@ fn log_group(progress: &RecipientProgress, recipient_count: usize) {
     );
 }
 
-/// Says false when the claim no longer held the Job, so nothing was saved.
+/// Tries once to save the outcome. A response lost after the commit is checked by the next try,
+/// which uses the same attempt ID.
 async fn checkpoint(
     queue: &DeliveryQueue<'_>,
     claim: &DeliveryClaim,
     outcome: &AttemptOutcome,
-) -> bool {
-    // A response lost after the commit is checked using the same attempt ID.
-    let mut result = queue.checkpoint(claim, outcome).await;
-    if let Err(error) = &result {
-        log_checkpoint_error(error);
-        result = queue.checkpoint(claim, outcome).await;
-    }
-    match result {
+) -> SaveResult {
+    match queue.checkpoint(claim, outcome).await {
         Ok(Some(Checkpointed::Scheduled(retry))) => log_deferred(outcome, &retry),
         Ok(Some(Checkpointed::Completed(completion))) => log_completed(&completion),
         Ok(Some(Checkpointed::Repeated)) => log_repeated(),
-        Ok(None) => return false,
-        Err(error) => log_checkpoint_error(&error),
+        Ok(None) => return SaveResult::ClaimLost,
+        Err(error) => {
+            log_checkpoint_error(&error);
+            return SaveResult::Failed;
+        }
     }
-    true
+    SaveResult::Saved
 }
 
 fn log_checkpoint_error(error: &JobRegistryError) {
