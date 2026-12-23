@@ -1,5 +1,5 @@
 import { StatTile } from "../../examples/stat-tile";
-import { accounts, received14 } from "../../examples/demo-data";
+import { received14 } from "../../examples/demo-data";
 
 export function StatTileFigures() {
   return (
@@ -21,7 +21,7 @@ export function StatTileFigures() {
       />
       <StatTile
         label="Mail accounts"
-        value={accounts.length}
+        value={32}
         description="1 never signed in"
         descriptionTone="warning"
       />

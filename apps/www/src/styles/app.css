@@ -89,19 +89,6 @@
 @utility grid-cols-meta {
   grid-template-columns: 4.5rem 1fr;
 }
-@utility grid-cols-rail {
-  grid-template-columns: 14rem 1fr;
-}
-@utility grid-cols-step {
-  grid-template-columns: 3rem 3ch 1fr;
-}
-@utility grid-cols-split {
-  grid-template-columns: 1fr 2fr;
-}
-/* The console example's own viewport on its page: most of the screen under the site header. */
-@utility h-stage {
-  height: calc(100svh - --spacing(32));
-}
 /* An email body is rendered on paper white whatever the theme. */
 @utility bg-paper {
   background-color: white;

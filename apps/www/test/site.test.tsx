@@ -432,17 +432,17 @@ describe("page metadata", () => {
 const sitePaths = pageTitles.map(({ to }) => to);
 
 /**
- * Pages whose demo renders a PageHeaderTitle of its own. The page title and the demo's title are
- * both h1s there, so these two pages have two. Every other page has exactly one.
+ * The page whose demo renders a PageHeaderTitle of its own. The page title and the demo's title are
+ * both h1s there, so it has two. Every other page has exactly one.
  */
-const pagesWithDemoHeading = ["/design/components/page-header", "/design/examples/console"];
+const pageWithDemoHeading = "/design/components/page-header";
 
 describe("headings", () => {
   it.each(sitePaths)(
     "has one h1 on %s, unless its demo renders a title of its own",
     async (path) => {
       await renderAt(path);
-      const expected = pagesWithDemoHeading.includes(path) ? 2 : 1;
+      const expected = path === pageWithDemoHeading ? 2 : 1;
       expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(expected);
     },
   );
