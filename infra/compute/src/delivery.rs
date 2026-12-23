@@ -905,58 +905,18 @@ pub(crate) mod tests {
 
     /// Storage Quota refusals Compute gives the edge before and during delivery.
     mod recipient_storage {
-        use std::{net::SocketAddr, sync::Arc};
+        use std::sync::Arc;
 
-        use haku_auth::dns::testing::FakeDns;
         use haku_id::InstanceId;
-        use secrecy::SecretString;
-        use sqlx::{postgres::PgPoolOptions, types::Text};
+        use sqlx::types::Text;
 
         use crate::{
-            Compute, router,
-            tests::{EDGE_HOSTNAME, post},
+            Compute,
+            tests::{post, registry_compute, serve},
         };
 
         const DOMAIN: &str = "example.test";
         const INSTANCE: InstanceId = InstanceId::from_u128(1);
-
-        /// A Compute whose registry is a test PostgreSQL with an empty routing table, or `None`
-        /// when no test registry is configured.
-        async fn registry_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
-            let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
-                return Ok(None);
-            };
-            let (directory, compute) = super::test_compute(1024).await?;
-            let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
-            compute.registry = PgPoolOptions::new()
-                .max_connections(1)
-                .connect(&url)
-                .await?;
-            compute.storage_quotas =
-                crate::storage_quotas::StorageQuotaLookup::Registry(compute.registry.clone());
-            sqlx::raw_sql(
-                "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
-                 CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
-            )
-            .execute(&compute.registry)
-            .await?;
-            Ok(Some((directory, compute)))
-        }
-
-        async fn serve(compute: Arc<Compute>) -> anyhow::Result<SocketAddr> {
-            let application = router(
-                compute,
-                FakeDns::default(),
-                EDGE_HOSTNAME.to_owned(),
-                SecretString::from("c".repeat(64)),
-                SecretString::from("e".repeat(64)),
-                SecretString::from("a".repeat(64)),
-            );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let address = listener.local_addr()?;
-            tokio::spawn(async move { axum::serve(listener, application).await });
-            Ok(address)
-        }
 
         async fn seed_recipient_storage(
             compute: &Compute,

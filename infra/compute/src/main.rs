@@ -13,6 +13,7 @@ mod message_index;
 mod outbox;
 mod required_records;
 mod routing;
+mod sign_in;
 mod status;
 mod storage_quotas;
 mod submission;
@@ -532,6 +533,8 @@ fn write_conflict_caused_by(message: &'static str, cause: impl Display) -> Statu
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::{net::SocketAddr, sync::Arc};
+
     use argon2::{ARGON2ID_IDENT, Argon2, PasswordHash, PasswordVerifier};
     use secrecy::{ExposeSecret, SecretString};
 
@@ -542,14 +545,26 @@ pub(crate) mod tests {
         RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, RemoveMailAccountRequest,
         SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
+    use sqlx::postgres::PgPoolOptions;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    use super::{MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
+    use super::{Compute, MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
 
     pub(crate) async fn post(
         address: std::net::SocketAddr,
         path: &str,
         token: Option<&str>,
+        body: Option<&str>,
+    ) -> anyhow::Result<String> {
+        post_with_headers(address, path, token, "", body).await
+    }
+
+    /// Posts with more headers, each ending in CRLF.
+    pub(crate) async fn post_with_headers(
+        address: std::net::SocketAddr,
+        path: &str,
+        token: Option<&str>,
+        headers: &str,
         body: Option<&str>,
     ) -> anyhow::Result<String> {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -559,7 +574,7 @@ pub(crate) mod tests {
         let content_type = body.map_or("", |_| "Content-Type: application/json\r\n");
         let body = body.unwrap_or_default();
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: compute\r\n{authorization}{content_type}\
+            "POST {path} HTTP/1.1\r\nHost: compute\r\n{authorization}{content_type}{headers}\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len(),
         );
@@ -567,6 +582,44 @@ pub(crate) mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).await?;
         Ok(response)
+    }
+
+    /// A Compute whose registry is a test PostgreSQL with an empty routing table, or `None`
+    /// when no test registry is configured.
+    pub(crate) async fn registry_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
+        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+            return Ok(None);
+        };
+        let (directory, compute) = crate::delivery::tests::test_compute(1024).await?;
+        let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
+        compute.registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        compute.storage_quotas =
+            crate::storage_quotas::StorageQuotaLookup::Registry(compute.registry.clone());
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
+             CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
+        )
+        .execute(&compute.registry)
+        .await?;
+        Ok(Some((directory, compute)))
+    }
+
+    pub(crate) async fn serve(compute: Arc<Compute>) -> anyhow::Result<SocketAddr> {
+        let application = router(
+            compute,
+            FakeDns::default(),
+            EDGE_HOSTNAME.to_owned(),
+            SecretString::from("c".repeat(64)),
+            SecretString::from("e".repeat(64)),
+            SecretString::from("a".repeat(64)),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, application).await });
+        Ok(address)
     }
 
     async fn post_status(
