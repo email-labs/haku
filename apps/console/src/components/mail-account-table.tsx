@@ -31,7 +31,7 @@ import { QueryState } from "./query-state";
 import { StorageUse } from "./storage-use";
 
 /** What can be done to a Mail Account from its row. */
-export type RowAction = "reset" | "delete";
+export type RowAction = "limit" | "reset" | "delete";
 
 /** How long typing pauses before Haku searches, in milliseconds. */
 const searchDelay = 250;
@@ -316,6 +316,9 @@ function RowMenu({
         <Glyph name="more-vertical" />
       </DropdownMenuTrigger>
       <DropdownMenuContent container={container} align="end" className="w-auto">
+        <DropdownMenuItem onClick={choose("limit")}>
+          <Glyph name="tray" /> Change storage limit
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={choose("reset")}>
           <Glyph name="refresh" /> Reset password
         </DropdownMenuItem>

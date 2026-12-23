@@ -193,6 +193,46 @@ test("a User changes the storage limits of a domain", async ({ page }) => {
     );
   });
 
+  await test.step("a Mail Account gets another limit, and returns to the default", async () => {
+    const row = page.getByRole("row", { name: "hopper@cobol.test" });
+    const menu = page.getByRole("button", { name: "Actions: hopper@cobol.test" });
+    const dialog = page.getByRole("dialog", { name: "Change storage limit" });
+    const own = dialog.getByRole("textbox", { name: "Storage limit" });
+    const theDefault = dialog.getByRole("switch", { name: "Default Storage limit" });
+    const open = async () => {
+      await menu.click();
+      await page.getByRole("menuitem", { name: "Change storage limit" }).click();
+    };
+    await open();
+    await expect(dialog).toContainText("hopper@cobol.test");
+    await expect(dialog.getByText(/The default is 3 GB\. .*cannot be unlimited/)).toBeVisible();
+    await expect(theDefault).toBeChecked();
+    await expect(button(page, "Save limit")).toBeDisabled();
+    await expectAccessible(page);
+    await theDefault.click();
+    await own.fill("2.5");
+    await own.press("Enter");
+    await expect(own).toHaveAccessibleDescription(/Enter a whole number of gigabytes/);
+    await expect(own).toBeFocused();
+    await expectAccessible(page);
+    await own.fill("2");
+    await button(page, "Save limit").click();
+    await expect(dialog).toBeHidden();
+    await expect(menu).toBeFocused();
+    await expect(row).toContainText("0 GB of 2 GB");
+    await page.reload();
+    await expect(row).toContainText("0 GB of 2 GB");
+
+    await open();
+    await expect(own).toHaveValue("2");
+    await theDefault.click();
+    await button(page, "Save limit").click();
+    await expect(dialog).toBeHidden();
+    await expect(row).toContainText("0 GB of 3 GB");
+    await page.reload();
+    await expect(row).toContainText("0 GB of 3 GB");
+  });
+
   await test.step("every page says that the storage is full, until the limit is raised", async () => {
     await setLimit(page, "0");
     const alert = page.getByText("cobol.test has no storage left");

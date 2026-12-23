@@ -2,7 +2,7 @@
 import { defaultPageSize } from "@haku/contract/lists";
 import type { InstanceId, MailAccountId } from "@haku/id";
 import { NotFoundError, ServerError, UnavailableError } from "@haku/sdk/errors";
-import type { Domain, MailAccount } from "@haku/sdk/management";
+import type { Domain, MailAccount, MailAccountStorageQuota } from "@haku/sdk/management";
 import {
   type QueryClient,
   onlineManager,
@@ -13,7 +13,7 @@ import {
 
 import { management } from "./api";
 import { mailHostnameOf } from "./mail-hostname";
-import { deleted, useChange, useOneAtATime } from "./queries";
+import { deleted, storageQuotaQuery, useChange, useOneAtATime } from "./queries";
 
 /** Which Mail Accounts to read. Without a cursor, it is the first page. */
 export type MailAccountPageRequest = {
@@ -157,8 +157,9 @@ function useMailAccountChange<Input, Output>(
       return change(input);
     },
     show,
-    // The Instances too: when this one is gone, their list says so.
-    refresh: [mailAccountsKey(instanceId), ["instances"]],
+    // Deleting one frees storage of the Instance. The Instances too: when this one is gone, their
+    // list says so.
+    refresh: [mailAccountsKey(instanceId), storageQuotaQuery(instanceId).queryKey, ["instances"]],
   });
   return useOneAtATime(mutationKey, mutation);
 }
@@ -253,30 +254,60 @@ export const useCreateMailAccount = (
   });
 
 /**
+ * Has a request about a Mail Account take it out of the lists too, when the API answers that it no
+ * longer exists.
+ */
+function useForgetWhenGone({ id, instanceId }: MailAccount) {
+  const queryClient = useQueryClient();
+  return async <Answer>(request: Promise<Answer>) => {
+    try {
+      return await request;
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        // An older read that ends later would bring it back. The failure has the page read again.
+        await queryClient.cancelQueries({ queryKey: mailAccountsKey(instanceId) });
+        forget(queryClient, instanceId, (mailAccount) => mailAccount.id === id);
+      }
+      throw error;
+    }
+  };
+}
+
+/**
+ * Gives a Mail Account a limit of its own, in bytes, or with `null` its Instance's default. When it
+ * no longer exists, it also goes from the lists.
+ */
+export function useChangeMailAccountLimit(mailAccount: MailAccount) {
+  const { id, instanceId } = mailAccount;
+  const forgetWhenGone = useForgetWhenGone(mailAccount);
+  return useMailAccountChange<string | null, MailAccountStorageQuota>(instanceId, {
+    change: (limitBytes) =>
+      forgetWhenGone(
+        management().storageQuotas.updateMailAccount({
+          params: { mailAccountId: id },
+          payload: { limitBytes },
+        }),
+      ),
+    show: (cache, storageQuota) =>
+      rewrite(cache, instanceId, (mailAccounts) =>
+        mailAccounts.map((other) => (other.id === id ? { ...other, storageQuota } : other)),
+      ),
+  });
+}
+
+/**
  * Replaces a Mail Account's password, and hands the new one to `onReset`. When the Mail Account no
  * longer exists, it also goes from the lists.
  */
-export function useResetPassword(
-  { id, instanceId }: MailAccount,
-  onReset: (password: string) => void,
-) {
-  const queryClient = useQueryClient();
-  return useMailAccountChange<void, void>(instanceId, {
+export function useResetPassword(mailAccount: MailAccount, onReset: (password: string) => void) {
+  const forgetWhenGone = useForgetWhenGone(mailAccount);
+  return useMailAccountChange<void, void>(mailAccount.instanceId, {
     change: async () => {
-      try {
-        const { password } = await management().mailAccounts.resetPassword({
-          params: { mailAccountId: id },
-        });
-        // Not returned: the caches keep what is.
-        onReset(password);
-      } catch (error) {
-        if (error instanceof NotFoundError) {
-          // An older read that ends later would bring it back. The failure has the page read again.
-          await queryClient.cancelQueries({ queryKey: mailAccountsKey(instanceId) });
-          forget(queryClient, instanceId, (mailAccount) => mailAccount.id === id);
-        }
-        throw error;
-      }
+      const { password } = await forgetWhenGone(
+        management().mailAccounts.resetPassword({ params: { mailAccountId: mailAccount.id } }),
+      );
+      // Not returned: the caches keep what is.
+      onReset(password);
     },
     // No list shows anything about a password.
     show: () => {},

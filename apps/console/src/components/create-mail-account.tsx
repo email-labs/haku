@@ -38,8 +38,7 @@ import {
   mailAccountsQuery,
   useCreateMailAccount,
 } from "../mail-accounts";
-import { storageQuotaQuery } from "../queries";
-import { LimitField, describeDefault } from "./limit-field";
+import { LimitField, useDefaultLimit } from "./limit-field";
 import { WhatToTry } from "./what-to-try";
 
 /** What the form asks for: the address in its two parts, and the limit as typed. */
@@ -127,8 +126,7 @@ export function CreateMailAccountDialog({
   const create = useCreateMailAccount(instanceId, onCreated);
   const { isPending: busy, error } = create;
   const address = addressOf(answers);
-  const { data: storageQuota } = useQuery(storageQuotaQuery(instanceId));
-  const theDefault = describeDefault(storageQuota);
+  const theDefault = useDefaultLimit(instanceId);
   // Read again after a lost answer, because it can still confirm the Mail Account.
   const { data: found } = useQuery({
     ...mailAccountsQuery(instanceId, { prefix: address, cursor: undefined }),
