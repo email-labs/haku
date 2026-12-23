@@ -7,12 +7,10 @@ use haku_contract::{MailAccountAccess, REQUEST_ID_HEADER};
 use haku_id::{InstanceId, MailAccountId, RequestId};
 use haku_protocol::imap::{Credentials, MailboxRead};
 use secrecy::SecretString;
-use tokio::{task::JoinHandle, time::timeout};
-use tracing::instrument::WithSubscriber as _;
 
 use crate::compute::{
     Compute,
-    testing::{StandIn, TEST_IO_TIMEOUT, pass},
+    testing::{StandIn, ended, failure_log, pass},
 };
 
 const ACCESS: MailAccountAccess = MailAccountAccess {
@@ -37,13 +35,6 @@ async fn watch_mailbox(compute: Compute) -> MailboxRead {
     compute
         .read_mailbox(&ACCESS, "INBOX".to_owned(), Some(7))
         .await
-}
-
-/// The result of a call that should have ended by now.
-async fn ended<T>(call: JoinHandle<T>) -> Result<T> {
-    Ok(timeout(TEST_IO_TIMEOUT, call)
-        .await
-        .context("the call is still waiting for Compute")??)
 }
 
 #[tokio::test]
@@ -158,43 +149,18 @@ async fn request_that_compute_may_have_received_is_not_repeated() -> Result<()> 
     Ok(())
 }
 
-/// Runs a failing sign-in and returns the log lines it wrote, with the raw log.
-async fn failure_log(
-    compute: Compute,
-    act_as_compute: impl AsyncFnOnce() -> Result<()>,
-) -> Result<(Vec<serde_json::Value>, String)> {
-    let directory = tempfile::tempdir()?;
-    let file = directory.path().join("edge.log");
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .flatten_event(true)
-        .with_writer(std::fs::File::create(&file)?)
-        .finish();
-    // While only one subscriber exists, tracing may ask the thread of another test, which has
-    // none, whether an event is wanted, and remember that it is not. A second one prevents that.
-    let _second_subscriber = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
-    let call = tokio::spawn(authenticate(compute).with_subscriber(subscriber));
-    act_as_compute().await?;
-    assert_eq!(ended(call).await?, Err(()));
-    let log = std::fs::read_to_string(file)?;
-    let lines = log
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>()?;
-    Ok((lines, log))
-}
-
 #[tokio::test]
 async fn timed_out_call_is_logged_once_with_its_request_id() -> Result<()> {
     let (stand_in, compute) = StandIn::start().await?;
     let mut request_id = None;
-    let (lines, log) = failure_log(compute, async || {
+    let (outcome, lines, log) = failure_log(authenticate(compute), async || {
         let request = stand_in.receive().await?;
         request_id = request.header(REQUEST_ID_HEADER).map(str::to_owned);
         pass(Duration::from_secs(61)).await;
         Ok(())
     })
     .await?;
+    assert_eq!(outcome, Err(()));
     assert_eq!(lines.len(), 1, "{log}");
     assert_eq!(lines[0]["event"], "compute.call_failed");
     assert_eq!(lines[0]["timed_out"], true);
@@ -211,7 +177,8 @@ async fn timed_out_call_is_logged_once_with_its_request_id() -> Result<()> {
 async fn refused_connection_is_not_logged_as_a_timeout() -> Result<()> {
     let (stand_in, compute) = StandIn::start().await?;
     drop(stand_in);
-    let (lines, log) = failure_log(compute, async || Ok(())).await?;
+    let (outcome, lines, log) = failure_log(authenticate(compute), async || Ok(())).await?;
+    assert_eq!(outcome, Err(()));
     assert_eq!(lines.len(), 1, "{log}");
     assert_eq!(lines[0]["event"], "compute.call_failed");
     assert_eq!(lines[0]["timed_out"], false);
@@ -221,13 +188,14 @@ async fn refused_connection_is_not_logged_as_a_timeout() -> Result<()> {
 #[tokio::test]
 async fn invalid_answer_is_logged_without_its_content() -> Result<()> {
     let (stand_in, compute) = StandIn::start().await?;
-    let (lines, log) = failure_log(compute, async || {
+    let (outcome, lines, log) = failure_log(authenticate(compute), async || {
         let mut request = stand_in.receive().await?;
         request
             .answer(r#"{"mail_account":"private@example.test"}"#)
             .await
     })
     .await?;
+    assert_eq!(outcome, Err(()));
     assert_eq!(lines.len(), 1, "{log}");
     assert_eq!(lines[0]["event"], "compute.invalid_answer");
     assert_eq!(lines[0]["timed_out"], false);

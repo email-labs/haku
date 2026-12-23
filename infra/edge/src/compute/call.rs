@@ -1,4 +1,6 @@
-//! The one way Edge sends a call whose answer is a small JSON document.
+//! What every call to Compute shares, and the calls whose answer is a small JSON document.
+//!
+//! Calls that carry content of any size are in [`super::stream`].
 
 use std::{fmt, time::Duration};
 
@@ -13,7 +15,10 @@ use super::{Compute, new_request_id};
 /// measurement. If a healthy call needs longer, raise the limit for that call.
 pub(super) const SHORT_CALL_TIMEOUT: Duration = Duration::from_mins(1);
 
-/// What a call does at Compute, which decides how long Edge waits for it.
+/// What a call with a total limit does at Compute, which decides that limit.
+///
+/// A call that carries a Message or other content of any size has no total limit, so it is
+/// started with [`Compute::start_stream`] or [`Compute::start_upload`] instead.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CallKind {
     /// Compute answers as soon as it can.
@@ -56,19 +61,48 @@ pub(super) enum CallFailure {
     Incomplete(reqwest::Error),
     Refused(StatusCode),
     InvalidAnswer(serde_json::Error),
+    /// Compute stopped accepting the body of a stream before its end.
+    BodyStalled,
+    /// Compute stopped answering a stream.
+    AnswerTimedOut,
+    /// Edge gave up a stream before Compute answered it.
+    Cancelled,
 }
 
 impl CallFailure {
-    fn incomplete(error: reqwest::Error) -> Self {
+    pub(super) fn incomplete(error: reqwest::Error) -> Self {
         Self::Incomplete(error.without_url())
     }
 
-    fn log(&self, events: FailureEvents, path: &str, request_id: RequestId) {
-        let (event, timed_out) = match self {
-            Self::Incomplete(error) => (events.failed, error.is_timeout()),
-            Self::Refused(_) => (events.failed, false),
-            Self::InvalidAnswer(_) => (events.invalid_answer, false),
+    pub(super) fn is_timeout(&self) -> bool {
+        match self {
+            Self::Incomplete(error) => error.is_timeout(),
+            Self::BodyStalled | Self::AnswerTimedOut => true,
+            Self::Refused(_) | Self::InvalidAnswer(_) | Self::Cancelled => false,
+        }
+    }
+
+    /// Whether Compute cannot have received the whole body, so the request had no effect.
+    pub(super) fn precedes_end_of_body(&self) -> bool {
+        match self {
+            Self::Incomplete(error) => error.is_connect(),
+            Self::BodyStalled => true,
+            Self::Refused(_) | Self::InvalidAnswer(_) | Self::AnswerTimedOut | Self::Cancelled => {
+                false
+            }
+        }
+    }
+
+    pub(super) fn log(&self, events: FailureEvents, path: &str, request_id: RequestId) {
+        let event = match self {
+            Self::Incomplete(_)
+            | Self::Refused(_)
+            | Self::BodyStalled
+            | Self::AnswerTimedOut
+            | Self::Cancelled => events.failed,
+            Self::InvalidAnswer(_) => events.invalid_answer,
         };
+        let timed_out = self.is_timeout();
         tracing::warn!(event, %request_id, path, timed_out, error = %self, "Compute call failed");
     }
 }
@@ -85,11 +119,23 @@ impl fmt::Display for CallFailure {
                 error.line(),
                 error.column()
             ),
+            Self::BodyStalled => formatter.write_str("Compute stopped accepting the body"),
+            Self::AnswerTimedOut => formatter.write_str("Compute stopped answering"),
+            Self::Cancelled => formatter.write_str("Edge gave up the request"),
         }
     }
 }
 
 impl Compute {
+    /// Adds Edge's secret and a new Request ID, which is returned too.
+    pub(super) fn identify(&self, request: RequestBuilder) -> (RequestBuilder, RequestId) {
+        let request_id = new_request_id();
+        let request = request
+            .header(AUTHORIZATION, self.authorization())
+            .header(REQUEST_ID_HEADER, request_id.to_string());
+        (request, request_id)
+    }
+
     /// Sends a request with Edge's secret and a new Request ID, and reads the whole answer
     /// within the limit of its kind.
     ///
@@ -102,12 +148,8 @@ impl Compute {
         events: FailureEvents,
         request: RequestBuilder,
     ) -> Result<R, ()> {
-        let request_id = new_request_id();
-        let request = request
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, request_id.to_string())
-            .timeout(kind.total_limit());
-        read_answer(request)
+        let (request, request_id) = self.identify(request);
+        read_answer(request.timeout(kind.total_limit()))
             .await
             .map_err(|failure| failure.log(events, path, request_id))
     }

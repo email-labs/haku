@@ -1,35 +1,34 @@
 //! The internal Compute API, as Edge calls it.
 
 mod call;
+mod delivery;
+mod stream;
 mod submission;
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub(crate) use delivery::{DeliveryOutcome, DeliveryUpload, Envelope};
 pub(crate) use submission::SubmissionUpload;
 
-use std::{io, net::IpAddr, time::Duration};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::stream;
 use haku_contract::{
     APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AUTHENTICATE_MAIL_ACCOUNT_PATH,
     AppendMessageRequest, AuthenticateMailAccountRequest, AuthenticateMailAccountResponse,
-    CHECK_RECIPIENT_PATH, CLIENT_IP_HEADER, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
-    CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH,
-    DELIVER_MESSAGE_PATH, DeleteMailboxRequest, DeliveryRecipient, EXPUNGE_MAILBOX_PATH,
-    ExpungeMailboxRequest, HELO_HEADER, INSTANCE_STORAGE_QUOTA_SCOPE, JMAP_ORIGIN_HEADER,
-    LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
-    MAIL_AUTHORIZATION_HEADER, MAIL_CHANGE_WAIT, MAIL_FROM_HEADER, MOVE_MESSAGES_PATH,
-    MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
-    MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH, RECEIVED_BY_HEADER,
-    RECEIVED_WITH_HEADER, RECIPIENTS_HEADER, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER,
-    ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse,
-    ReadMessageRequest, RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
-    STORAGE_QUOTA_SCOPE_HEADER, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
-    SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
-    format_recipients,
+    CHECK_RECIPIENT_PATH, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CheckRecipientRequest,
+    CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest,
+    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH,
+    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
+    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_AUTHORIZATION_HEADER,
+    MAIL_CHANGE_WAIT, MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
+    MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
+    RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH,
+    ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest, RecipientCheck,
+    RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
+    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest,
+    TransferMessagesRequest,
 };
 use haku_core::{
     email_address::EmailAddress,
@@ -41,21 +40,17 @@ use haku_core::{
     storage_quota::StorageQuotaScope,
 };
 use haku_id::{MailboxId, RequestId};
-use haku_protocol::{
-    imap::{
-        AppendRequest, Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead,
-        SearchRequest, SearchResult, StoreRequest, TransferRequest,
-    },
-    smtp::TransmissionProtocol,
+use haku_protocol::imap::{
+    AppendRequest, Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead,
+    SearchRequest, SearchResult, StoreRequest, TransferRequest,
 };
 use reqwest::{
-    Body, Client, Method, StatusCode, Url,
+    Body, Client, Method, Url,
     header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
     redirect, retry,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::mpsc;
 
 use self::call::{CallFailure, CallKind, FailureEvents, SHORT_CALL_TIMEOUT};
 use crate::routing::Route;
@@ -84,32 +79,12 @@ const CALL_EVENTS: FailureEvents = FailureEvents {
     invalid_answer: "compute.invalid_answer",
 };
 
-/// Message parts queued between the SMTP connection and the upload to Compute.
-const UPLOAD_QUEUE_LENGTH: usize = 8;
-
 /// Calls Compute with Edge's secret.
 #[derive(Clone, Debug)]
 pub(crate) struct Compute {
     client: Client,
     url: Url,
     secret: SecretString,
-}
-
-/// The SMTP details sent with a message, for trace headers and SPF, DKIM and DMARC checks.
-#[derive(Debug)]
-pub(crate) struct Envelope<'a> {
-    pub(crate) client_ip: IpAddr,
-    pub(crate) received_by: &'a str,
-    pub(crate) protocol: TransmissionProtocol,
-    pub(crate) helo: &'a str,
-    pub(crate) mail_from: &'a str,
-    pub(crate) recipients: &'a [DeliveryRecipient],
-}
-
-/// A message being streamed to Compute.
-pub(crate) struct Upload {
-    parts: mpsc::Sender<io::Result<Vec<u8>>>,
-    response: tokio::task::JoinHandle<DeliveryOutcome>,
 }
 
 impl Compute {
@@ -186,51 +161,6 @@ impl Compute {
             .await
             .ok()?;
         route(&response)
-    }
-
-    /// Starts streaming a message with its SMTP details to Compute.
-    pub(crate) fn upload(&self, envelope: &Envelope<'_>) -> Upload {
-        let (parts, receiver) = mpsc::channel(UPLOAD_QUEUE_LENGTH);
-        let body = Body::wrap_stream(stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|part| (part, receiver))
-        }));
-        let request = self
-            .client
-            .post(self.endpoint(DELIVER_MESSAGE_PATH))
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id().to_string())
-            .header(RECIPIENTS_HEADER, format_recipients(envelope.recipients))
-            .header(CLIENT_IP_HEADER, envelope.client_ip.to_string())
-            .header(RECEIVED_BY_HEADER, envelope.received_by)
-            .header(RECEIVED_WITH_HEADER, envelope.protocol.as_str())
-            .header(HELO_HEADER, envelope.helo)
-            .header(MAIL_FROM_HEADER, envelope.mail_from)
-            .body(body);
-        let response = tokio::spawn(async move {
-            match request.send().await {
-                Ok(response) if response.status() == StatusCode::INSUFFICIENT_STORAGE => {
-                    if response
-                        .headers()
-                        .get(STORAGE_QUOTA_SCOPE_HEADER)
-                        .is_some_and(|scope| scope == INSTANCE_STORAGE_QUOTA_SCOPE)
-                    {
-                        DeliveryOutcome::InstanceOverStorageQuota
-                    } else {
-                        DeliveryOutcome::MailAccountOverStorageQuota
-                    }
-                }
-                Ok(response) if response.status().is_success() => DeliveryOutcome::Stored,
-                Ok(response) => {
-                    tracing::warn!(event = "message.delivery_failed", status = %response.status(), "message delivery failed");
-                    DeliveryOutcome::Unavailable
-                }
-                Err(error) => {
-                    tracing::warn!(event = "message.delivery_failed", error = %error.without_url(), "message delivery failed");
-                    DeliveryOutcome::Unavailable
-                }
-            }
-        });
-        Upload { parts, response }
     }
 
     /// Checks Mail Account credentials; `Err` means Compute could not answer.
@@ -634,45 +564,6 @@ impl Compute {
     }
 }
 
-impl Upload {
-    /// Sends the next part of the message.
-    pub(crate) async fn send(&self, part: Vec<u8>) {
-        // A closed queue means the request already failed; `finish` reports it.
-        if self.parts.send(Ok(part)).await.is_err() {
-            tracing::debug!(
-                event = "upload.already_ended",
-                "message upload already ended"
-            );
-        }
-    }
-
-    /// Ends the message and returns Compute’s delivery outcome.
-    pub(crate) async fn finish(self) -> DeliveryOutcome {
-        drop(self.parts);
-        self.response.await.unwrap_or_else(|error| {
-            tracing::error!(event = "upload.task_failed", %error, "message upload task failed");
-            DeliveryOutcome::Unavailable
-        })
-    }
-
-    /// Fails the upload so Compute discards what it received.
-    pub(crate) async fn abort(self) {
-        if self
-            .parts
-            .send(Err(io::Error::other("message aborted")))
-            .await
-            .is_err()
-        {
-            tracing::debug!(
-                event = "upload.already_ended",
-                "message upload already ended"
-            );
-        }
-        // Cancelling the request ends the body Compute is reading with an error.
-        self.response.abort();
-    }
-}
-
 fn log_failed_call(path: &str, error: &CallFailure) {
     tracing::warn!(event = "compute.call_failed", %error, path, "Compute call failed");
 }
@@ -680,15 +571,6 @@ fn log_failed_call(path: &str, error: &CallFailure) {
 /// A fresh ID for one request to Compute, so Compute's logs for it can be found.
 fn new_request_id() -> RequestId {
     RequestId::generate()
-}
-
-/// Result of an inbound SMTP delivery to Compute.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DeliveryOutcome {
-    Stored,
-    MailAccountOverStorageQuota,
-    InstanceOverStorageQuota,
-    Unavailable,
 }
 
 /// Reads Compute's answer; an accepted address must name its instance.

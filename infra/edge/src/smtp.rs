@@ -12,9 +12,8 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use crate::compute::DeliveryOutcome;
 use crate::{
-    compute::{Compute, Envelope, Upload},
+    compute::{Compute, DeliveryOutcome, DeliveryUpload, Envelope},
     routing::{Route, Routes},
     sign_in::SignInLimits,
 };
@@ -29,7 +28,7 @@ struct Connection<'a> {
 enum Mail<'a> {
     Inbound {
         routes: &'a Routes,
-        upload: Option<Upload>,
+        upload: Option<DeliveryUpload>,
         instances: HashMap<String, DeliveryRecipient>,
     },
     Submission(submission::Connection<'a>),
@@ -133,13 +132,6 @@ where
         session.tls_started();
         // The session never asks for TLS twice.
         result = converse(&mut secure, &mut session, &mut connection).await;
-    }
-    if let Mail::Inbound {
-        upload: Some(upload),
-        ..
-    } = connection.mail
-    {
-        upload.abort().await;
     }
     result.map(|_next| ())
 }
@@ -285,7 +277,7 @@ impl Connection<'_> {
                     session.submission_finished(connection.finish_message().await);
                 }
             },
-            Event::MessageAborted => self.reject_oversized().await,
+            Event::MessageAborted => self.reject_oversized(),
             Event::SubmissionRefused(refusal) => {
                 if let Mail::Submission(connection) = &self.mail {
                     connection.log_refusal(refusal);
@@ -298,21 +290,20 @@ impl Connection<'_> {
     async fn send_part(&mut self, part: Vec<u8>) {
         match &mut self.mail {
             Mail::Inbound { upload, .. } => {
-                if let Some(upload) = upload {
-                    upload.send(part).await;
+                if let Some(delivery) = upload
+                    && delivery.send(part).await.is_err()
+                {
+                    // The client can only be answered once it has sent the rest of its DATA.
+                    *upload = None;
                 }
             }
             Mail::Submission(connection) => connection.send_part(part).await,
         }
     }
 
-    async fn reject_oversized(&mut self) {
+    fn reject_oversized(&mut self) {
         match &mut self.mail {
-            Mail::Inbound { upload, .. } => {
-                if let Some(upload) = upload.take() {
-                    upload.abort().await;
-                }
-            }
+            Mail::Inbound { upload, .. } => *upload = None,
             Mail::Submission(connection) => connection.reject_oversized(),
         }
     }
@@ -334,7 +325,7 @@ impl Connection<'_> {
                     .into_iter()
                     .filter_map(|address| instances.get(address.as_str()).cloned())
                     .collect();
-                *upload = Some(routes.compute().upload(&Envelope {
+                *upload = Some(routes.compute().deliver_message(&Envelope {
                     client_ip: self.client_ip,
                     received_by: self.received_by,
                     protocol,
@@ -363,6 +354,7 @@ mod tests {
             Arc, Mutex,
             atomic::{AtomicBool, Ordering},
         },
+        time::Duration,
     };
 
     use axum::{
@@ -388,7 +380,10 @@ mod tests {
 
     use super::{Connection, Mail, serve, serve_session};
     use crate::{
-        compute::Compute,
+        compute::{
+            Compute,
+            testing::{Received, StandIn, pass},
+        },
         routing::Routes,
         sign_in::SignInLimits,
         tls::{
@@ -686,6 +681,108 @@ mod tests {
         )
         .await?;
         assert_eq!(codes[5], "451");
+        Ok(())
+    }
+
+    /// Accepts recipients until a delivery starts, and returns that delivery.
+    async fn next_delivery(stand_in: &StandIn) -> anyhow::Result<Received> {
+        loop {
+            let mut request = stand_in.receive().await?;
+            if request.head.contains(DELIVER_MESSAGE_PATH) {
+                return Ok(request);
+            }
+            let answer = serde_json::to_string(&CheckRecipientResponse {
+                recipient: RecipientCheck::Accepted,
+                instance_id: Some(INSTANCE),
+                storage_limits: StorageLimits::default(),
+            })?;
+            request
+                .write(&format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                ))
+                .await?;
+        }
+    }
+
+    #[tokio::test]
+    async fn delivery_without_a_final_answer_is_retried_as_the_same_message() -> anyhow::Result<()>
+    {
+        let (stand_in, compute) = StandIn::start().await?;
+        let routes = Routes::new(compute);
+        let client = tokio::spawn(async move {
+            converse(
+                &routes,
+                &[
+                    "EHLO client.example\r\n",
+                    "MAIL FROM:<sender@outside.example>\r\n",
+                    "RCPT TO:<mail@example.test>\r\n",
+                    "DATA\r\n",
+                    "Subject: hi\r\n\r\nhi\r\n.\r\n",
+                    "MAIL FROM:<sender@outside.example>\r\n",
+                    "RCPT TO:<mail@example.test>\r\n",
+                    "DATA\r\n",
+                    "Subject: hi\r\n\r\nhi\r\n.\r\n",
+                    "QUIT\r\n",
+                ],
+            )
+            .await
+        });
+        let mut first = next_delivery(&stand_in).await?;
+        let message = first.body().await?;
+        pass(Duration::from_secs(610)).await;
+        first.closed().await?;
+        let mut retry = next_delivery(&stand_in).await?;
+        // Compute recognises the retry by the Delivery Fingerprint of these bytes.
+        assert_eq!(retry.body().await?, message);
+        assert_eq!(
+            retry.header(RECIPIENTS_HEADER),
+            first.header(RECIPIENTS_HEADER)
+        );
+        retry.answer("").await?;
+        let codes = client.await??;
+        assert_eq!(codes[5], "451");
+        assert_eq!(codes[9], "250");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_can_finish_data_after_compute_stopped_reading_it() -> anyhow::Result<()> {
+        let (stand_in, compute) = StandIn::start().await?;
+        let routes = Routes::new(compute);
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let directory = tempfile::tempdir()?;
+        let acceptor = Certificates::load(TestCertificate::generate()?.write(directory.path())?)?
+            .acceptor()?;
+        // More than the sockets and the queue between Edge and Compute hold.
+        let line = "x".repeat(998) + "\r\n";
+        let message = line.repeat(16 * 1024);
+        let config = SessionConfig {
+            max_message_size: 2 * u64::try_from(message.len())?,
+            ..config()
+        };
+        let edge = tokio::spawn(async move {
+            let peer = Ipv4Addr::new(192, 0, 2, 1).into();
+            serve(server, peer, config, &routes, &acceptor).await
+        });
+        let conversation = tokio::spawn(async move {
+            let envelope =
+                "EHLO client.example\r\nMAIL FROM:<>\r\nRCPT TO:<mail@example.test>\r\nDATA\r\n";
+            client.write_all(envelope.as_bytes()).await?;
+            client.write_all(message.as_bytes()).await?;
+            client.write_all(b".\r\nQUIT\r\n").await?;
+            let mut replies = String::new();
+            client.read_to_string(&mut replies).await?;
+            anyhow::Ok(replies)
+        });
+        let mut delivery = next_delivery(&stand_in).await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!conversation.is_finished());
+        pass(Duration::from_secs(190)).await;
+        delivery.closed().await?;
+        let replies = conversation.await??;
+        assert!(replies.contains("\r\n451 "), "{replies}");
+        edge.await??;
         Ok(())
     }
 
