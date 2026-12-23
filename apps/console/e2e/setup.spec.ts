@@ -6,6 +6,7 @@ import {
   expectAccessible,
   haku,
   home,
+  openPage,
   publish,
   test,
   userMenu,
@@ -18,6 +19,8 @@ const record = (page: Page, type: string) =>
 const press = (page: Page, name: string) => page.getByRole("button", { name }).click();
 
 test("a fresh install is set up through the link in the log", async ({ page, context }) => {
+  // The whole of setup in one go takes over 20 seconds, too near the usual limit of 30.
+  test.setTimeout(90_000);
   await test.step("without a link, setup says where to find one", async () => {
     await page.goto("/");
     await expect(step(page, "Open the setup link")).toBeVisible();
@@ -182,13 +185,19 @@ test("a fresh install is set up through the link in the log", async ({ page, con
     const reopened = await context.newPage();
     await reopened.goto(link);
     await expect(home(reopened)).toBeVisible();
+    // Without a verified Domain, the page leads to the records that verify it.
+    await expect(reopened.getByRole("button", { name: "Create mail account" })).toBeHidden();
+    await expectAccessible(reopened);
+    await reopened.getByRole("link", { name: "Show the records" }).click();
+    await expect(step(reopened, "example.test")).toBeVisible();
+    await expect(record(reopened, "TXT")).toBeVisible();
+    await expect(reopened.getByText("Checking the records")).toBeHidden();
     await reopened.close();
   });
 
   await test.step("a Domain that is not verified is marked in the selector and the list", async () => {
     await expect(selector).toHaveAccessibleName("Domain: example.test, Not verified yet");
-    await page.getByRole("link", { name: "Domains" }).first().click();
-    await expect(home(page)).toBeVisible();
+    await openPage(page, "Domains");
     const row = page.getByRole("row", { name: /example\.test/ });
     await expect(row).toContainText("Primary");
     await expect(row).toContainText("Not verified yet");

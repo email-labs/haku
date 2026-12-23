@@ -1,17 +1,24 @@
-import { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import type { Domain, Instance } from "@haku/sdk/management";
-import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { DomainId } from "@haku/id";
+import type { Domain } from "@haku/sdk/management";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
 
-const organizationId = OrganizationId.make();
-
-const instance = (name: string): Instance => ({
-  id: InstanceId.make(),
+import {
+  type Answer,
+  ada,
+  answers,
+  drops,
+  first,
+  goOffline,
+  goOnline,
+  instance,
+  open,
   organizationId,
-  primaryDomain: { id: DomainId.make(), name, status: "pending" },
-});
-const first = instance("example.test");
+  problem,
+  readSession,
+  serve,
+  serveUntilDropped,
+} from "./signed-in";
 
 const domain: Domain = {
   ...first.primaryDomain,
@@ -32,68 +39,6 @@ const domain: Domain = {
   ],
 };
 
-const readSession = "GET /api/auth/get-session";
-const ada = {
-  session: { id: "session", activeOrganizationId: organizationId },
-  user: { id: "user", name: "Ada", email: "ada@example.test" },
-};
-
-type Answer = (url: URL) => Response | Promise<Response>;
-
-/** What the API answers a signed-in User with one Organization. Each test adds its own. */
-let answers: Record<string, Answer> = {};
-function serve(more: Record<string, Answer>) {
-  answers = {
-    [readSession]: () => Response.json(ada),
-    [`GET /v1/organizations/${organizationId}`]: () =>
-      Response.json({ id: organizationId, name: "Analytical Engines" }),
-    [`GET /v1/organizations/${organizationId}/instances`]: () =>
-      Response.json({ data: [first], nextCursor: null }),
-    ...more,
-  };
-}
-
-// Better Auth's client keeps the `fetch` it finds when it is loaded.
-vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-  const request = new Request(input, init);
-  const url = new URL(request.url);
-  const answer = answers[`${request.method} ${url.pathname}`];
-  return answer?.(url) ?? new Response(null, { status: 404 });
-});
-const { getRouter } = await import("../src/router");
-
-function open(path: string) {
-  const router = getRouter();
-  router.update({ ...router.options, history: createMemoryHistory({ initialEntries: [path] }) });
-  // As in the browser: the console renders the whole document, and React never finishes handling
-  // an event when that document is inside one of its own elements.
-  render(<RouterProvider router={router} />, { container: document });
-  return router;
-}
-
-// jsdom has none of these, nor a canvas, which the page's icon does without.
-vi.stubGlobal("matchMedia", () => ({
-  matches: true,
-  addEventListener() {},
-  removeEventListener() {},
-}));
-vi.stubGlobal(
-  "ResizeObserver",
-  class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  },
-);
-vi.stubGlobal("scrollTo", () => {});
-vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-
-afterEach(() => {
-  // While a page still listens: TanStack Query keeps what it last heard for the next test.
-  window.dispatchEvent(new Event("online"));
-  cleanup();
-});
-
 test("earlier results stay visible while the checks run and after they could not", async () => {
   const unavailable = Promise.withResolvers<Response>();
   serve({
@@ -106,12 +51,7 @@ test("earlier results stay visible while the checks run and after they could not
   await screen.findByText("Checking the records of example.test");
   within(record).getByText("Does not match");
 
-  unavailable.resolve(
-    Response.json(
-      { type: "https://haku.example/problems/unavailable", status: 503, title: "Unavailable" },
-      { status: 503, headers: { "content-type": "application/problem+json" } },
-    ),
-  );
+  unavailable.resolve(problem(503, "unavailable"));
   await screen.findByText("The records could not be checked");
   within(record).getByText("Does not match");
   within(record).getByText("haku-verification=mistyped");
@@ -162,11 +102,6 @@ const passing: Domain = {
     check: { result: "passes", foundValue: null, checkedAt: "2026-12-21T10:00:00.000Z" },
   })),
 };
-const problem = (status: number, type: string) =>
-  Response.json(
-    { type: `https://haku.example/problems/${type}`, status, title: type },
-    { status, headers: { "content-type": "application/problem+json" } },
-  );
 const notFound = () => problem(404, "not-found");
 
 const never = () => new Promise<Response>(() => {});
@@ -440,49 +375,6 @@ test("a Domain that may not have been made primary says that Haku did not confir
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("Haku did not confirm that linked.test is primary");
 });
-
-const goOffline = () => window.dispatchEvent(new Event("offline"));
-const goOnline = () => window.dispatchEvent(new Event("online"));
-
-/** When the connection drops after the API has made a change. */
-const drops = ["before the lists are read again", "while the lists are read again"] as const;
-
-/**
- * Has the API answer `change` with `answer`, after which `later` is what it answers. The
- * connection drops at the given time, and until it returns nothing else is answered.
- */
-function serveUntilDropped(
-  drop: (typeof drops)[number],
-  change: string,
-  answer: unknown,
-  later: Record<string, Answer>,
-) {
-  let offline = false;
-  serve({
-    ...answers,
-    [change]: () => {
-      const unreachable = Object.keys(later).map((request) => [
-        request,
-        () => {
-          offline = true;
-          goOffline();
-          throw new TypeError("Failed to fetch");
-        },
-      ]);
-      serve({ ...answers, ...Object.fromEntries(unreachable) });
-      if (drop === "before the lists are read again") {
-        offline = true;
-        goOffline();
-      }
-      return Response.json(answer, { status: change.startsWith("POST") ? 201 : 200 });
-    },
-  });
-  return async () => {
-    await vi.waitFor(() => expect(offline).toBe(true));
-    serve({ ...answers, ...later });
-    goOnline();
-  };
-}
 
 test.each(drops)("an added domain opens when the connection drops %s", async (drop) => {
   serve({ [`GET ${domainsPath}`]: () => list(domain) });

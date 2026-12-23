@@ -5,6 +5,7 @@ import type { SetupAnswers } from "@haku/sdk/management";
 import { Schema } from "effect";
 
 import { domainNameMistake, isDomainName } from "../domain-name";
+import { bytesOfGigabytes } from "../gigabytes";
 import { isUserEmail, userEmailMistake } from "../user-email";
 
 /** A storage limit as typed. The size is kept while the limit is off. */
@@ -47,7 +48,7 @@ const bytesOf = ({ unlimited, gigabytes }: Limit) => {
   if (unlimited) {
     return null;
   }
-  return /^[1-9]\d*$/.test(gigabytes.trim()) ? `${gigabytes.trim()}000000000` : "";
+  return /^[1-9]\d*$/.test(gigabytes.trim()) ? bytesOfGigabytes(gigabytes.trim()) : "";
 };
 
 /** What the management API is sent for the answers as typed. */

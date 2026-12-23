@@ -3,6 +3,7 @@ import { useMatchRoute } from "@tanstack/react-router";
 
 /** The pages in the sidebar, in its order. Each shows the resources of the chosen Instance. */
 export const pages = [
+  { title: "Mail accounts", icon: "mail", to: "/$organizationId/$instanceId/mail-accounts" },
   { title: "Domains", icon: "globe", to: "/$organizationId/$instanceId/domains" },
 ] as const;
 

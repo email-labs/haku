@@ -228,19 +228,26 @@ containers and volumes afterwards. It needs Docker, OpenSSL and Python 3.
 deploy/docker/test.sh
 ```
 
-[`test-console.sh`](test-console.sh) starts `api` and Compute on empty volumes and
+[`test-console.sh`](test-console.sh) starts `api`, Compute and Edge on empty volumes and
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
 Haku up through the setup link in the log of `api`, publish the Domain's records
 through the DNS fixture and see it admitted, sign in with `haku sign-in-link` and
 sign out. They also sign in with a link that arrives at the SMTP receiver, and leave
 for GitHub and come back refused, without contacting it.
+They create a Mail Account, deliver a message to it over SMTP and read that message over
+IMAP with the password copied from the console.
 They check the accessibility of each page and fail on any error in the browser. It needs
-Docker, OpenSSL, Bun and Node.js 22+, and Playwright's Chromium:
+Docker, OpenSSL, Python 3, Bun and Node.js 22+, and Playwright's Chromium:
 
 ```sh
 bun run --cwd apps/console playwright install chromium
 deploy/docker/test-console.sh
 ```
+
+Edge publishes no host port in this run: the tests reach it from inside the Compose
+network. To run it twice at once, give each run its own `COMPOSE_PROJECT_NAME`,
+`HAKU_CONSOLE_PORT`, `HAKU_TEST_DNS_SUBNET` and an address in that
+subnet as `HAKU_TEST_DNS_ADDRESS`.
 
 [`jmap-test-suite.sh`](jmap-test-suite.sh) runs [`jmapio/jmap-test-suite`](https://github.com/jmapio/jmap-test-suite)
 against the Compose stack and checks the JSON report with [`check-jmap-report.py`](check-jmap-report.py)

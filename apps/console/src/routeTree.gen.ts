@@ -18,6 +18,7 @@ import { Route as SignInLinkRouteImport } from './routes/sign-in/link'
 import { Route as SignedInOrganizationIdIndexRouteImport } from './routes/_signed-in/$organizationId/index'
 import { Route as SignedInOrganizationIdInstanceIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId'
 import { Route as SignedInOrganizationIdInstanceIdIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/index'
+import { Route as SignedInOrganizationIdInstanceIdMailAccountsRouteImport } from './routes/_signed-in/$organizationId/$instanceId/mail-accounts'
 import { Route as SignedInOrganizationIdInstanceIdDomainsIndexRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/index'
 import { Route as SignedInOrganizationIdInstanceIdDomainsDomainIdRouteImport } from './routes/_signed-in/$organizationId/$instanceId/domains/$domainId'
 
@@ -68,6 +69,12 @@ const SignedInOrganizationIdInstanceIdIndexRoute =
     path: '/',
     getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
   } as any)
+const SignedInOrganizationIdInstanceIdMailAccountsRoute =
+  SignedInOrganizationIdInstanceIdMailAccountsRouteImport.update({
+    id: '/mail-accounts',
+    path: '/mail-accounts',
+    getParentRoute: () => SignedInOrganizationIdInstanceIdRoute,
+  } as any)
 const SignedInOrganizationIdInstanceIdDomainsIndexRoute =
   SignedInOrganizationIdInstanceIdDomainsIndexRouteImport.update({
     id: '/domains/',
@@ -89,6 +96,7 @@ export interface FileRoutesByFullPath {
   '/sign-in/': typeof SignInIndexRoute
   '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
   '/$organizationId/': typeof SignedInOrganizationIdIndexRoute
+  '/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
   '/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -99,6 +107,7 @@ export interface FileRoutesByTo {
   '/': typeof SignedInIndexRoute
   '/sign-in': typeof SignInIndexRoute
   '/$organizationId': typeof SignedInOrganizationIdIndexRoute
+  '/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
   '/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/$organizationId/$instanceId/domains': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -113,6 +122,7 @@ export interface FileRoutesById {
   '/sign-in/': typeof SignInIndexRoute
   '/_signed-in/$organizationId/$instanceId': typeof SignedInOrganizationIdInstanceIdRouteWithChildren
   '/_signed-in/$organizationId/': typeof SignedInOrganizationIdIndexRoute
+  '/_signed-in/$organizationId/$instanceId/mail-accounts': typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
   '/_signed-in/$organizationId/$instanceId/': typeof SignedInOrganizationIdInstanceIdIndexRoute
   '/_signed-in/$organizationId/$instanceId/domains/$domainId': typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   '/_signed-in/$organizationId/$instanceId/domains/': typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -127,6 +137,7 @@ export interface FileRouteTypes {
     | '/sign-in/'
     | '/$organizationId/$instanceId'
     | '/$organizationId/'
+    | '/$organizationId/$instanceId/mail-accounts'
     | '/$organizationId/$instanceId/'
     | '/$organizationId/$instanceId/domains/$domainId'
     | '/$organizationId/$instanceId/domains/'
@@ -137,6 +148,7 @@ export interface FileRouteTypes {
     | '/'
     | '/sign-in'
     | '/$organizationId'
+    | '/$organizationId/$instanceId/mail-accounts'
     | '/$organizationId/$instanceId'
     | '/$organizationId/$instanceId/domains/$domainId'
     | '/$organizationId/$instanceId/domains'
@@ -150,6 +162,7 @@ export interface FileRouteTypes {
     | '/sign-in/'
     | '/_signed-in/$organizationId/$instanceId'
     | '/_signed-in/$organizationId/'
+    | '/_signed-in/$organizationId/$instanceId/mail-accounts'
     | '/_signed-in/$organizationId/$instanceId/'
     | '/_signed-in/$organizationId/$instanceId/domains/$domainId'
     | '/_signed-in/$organizationId/$instanceId/domains/'
@@ -227,6 +240,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignedInOrganizationIdInstanceIdIndexRouteImport
       parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
     }
+    '/_signed-in/$organizationId/$instanceId/mail-accounts': {
+      id: '/_signed-in/$organizationId/$instanceId/mail-accounts'
+      path: '/mail-accounts'
+      fullPath: '/$organizationId/$instanceId/mail-accounts'
+      preLoaderRoute: typeof SignedInOrganizationIdInstanceIdMailAccountsRouteImport
+      parentRoute: typeof SignedInOrganizationIdInstanceIdRoute
+    }
     '/_signed-in/$organizationId/$instanceId/domains/': {
       id: '/_signed-in/$organizationId/$instanceId/domains/'
       path: '/domains'
@@ -245,6 +265,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface SignedInOrganizationIdInstanceIdRouteChildren {
+  SignedInOrganizationIdInstanceIdMailAccountsRoute: typeof SignedInOrganizationIdInstanceIdMailAccountsRoute
   SignedInOrganizationIdInstanceIdIndexRoute: typeof SignedInOrganizationIdInstanceIdIndexRoute
   SignedInOrganizationIdInstanceIdDomainsDomainIdRoute: typeof SignedInOrganizationIdInstanceIdDomainsDomainIdRoute
   SignedInOrganizationIdInstanceIdDomainsIndexRoute: typeof SignedInOrganizationIdInstanceIdDomainsIndexRoute
@@ -252,6 +273,8 @@ interface SignedInOrganizationIdInstanceIdRouteChildren {
 
 const SignedInOrganizationIdInstanceIdRouteChildren: SignedInOrganizationIdInstanceIdRouteChildren =
   {
+    SignedInOrganizationIdInstanceIdMailAccountsRoute:
+      SignedInOrganizationIdInstanceIdMailAccountsRoute,
     SignedInOrganizationIdInstanceIdIndexRoute:
       SignedInOrganizationIdInstanceIdIndexRoute,
     SignedInOrganizationIdInstanceIdDomainsDomainIdRoute:

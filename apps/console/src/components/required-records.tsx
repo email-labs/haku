@@ -8,6 +8,7 @@ import { StatusMark } from "@haku/ui/components/status-mark";
 import { Text } from "@haku/ui/components/text";
 import { useId } from "react";
 
+import { mailHostnameOf } from "../mail-hostname";
 import type { useRecordChecks } from "../queries";
 import { WhatToTry } from "./what-to-try";
 
@@ -73,8 +74,7 @@ export function RequiredRecords({
   readonly checks: ReturnType<typeof useRecordChecks>;
 }) {
   const { requiredRecords } = domain;
-  // The MX record names the deployment's shared hostname, which has no operation of its own.
-  const hostname = requiredRecords.find(({ purpose }) => purpose === "mx")?.expectedValue;
+  const hostname = mailHostnameOf(domain);
   const [state, outcome] = outcomeOf(domain);
   return (
     <div className="flex flex-col gap-4">

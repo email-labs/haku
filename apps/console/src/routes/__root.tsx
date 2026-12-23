@@ -10,7 +10,11 @@ import {
 import { NotFoundPage } from "../components/not-found-page";
 import "../styles/app.css";
 
-export const Route = createRootRouteWithContext<{ outerQueryClient: QueryClient }>()({
+export const Route = createRootRouteWithContext<{
+  outerQueryClient: QueryClient;
+  /** Makes the cache of a signed-in User, given the outer one. */
+  makeUserQueryClient: (outer: QueryClient) => QueryClient;
+}>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },

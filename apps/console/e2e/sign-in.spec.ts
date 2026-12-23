@@ -51,7 +51,7 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
     ]) {
       await page.goto(`/sign-in?returnTo=${encodeURIComponent(unsafe)}`);
       await expect(home(page)).toBeVisible();
-      await expect(page).toHaveURL(/^http:\/\/localhost:\d+\/org_\w+\/inst_\w+\/domains$/);
+      await expect(page).toHaveURL(/^http:\/\/localhost:\d+\/org_\w+\/inst_\w+\/mail-accounts$/);
     }
   });
 

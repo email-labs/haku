@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { administrator, emailsTo, expectAccessible, signInAs, test } from "./install";
+import { administrator, emailsTo, expectAccessible, openPage, signInAs, test } from "./install";
 
 const { email } = administrator;
 
@@ -14,6 +14,7 @@ test("a User signs in with an emailed link and returns to the page they asked fo
 }) => {
   const earlier = (await emailsTo(email)).length;
   await signInAs(page, email);
+  await openPage(page, "Domains");
   await page.getByRole("link", { name: "example.test", exact: true }).click();
   await expect(domainPage(page)).toBeVisible();
   const asked = new URL(page.url()).pathname;
