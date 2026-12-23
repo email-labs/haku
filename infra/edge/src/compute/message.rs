@@ -35,11 +35,8 @@ impl Compute {
             mailbox_id,
             uid,
         };
-        let request = self
-            .client
-            .post(self.endpoint(READ_MESSAGE_PATH))
-            .json(&request);
-        let mut call = self.start_stream(READ_MESSAGE_PATH, request);
+        let request = self.client.post(READ_MESSAGE_PATH).json(&request);
+        let mut call = StreamCall::start(READ_MESSAGE_PATH, request);
         let answer = start_of_message(&mut call)
             .await
             .map_err(|failure| call.log_failure(&failure, CALL_EVENTS))
@@ -75,9 +72,9 @@ impl Compute {
         };
         let append = self
             .client
-            .post(self.endpoint(APPEND_MESSAGE_PATH))
+            .post(APPEND_MESSAGE_PATH)
             .header(APPEND_REQUEST_HEADER, STANDARD.encode(metadata));
-        let mut upload = self.start_upload(APPEND_MESSAGE_PATH, append);
+        let mut upload = StreamUpload::start(APPEND_MESSAGE_PATH, append);
         send_append(&mut upload, request.message)
             .await
             .map_err(|failure| upload.call.log_failure(&failure, CALL_EVENTS))

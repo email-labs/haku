@@ -4,6 +4,7 @@ mod call;
 mod delivery;
 mod jmap;
 mod message;
+mod request;
 mod stream;
 mod submission;
 #[cfg(test)]
@@ -15,7 +16,6 @@ pub(crate) use submission::SubmissionUpload;
 
 use std::time::Duration;
 
-use anyhow::Context as _;
 use haku_contract::{
     AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest,
     AuthenticateMailAccountResponse, CHECK_RECIPIENT_PATH, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
@@ -38,16 +38,18 @@ use haku_core::{
     },
     storage_quota::StorageQuotaScope,
 };
-use haku_id::RequestId;
 use haku_protocol::imap::{
     Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead, SearchRequest, SearchResult,
     StoreRequest, TransferRequest,
 };
-use reqwest::{Client, Url, redirect, retry};
-use secrecy::{ExposeSecret, SecretString};
+use reqwest::{Method, Url};
+use secrecy::SecretString;
 use serde::{Serialize, de::DeserializeOwned};
 
-use self::call::{CallKind, FailureEvents, SHORT_CALL_TIMEOUT};
+use self::{
+    call::{CallKind, FailureEvents, SHORT_CALL_TIMEOUT},
+    request::ComputeClient,
+};
 use crate::routing::Route;
 
 /// How long Edge waits for a recipient check before falling back to its routing cache.
@@ -77,9 +79,7 @@ const CALL_EVENTS: FailureEvents = FailureEvents {
 /// Calls Compute with Edge's secret.
 #[derive(Clone, Debug)]
 pub(crate) struct Compute {
-    client: Client,
-    url: Url,
-    secret: SecretString,
+    client: ComputeClient,
 }
 
 impl Compute {
@@ -89,17 +89,8 @@ impl Compute {
     ///
     /// Returns an error if the HTTP client cannot be initialized.
     pub(crate) fn new(url: Url, secret: SecretString) -> anyhow::Result<Self> {
-        // A redirect would carry Edge's secret and people's credentials elsewhere, and a request
-        // Compute may have received must not run twice.
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .retry(retry::never())
-            .build()
-            .context("cannot initialize the Compute client")?;
         Ok(Self {
-            client,
-            url,
-            secret,
+            client: ComputeClient::new(url, secret)?,
         })
     }
 
@@ -108,13 +99,8 @@ impl Compute {
         &self,
         since: Option<uuid::Uuid>,
     ) -> Result<uuid::Uuid, ()> {
-        let mut endpoint = self.endpoint(ROUTING_CHANGES_PATH);
-        if let Some(since) = since {
-            endpoint
-                .query_pairs_mut()
-                .append_pair("since", &since.to_string());
-        }
-        self.exchange(
+        let query = since.map(|since| format!("since={since}"));
+        call::exchange(
             CallKind::LongWait {
                 held: ROUTING_CHANGE_WAIT,
                 limit: ROUTING_REVISION_TIMEOUT,
@@ -124,7 +110,8 @@ impl Compute {
                 failed: "routing.subscription_failed",
                 invalid_answer: "routing.subscription_failed",
             },
-            self.client.get(endpoint),
+            self.client
+                .request(Method::GET, ROUTING_CHANGES_PATH, query.as_deref()),
         )
         .await
     }
@@ -139,22 +126,19 @@ impl Compute {
             address: address.clone(),
             declared_size,
         };
-        let response = self
-            .exchange::<CheckRecipientResponse>(
-                CallKind::Short {
-                    limit: CHECK_RECIPIENT_TIMEOUT,
-                },
-                CHECK_RECIPIENT_PATH,
-                FailureEvents {
-                    failed: "recipient_check.failed",
-                    invalid_answer: "recipient_check.failed",
-                },
-                self.client
-                    .post(self.endpoint(CHECK_RECIPIENT_PATH))
-                    .json(&request),
-            )
-            .await
-            .ok()?;
+        let response = call::exchange::<CheckRecipientResponse>(
+            CallKind::Short {
+                limit: CHECK_RECIPIENT_TIMEOUT,
+            },
+            CHECK_RECIPIENT_PATH,
+            FailureEvents {
+                failed: "recipient_check.failed",
+                invalid_answer: "recipient_check.failed",
+            },
+            self.client.post(CHECK_RECIPIENT_PATH).json(&request),
+        )
+        .await
+        .ok()?;
         route(&response)
     }
 
@@ -423,24 +407,9 @@ impl Compute {
         path: &str,
         request: &Q,
     ) -> Result<R, ()> {
-        let request = self.client.post(self.endpoint(path)).json(request);
-        self.exchange(kind, path, CALL_EVENTS, request).await
+        let request = self.client.post(path).json(request);
+        call::exchange(kind, path, CALL_EVENTS, request).await
     }
-
-    fn endpoint(&self, path: &str) -> Url {
-        let mut url = self.url.clone();
-        url.set_path(path);
-        url
-    }
-
-    fn authorization(&self) -> String {
-        format!("Bearer {}", self.secret.expose_secret())
-    }
-}
-
-/// A fresh ID for one request to Compute, so Compute's logs for it can be found.
-fn new_request_id() -> RequestId {
-    RequestId::generate()
 }
 
 /// Reads Compute's answer; an accepted address must name its instance.
