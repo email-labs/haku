@@ -25,7 +25,10 @@ use haku_protocol::jmap::{
     session::{API_PATH, DOWNLOAD_PATH, EVENT_SOURCE_PATH, UPLOAD_PATH, WELL_KNOWN_PATH},
 };
 
-use crate::{compute::Compute, sign_in::SignInLimits};
+use crate::{
+    compute::{Compute, JmapAnswer, JmapRequest},
+    sign_in::SignInLimits,
+};
 
 /// Response headers relayed from Compute to the client.
 const RELAYED_HEADERS: [HeaderName; 4] = [
@@ -100,89 +103,80 @@ fn basic_username(authorization: &HeaderValue) -> Option<String> {
 }
 
 async fn session(State(jmap): State<Jmap>, headers: HeaderMap) -> Response {
-    relay(
-        jmap.compute
-            .jmap(
-                Method::GET,
-                JMAP_SESSION_PATH,
-                &headers,
-                Some(&jmap.origin),
-                Bytes::new(),
-            )
-            .await,
-    )
+    let request = JmapRequest {
+        path: JMAP_SESSION_PATH,
+        rest: "",
+        query: None,
+        client_headers: &headers,
+        origin: Some(&jmap.origin),
+    };
+    relay(jmap.compute.jmap_get(&request).await)
 }
 
 async fn api(State(jmap): State<Jmap>, headers: HeaderMap, body: Bytes) -> Response {
-    relay(
-        jmap.compute
-            .jmap(Method::POST, JMAP_API_PATH, &headers, None, body)
-            .await,
-    )
+    let request = JmapRequest {
+        path: JMAP_API_PATH,
+        rest: "",
+        query: None,
+        client_headers: &headers,
+        origin: None,
+    };
+    relay(jmap.compute.jmap_post(&request, body).await)
 }
 
 async fn event_source(State(jmap): State<Jmap>, uri: Uri, headers: HeaderMap) -> Response {
-    let path = uri.query().map_or_else(
-        || JMAP_EVENT_SOURCE_PATH.to_owned(),
-        |query| format!("{JMAP_EVENT_SOURCE_PATH}?{query}"),
-    );
-    relay(
-        jmap.compute
-            .jmap(Method::GET, &path, &headers, None, Bytes::new())
-            .await,
-    )
+    let request = JmapRequest {
+        path: JMAP_EVENT_SOURCE_PATH,
+        rest: "",
+        query: uri.query(),
+        client_headers: &headers,
+        origin: None,
+    };
+    relay(jmap.compute.jmap_events(&request).await)
 }
 
 async fn download(State(jmap): State<Jmap>, uri: Uri, headers: HeaderMap) -> Response {
     let Some(rest) = uri.path().strip_prefix(DOWNLOAD_PATH) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let path = match uri.query() {
-        Some(query) => format!("{JMAP_DOWNLOAD_PATH}{rest}?{query}"),
-        None => format!("{JMAP_DOWNLOAD_PATH}{rest}"),
+    let request = JmapRequest {
+        path: JMAP_DOWNLOAD_PATH,
+        rest,
+        query: uri.query(),
+        client_headers: &headers,
+        origin: None,
     };
-    relay(
-        jmap.compute
-            .jmap(Method::GET, &path, &headers, None, Bytes::new())
-            .await,
-    )
+    relay(jmap.compute.jmap_get(&request).await)
 }
 
 async fn upload(State(jmap): State<Jmap>, uri: Uri, headers: HeaderMap, body: Body) -> Response {
     let Some(rest) = uri.path().strip_prefix(UPLOAD_PATH) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let path = match uri.query() {
-        Some(query) => format!("{JMAP_UPLOAD_PATH}{rest}?{query}"),
-        None => format!("{JMAP_UPLOAD_PATH}{rest}"),
+    let request = JmapRequest {
+        path: JMAP_UPLOAD_PATH,
+        rest,
+        query: uri.query(),
+        client_headers: &headers,
+        origin: None,
     };
-    let streamed = reqwest::Body::wrap_stream(body.into_data_stream());
-    relay(
-        jmap.compute
-            .jmap(Method::POST, &path, &headers, None, streamed)
-            .await,
-    )
+    let body = body.into_data_stream();
+    relay(jmap.compute.jmap_upload(&request, body).await)
 }
 
-/// Turns Compute's answer into the client's, or 502 if Compute could not be reached.
-fn relay(response: Result<reqwest::Response, reqwest::Error>) -> Response {
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::warn!(event = "jmap.compute_request_failed", error = %error.without_url(), "JMAP request to Compute failed");
-            return StatusCode::BAD_GATEWAY.into_response();
-        }
+/// Turns Compute's answer into the client's, or 502 if Compute could not answer.
+fn relay(answer: Result<JmapAnswer, ()>) -> Response {
+    let Ok(answer) = answer else {
+        return StatusCode::BAD_GATEWAY.into_response();
     };
-    let mut relayed = Response::builder().status(response.status().as_u16());
+    let mut relayed = Response::builder().status(answer.status());
     for name in RELAYED_HEADERS {
-        if let Some(value) = response.headers().get(name.as_str())
-            && let Ok(value) = HeaderValue::from_bytes(value.as_bytes())
-        {
+        if let Some(value) = answer.headers().get(&name) {
             relayed = relayed.header(name, value);
         }
     }
     relayed
-        .body(Body::from_stream(response.bytes_stream()))
+        .body(Body::from_stream(answer.into_body()))
         .unwrap_or_else(|_invalid_response| StatusCode::BAD_GATEWAY.into_response())
 }
 
@@ -220,7 +214,10 @@ async fn cors(request: Request, next: Next) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use axum::{
         Router,
@@ -233,7 +230,10 @@ mod tests {
     };
     use secrecy::SecretString;
 
-    use crate::compute::Compute;
+    use crate::compute::{
+        Compute,
+        testing::{StandIn, ended, pass},
+    };
 
     type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
 
@@ -287,6 +287,11 @@ mod tests {
         let compute_url = format!("http://{}", compute_listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(compute_listener, compute_application).await });
         let compute = Compute::new(compute_url, SecretString::from("0".repeat(64)))?;
+        Ok((serve(compute).await?, seen))
+    }
+
+    /// Starts Edge's JMAP routes in front of `compute`.
+    async fn serve(compute: Compute) -> anyhow::Result<String> {
         let application = super::router(
             compute,
             HeaderValue::from_static("https://mail.example.test"),
@@ -301,7 +306,7 @@ mod tests {
             )
             .await
         });
-        Ok((url, seen))
+        Ok(url)
     }
 
     #[tokio::test]
@@ -425,6 +430,17 @@ mod tests {
             response.headers()[header::WWW_AUTHENTICATE],
             "Basic realm=\"Haku\""
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_gets_bad_gateway_when_compute_never_answers() -> anyhow::Result<()> {
+        let (stand_in, compute) = StandIn::start().await?;
+        let edge = serve(compute).await?;
+        let response = tokio::spawn(reqwest::get(format!("{edge}/.well-known/jmap")));
+        let _unanswered = stand_in.receive().await?;
+        pass(Duration::from_secs(610)).await;
+        assert_eq!(ended(response).await??.status(), 502);
         Ok(())
     }
 

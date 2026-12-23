@@ -2,6 +2,7 @@
 
 mod call;
 mod delivery;
+mod jmap;
 mod message;
 mod stream;
 mod submission;
@@ -9,6 +10,7 @@ mod submission;
 pub(crate) mod testing;
 
 pub(crate) use delivery::{DeliveryOutcome, DeliveryUpload, Envelope};
+pub(crate) use jmap::{JmapAnswer, JmapRequest};
 pub(crate) use submission::SubmissionUpload;
 
 use std::time::Duration;
@@ -18,16 +20,15 @@ use haku_contract::{
     AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest,
     AuthenticateMailAccountResponse, CHECK_RECIPIENT_PATH, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
     CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH,
-    DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, JMAP_ORIGIN_HEADER,
-    LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
-    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
-    MAIL_AUTHORIZATION_HEADER, MAIL_CHANGE_WAIT, MOVE_MESSAGES_PATH, MailAccountAccess,
-    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationResponse,
-    READ_MAILBOX_PATH, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT,
-    ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse, RecipientCheck,
-    RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
-    SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest,
-    TransferMessagesRequest,
+    DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, LIST_MAILBOXES_PATH,
+    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
+    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_CHANGE_WAIT,
+    MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
+    MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH,
+    RENAME_MAILBOX_PATH, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
+    ReadMailboxResponse, RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+    STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
+    StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
 };
 use haku_core::{
     email_address::EmailAddress,
@@ -42,11 +43,7 @@ use haku_protocol::imap::{
     Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead, SearchRequest, SearchResult,
     StoreRequest, TransferRequest,
 };
-use reqwest::{
-    Body, Client, Method, Url,
-    header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
-    redirect, retry,
-};
+use reqwest::{Client, Url, redirect, retry};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -428,47 +425,6 @@ impl Compute {
     ) -> Result<R, ()> {
         let request = self.client.post(self.endpoint(path)).json(request);
         self.exchange(kind, path, CALL_EVENTS, request).await
-    }
-
-    /// Passes a client's JMAP request to Compute at `path`, which may carry a query.
-    ///
-    /// The client's `Authorization` travels in [`MAIL_AUTHORIZATION_HEADER`],
-    /// and `origin`, when given, in [`JMAP_ORIGIN_HEADER`].
-    pub(crate) async fn jmap(
-        &self,
-        method: Method,
-        path: &str,
-        client_headers: &HeaderMap,
-        origin: Option<&HeaderValue>,
-        body: impl Into<Body>,
-    ) -> Result<reqwest::Response, reqwest::Error> {
-        let (path, query) = path
-            .split_once('?')
-            .map_or((path, None), |(path, query)| (path, Some(query)));
-        let mut url = self.endpoint(path);
-        url.set_query(query);
-        let mut request = self
-            .client
-            .request(method, url)
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id().to_string())
-            .body(body);
-        if let Some(authorization) = client_headers.get(AUTHORIZATION) {
-            request = request.header(MAIL_AUTHORIZATION_HEADER, authorization);
-        }
-        if let Some(content_type) = client_headers.get(CONTENT_TYPE) {
-            request = request.header(CONTENT_TYPE, content_type);
-        }
-        if let Some(content_length) = client_headers.get(CONTENT_LENGTH) {
-            request = request.header(CONTENT_LENGTH, content_length);
-        }
-        if let Some(id) = client_headers.get("last-event-id") {
-            request = request.header("last-event-id", id);
-        }
-        if let Some(origin) = origin {
-            request = request.header(JMAP_ORIGIN_HEADER, origin);
-        }
-        request.send().await
     }
 
     fn endpoint(&self, path: &str) -> Url {

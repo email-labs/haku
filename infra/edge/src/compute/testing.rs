@@ -53,6 +53,11 @@ impl StandIn {
         read_request(self.accept().await?).await
     }
 
+    /// Accepts a connection and reads only the headers of its first request.
+    pub(crate) async fn receive_head(&self) -> Result<Received> {
+        read_head(self.accept().await?).await
+    }
+
     async fn accept(&self) -> Result<BufReader<TcpStream>> {
         let (stream, _) = timeout(TEST_IO_TIMEOUT, self.listener.accept())
             .await

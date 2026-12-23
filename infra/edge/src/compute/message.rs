@@ -13,12 +13,8 @@ use tokio::time::timeout;
 use super::{
     CALL_EVENTS, Compute,
     call::{CallFailure, FailureEvents},
-    stream::{ANSWER_PART_TIMEOUT, StreamAnswer, StreamCall, StreamUpload},
+    stream::{ANSWER_PART_TIMEOUT, StreamAnswer, StreamCall, StreamUpload, held_body},
 };
-
-/// Size of the parts an `APPEND` is sent in. Compute has a limit for each part, so they are small
-/// enough for a slow connection that keeps moving to stay well within it.
-const APPEND_PART_SIZE: usize = 64 * 1024;
 
 /// Event names of a Message whose content stopped arriving after Compute started to send it.
 const CONTENT_EVENTS: FailureEvents = FailureEvents {
@@ -82,7 +78,7 @@ impl Compute {
             .post(self.endpoint(APPEND_MESSAGE_PATH))
             .header(APPEND_REQUEST_HEADER, STANDARD.encode(metadata));
         let mut upload = self.start_upload(APPEND_MESSAGE_PATH, append);
-        send_append(&mut upload, &request.message)
+        send_append(&mut upload, request.message)
             .await
             .map_err(|failure| upload.call.log_failure(&failure, CALL_EVENTS))
             .ok()
@@ -102,12 +98,10 @@ async fn start_of_message(call: &mut StreamCall) -> Result<StreamAnswer, CallFai
 
 async fn send_append(
     upload: &mut StreamUpload,
-    message: &[u8],
+    message: Vec<u8>,
 ) -> Result<AppendOutcome, CallFailure> {
-    for part in message.chunks(APPEND_PART_SIZE) {
-        upload.send(part.to_vec()).await?;
-    }
-    upload.finish().await?.successful()?.json().await
+    let answer = upload.relay(held_body(message.into())).await?;
+    answer.successful()?.json().await
 }
 
 #[cfg(test)]
