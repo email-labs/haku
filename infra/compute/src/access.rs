@@ -2,52 +2,50 @@
 
 use std::sync::Arc;
 
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{
     AuthenticateMailAccountRequest, AuthenticateMailAccountResponse, ListMailboxesRequest,
     ListMailboxesResponse, MailAccountAccess, ReadMailboxRequest, ReadMailboxResponse,
     ReadMessageRequest,
 };
-use haku_core::email_address::EmailAddress;
-use secrecy::{ExposeSecret, SecretString};
 
-use crate::{Compute, MAX_MAIL_PASSWORD_LENGTH, internal_error_caused_by};
+use crate::{
+    Compute, internal_error_caused_by,
+    sign_in::{RecentChecks, SignIn, SignInCaller},
+};
 
 /// Allows a mail account reference, a mailbox name or a credential encoded as JSON.
 pub(crate) const ACCESS_BODY_LIMIT: usize = 16 * 1024;
 
 type JsonRequest<T> = Result<Json<T>, axum::extract::rejection::JsonRejection>;
 
-/// Checks the credentials and names the mail account they belong to.
+/// Signs an IMAP or SMTP client in and names its mail account, or none when it is refused.
 ///
-/// An unknown address is checked against a stand-in hash, so a wrong
-/// address takes as long as a wrong password.
+/// These clients sign in once per connection, so a recent check is never reused.
 pub(crate) async fn authenticate(
     State(compute): State<Arc<Compute>>,
     request: JsonRequest<AuthenticateMailAccountRequest>,
 ) -> Result<Json<AuthenticateMailAccountResponse>, StatusCode> {
     // JSON rejection details can contain rejected input, including a credential.
-    let Json(request) = request.map_err(|rejection| rejection.status())?;
-    let password_length = request.password.expose_secret().len();
-    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password_length) {
-        return Ok(Json(AuthenticateMailAccountResponse { mail_account: None }));
-    }
-    let candidate = match request.username.parse::<EmailAddress>() {
-        Ok(address) => compute.credential(&address).await?,
-        Err(_) => None,
-    };
-    let (password_hash, access) = match candidate {
-        Some((hash, access)) => (hash, Some(access)),
-        None => (compute.stand_in_password_hash.clone(), None),
-    };
-    let password = request.password;
-    let verified = tokio::task::spawn_blocking(move || verify_password(&password, &password_hash))
+    let Json(AuthenticateMailAccountRequest { username, password }) =
+        request.map_err(|rejection| rejection.status())?;
+    let mail_account = match compute
+        .sign_in(
+            &username,
+            password,
+            SignInCaller::Edge,
+            RecentChecks::Ignore,
+        )
         .await
-        .map_err(|cause| internal_error_caused_by("mail credential check failed", cause))?;
-    Ok(Json(AuthenticateMailAccountResponse {
-        mail_account: access.filter(|_| verified),
-    }))
+    {
+        SignIn::SignedIn(signed_in) => Some(MailAccountAccess {
+            instance_id: signed_in.instance_id,
+            mail_account_id: signed_in.mail_account_id,
+        }),
+        SignIn::Refused => None,
+        SignIn::NotChecked => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    Ok(Json(AuthenticateMailAccountResponse { mail_account }))
 }
 
 pub(crate) async fn list_mailboxes(
@@ -131,60 +129,65 @@ pub(crate) async fn read_message(
         .map_err(|cause| internal_error_caused_by("cannot read a message object", cause))
 }
 
-impl Compute {
-    /// Finds the mail account an address names, through the registry's route for its domain.
-    async fn credential(
-        &self,
-        address: &EmailAddress,
-    ) -> Result<Option<(String, MailAccountAccess)>, StatusCode> {
-        let Some(instance_id) = self.route(address.domain()).await? else {
-            return Ok(None);
-        };
-        let credential = self
-            .databases
-            .mail_account_credential(instance_id, address)
-            .await
-            .map_err(|cause| internal_error_caused_by("cannot read a mail credential", cause))?;
-        Ok(credential.map(|credential| {
-            (
-                credential.password_hash,
-                MailAccountAccess {
-                    instance_id,
-                    mail_account_id: credential.id,
-                },
-            )
-        }))
-    }
-}
-
-/// Checks a password against a stored Argon2id hash; a malformed hash never matches.
-pub(crate) fn verify_password(password: &SecretString, hash: &str) -> bool {
-    PasswordHash::new(hash).is_ok_and(|hash| {
-        Argon2::default()
-            .verify_password(password.expose_secret().as_bytes(), &hash)
-            .is_ok()
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use secrecy::SecretString;
+    use std::sync::Arc;
 
-    use super::verify_password;
-    use crate::{MAIL_PASSWORD_SALT_LENGTH, hash_password};
+    use haku_contract::{
+        AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest, REQUEST_ID_HEADER,
+    };
 
-    #[test]
-    fn password_matches_only_its_own_hash() -> anyhow::Result<()> {
-        let hash = hash_password(
-            &SecretString::from("synthetic credential"),
-            &[3; MAIL_PASSWORD_SALT_LENGTH],
-        )?;
-        assert!(verify_password(
-            &SecretString::from("synthetic credential"),
-            &hash
-        ));
-        assert!(!verify_password(&SecretString::from("other"), &hash));
-        assert!(!verify_password(&SecretString::from("x"), "not a hash"));
+    use crate::{
+        Compute,
+        sign_in::tests::{Logs, PASSWORD, sign_in_compute},
+        tests::{post_with_headers, serve},
+    };
+
+    const REQUEST_ID: &str = "req_01jcap8t00efzr8r4w2zj6m7qk";
+
+    /// Asks as Edge does, and returns the whole HTTP response.
+    async fn authenticate(compute: Compute, password: &str) -> anyhow::Result<String> {
+        let server = serve(Arc::new(compute)).await?;
+        let body = serde_json::to_string(&AuthenticateMailAccountRequest {
+            username: "ada@example.test".to_owned(),
+            password: password.into(),
+        })?;
+        post_with_headers(
+            server,
+            AUTHENTICATE_MAIL_ACCOUNT_PATH,
+            Some(&"e".repeat(64)),
+            &format!("{REQUEST_ID_HEADER}: {REQUEST_ID}\r\n"),
+            Some(&body),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_refusal_names_no_mail_account_and_logs_edges_request_id() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let logs = Logs::capture()?;
+        let response = authenticate(compute, "wrong password").await?;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(response.ends_with(r#"{"mail_account":null}"#), "{response}");
+        let lines = logs.lines()?;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["event"], "mail_account.sign_in_failed");
+        assert_eq!(lines[0]["caller"], "edge");
+        assert_eq!(lines[0]["span"]["request_id"], REQUEST_ID);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_a_server_error() -> anyhow::Result<()> {
+        let (_directory, mut compute) = crate::sign_in::tests::unrouted_compute().await?;
+        compute.registry = crate::sign_in::tests::unreachable_registry()?;
+        let response = authenticate(compute, PASSWORD).await?;
+        assert!(
+            response.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
+            "{response}"
+        );
         Ok(())
     }
 }

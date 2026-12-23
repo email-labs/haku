@@ -17,6 +17,7 @@ pub(crate) use events::event_source;
 
 use std::sync::Arc;
 
+use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -40,10 +41,7 @@ use http_body_util::LengthLimitError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
-use crate::{
-    Compute, MAX_MAIL_PASSWORD_LENGTH, access::verify_password, internal_error,
-    internal_error_caused_by,
-};
+use crate::{Compute, MAX_MAIL_PASSWORD_LENGTH, internal_error, internal_error_caused_by};
 
 /// The limits Compute enforces and the session advertises.
 pub(crate) const LIMITS: Limits = Limits::DEFAULT;
@@ -526,6 +524,15 @@ async fn verify_jmap_password(
     Ok(verified)
 }
 
+/// Checks a password against a stored Argon2id hash; a malformed hash never matches.
+fn verify_password(password: &SecretString, hash: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|hash| {
+        Argon2::default()
+            .verify_password(password.expose_secret().as_bytes(), &hash)
+            .is_ok()
+    })
+}
+
 /// Reads `Basic` credentials (RFC 7617): a mail account address and its password.
 fn basic_credentials(headers: &HeaderMap) -> Option<(EmailAddress, SecretString)> {
     let value = headers.get(MAIL_AUTHORIZATION_HEADER)?.to_str().ok()?;
@@ -561,16 +568,31 @@ mod tests {
     use haku_core::email_address::EmailAddress;
     use haku_id::InstanceId;
     use haku_storage::{InstanceDatabases, MessageStorage};
-    use secrecy::ExposeSecret;
+    use secrecy::{ExposeSecret, SecretString};
     use serde_json::Value;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{broadcast, mpsc, oneshot};
 
     use super::{
         ConcurrencyLimits, LIMITS, SignedIn, api_for, attachment_disposition, basic_credentials,
-        upload,
+        upload, verify_password,
     };
-    use crate::Compute;
+    use crate::{Compute, MAIL_PASSWORD_SALT_LENGTH, hash_password};
+
+    #[test]
+    fn password_matches_only_its_own_hash() -> anyhow::Result<()> {
+        let hash = hash_password(
+            &SecretString::from("synthetic credential"),
+            &[3; MAIL_PASSWORD_SALT_LENGTH],
+        )?;
+        assert!(verify_password(
+            &SecretString::from("synthetic credential"),
+            &hash
+        ));
+        assert!(!verify_password(&SecretString::from("other"), &hash));
+        assert!(!verify_password(&SecretString::from("x"), "not a hash"));
+        Ok(())
+    }
 
     type BodySender = mpsc::Sender<io::Result<Bytes>>;
 
