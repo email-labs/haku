@@ -161,6 +161,10 @@ _Avoid_: Conversation
 A named collection of **Messages** inside a **Mail Account**, such as INBOX or Sent.
 _Avoid_: Folder, inbox (except for INBOX itself)
 
+**Mailbox tree**:
+The hierarchy of one **Mail Account**'s **Mailboxes**, which JMAP shows as names and parents and IMAP as paths, such as `Archive/Sub`.
+_Avoid_: Folder tree
+
 ## Infrastructure
 
 **Mail Engine**:
