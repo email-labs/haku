@@ -3,6 +3,8 @@
 Reads {"address": ..., "password": ..., "subject": ...} from standard input, so the password is in
 no argument, which a failure would print. It connects to the hostname that the console shows, over
 IMAP with TLS, and over SMTP with TLS and with STARTTLS. Prints the message that IMAP returned.
+
+Without a subject it delivers nothing, and prints whether IMAP "accepted" or "refused" the password.
 """
 
 import imaplib
@@ -19,10 +21,27 @@ SUBMISSION_PORT = 2587
 IMAPS_PORT = 1993
 
 
+def try_login(address, password, context):
+    with imaplib.IMAP4_SSL(HOST, IMAPS_PORT, timeout=10, ssl_context=context) as imap:
+        try:
+            imap.login(address, password)
+        except imaplib.IMAP4.abort:
+            # The connection broke, which says nothing about the password.
+            raise
+        except imaplib.IMAP4.error as error:
+            if "AUTHENTICATIONFAILED" not in str(error):
+                raise
+            return "refused"
+    return "accepted"
+
+
 def main():
     given = json.load(sys.stdin)
     address, password = given["address"], given["password"]
     context = ssl.create_default_context(cafile="/edge-certificate.pem")
+    if "subject" not in given:
+        print(try_login(address, password, context))
+        return
 
     with smtplib.SMTP(HOST, SMTP_PORT, timeout=10) as sender:
         sender.sendmail(

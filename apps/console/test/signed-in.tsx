@@ -115,7 +115,7 @@ export const goOnline = () => window.dispatchEvent(new Event("online"));
 export const drops = ["before the lists are read again", "while the lists are read again"] as const;
 
 /**
- * Has the API answer `change` with `answer`, after which `later` is what it answers. The
+ * Has the API answer `change` with `answer`, or with no content, after which `later` is what it answers. The
  * connection drops at the given time, and until it returns nothing else is answered.
  */
 export function serveUntilDropped(
@@ -141,7 +141,9 @@ export function serveUntilDropped(
         offline = true;
         goOffline();
       }
-      return Response.json(answer, { status: change.startsWith("POST") ? 201 : 200 });
+      return answer === undefined
+        ? new Response(null, { status: 204 })
+        : Response.json(answer, { status: change.startsWith("POST") ? 201 : 200 });
     },
   });
   return async () => {

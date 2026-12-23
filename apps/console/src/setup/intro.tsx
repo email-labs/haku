@@ -3,6 +3,7 @@ import { SpinningEnvelope } from "@haku/ui/lib/ascii/envelope";
 import { cn } from "cn";
 import { useEffect, useState } from "react";
 
+import { after } from "../timers";
 import { Backdrop } from "./backdrop";
 import { useShortcuts } from "./shortcuts";
 
@@ -16,10 +17,10 @@ const leaveMs = 400;
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(leaving ? onDone : () => setLeaving(true), leaving ? leaveMs : stayMs);
-    return () => clearTimeout(timer);
-  }, [leaving, onDone]);
+  useEffect(
+    () => (leaving ? after(leaveMs, onDone) : after(stayMs, () => setLeaving(true))),
+    [leaving, onDone],
+  );
   useShortcuts({ onEnter: onDone, onEscape: onDone });
 
   return (

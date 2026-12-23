@@ -1,8 +1,8 @@
 /** Creating a Mail Account: the form that asks for its address. */
 import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import type { InstanceId } from "@haku/id";
-import { BadRequestError, ConflictError, ServerError, UnavailableError } from "@haku/sdk/errors";
-import type { Domain } from "@haku/sdk/management";
+import { BadRequestError, ConflictError } from "@haku/sdk/errors";
+import type { Domain, MailAccount } from "@haku/sdk/management";
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { Button } from "@haku/ui/components/button";
 import {
@@ -22,63 +22,37 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@haku/ui/components/select";
-import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { type RefObject, type SubmitEvent, useId, useRef, useState } from "react";
+import { type ComponentProps, type SubmitEvent, useId, useRef, useState } from "react";
 
-import { management } from "../api";
-import { mailHostnameOf } from "../mail-hostname";
-import { mailAccountsQuery, useChange } from "../queries";
-import type { NewPassword } from "./password-dialog";
+import {
+  type NewMailAccount,
+  type NewPassword,
+  OfflineError,
+  UnconfirmedCreationError,
+  addressOf,
+  hasAddress,
+  mailAccountsQuery,
+  useCreateMailAccount,
+} from "../mail-accounts";
 import { WhatToTry } from "./what-to-try";
-
-/** What the form asks for: the part before the @, and the Domain after it. */
-type Answers = { readonly localPart: string; readonly domain: Domain };
 
 /** A mistake in one of the two fields. */
 type Mistake = { readonly field: "localPart" | "domain"; readonly text: string };
 
 const isAddress = Schema.is(mailAccountAddress);
 
-const addressOf = ({ localPart, domain }: Answers) => `${localPart.trim()}@${domain.name}`;
-
 const invalid: Mistake = {
   field: "localPart",
   text: "Enter only the part before the @, such as alex. Letters, digits, dots, hyphens and underscores work, without spaces.",
 };
 
-/** No usable answer came, so the API may or may not have created the Mail Account. */
-class UnconfirmedError extends Error {
-  override readonly name = "UnconfirmedError";
-  /** Whether the address exists now, or undefined when that could not be read either. */
-  readonly exists: boolean | undefined;
-  constructor(exists: boolean | undefined, cause: Error) {
-    super("The creation of the Mail Account was not confirmed", { cause });
-    this.exists = exists;
-  }
-}
-
-/** Reads whether an Instance has a Mail Account with this address, if Haku answers. */
-async function readExists(instanceId: InstanceId, address: string): Promise<boolean | undefined> {
-  try {
-    const { data } = await management().mailAccounts.list({
-      params: { instanceId },
-      query: { prefix: address },
-    });
-    return data.some((mailAccount) => mailAccount.address === address);
-  } catch (error) {
-    if (error instanceof UnavailableError || error instanceof ServerError) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 /** Another request may have created it meanwhile, so this does not say whose it is. */
 const existsUnconfirmed = (address: string): Mistake => ({
   field: "localPart",
-  text: `${address} exists, but the answer to this request was lost, so someone else may have created it. Its password cannot be shown. To get a new one, reset it with the management API: the console cannot do that yet.`,
+  text: `${address} exists, but the answer to this request was lost, so someone else may have created it. Its password cannot be shown. To get a new one, find it in the table and reset its password.`,
 });
 
 /**
@@ -87,11 +61,11 @@ const existsUnconfirmed = (address: string): Mistake => ({
  */
 function mistakeBehind(
   error: Error,
-  answers: Answers,
+  answers: NewMailAccount,
   unconfirmed: ReadonlySet<string>,
 ): Mistake | undefined {
   const address = addressOf(answers);
-  if (error instanceof UnconfirmedError) {
+  if (error instanceof UnconfirmedCreationError) {
     return error.exists === true ? existsUnconfirmed(address) : undefined;
   }
   if (error instanceof BadRequestError) {
@@ -112,62 +86,6 @@ function mistakeBehind(
     : { field: "localPart", text: `${address} already exists. Enter another one.` };
 }
 
-/** The browser had no connection, so the request was never sent. */
-class OfflineError extends Error {
-  override readonly name = "OfflineError";
-}
-
-/** Compares addresses in the order that the API lists them, which skips over punctuation. */
-const { compare } = new Intl.Collator("en", { ignorePunctuation: true });
-
-/** Creates a Mail Account and hands its password to `onCreated`. */
-function useCreateMailAccount(instanceId: InstanceId, onCreated: (created: NewPassword) => void) {
-  const queryClient = useQueryClient();
-  const mutationKey = ["create-mail-account", instanceId];
-  const { queryKey } = mailAccountsQuery(instanceId);
-  const create = useChange({
-    mutationKey,
-    change: async (answers: Answers) => {
-      // Not even tried, as the console's reads are not: a failure could not tell whether it was sent.
-      if (!onlineManager.isOnline()) {
-        throw new OfflineError("The browser is offline");
-      }
-      const asked = addressOf(answers);
-      const { password, ...mailAccount } = await management()
-        .mailAccounts.create({ params: { instanceId }, payload: { address: asked } })
-        .catch(async (error: unknown) => {
-          if (error instanceof UnavailableError || error instanceof ServerError) {
-            throw new UnconfirmedError(await readExists(instanceId, asked), error);
-          }
-          throw error;
-        });
-      const hostname = mailHostnameOf(answers.domain);
-      onCreated({ address: mailAccount.address, password, hostname });
-      // Without the password: the caches keep what is returned.
-      return mailAccount;
-    },
-    show: (cache, created) => {
-      cache.setQueryData(
-        queryKey,
-        (list) =>
-          list &&
-          [...list.filter(({ id }) => id !== created.id), created].sort((one, other) =>
-            compare(one.address, other.address),
-          ),
-      );
-    },
-    // The Instances too: when this one is gone, their list says so.
-    refresh: [queryKey, ["instances"]],
-  });
-  const mutate: typeof create.mutate = (...asked) => {
-    // Asked of the cache, because the form hears of a running creation only a moment later.
-    if (queryClient.isMutating({ mutationKey }) === 0) {
-      create.mutate(...asked);
-    }
-  };
-  return { ...create, mutate };
-}
-
 /**
  * Asks for the address of a new Mail Account on one of `domains`, starting with `initialDomain`.
  * It stays open until the Mail Account is created or the User cancels.
@@ -183,34 +101,40 @@ export function CreateMailAccountDialog({
   readonly instanceId: InstanceId;
   readonly domains: readonly Domain[];
   readonly initialDomain: Domain;
-  readonly finalFocus: RefObject<HTMLElement | null>;
+  readonly finalFocus: ComponentProps<typeof DialogContent>["finalFocus"];
   readonly onCancel: () => void;
-  readonly onCreated: (created: NewPassword) => void;
+  readonly onCreated: (password: NewPassword, created: MailAccount) => void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const addressField = useRef<HTMLDivElement>(null);
-  const [answers, setAnswers] = useState<Answers>({ localPart: "", domain: initialDomain });
-  const [found, setFound] = useState<Mistake>();
+  const [answers, setNewMailAccount] = useState<NewMailAccount>({
+    localPart: "",
+    domain: initialDomain,
+  });
+  const [pointedOut, setPointedOut] = useState<Mistake>();
   const unconfirmed = useRef(new Set<string>());
   const create = useCreateMailAccount(instanceId, onCreated);
   const { isPending: busy, error } = create;
-  const { data: mailAccounts } = useQuery(mailAccountsQuery(instanceId));
-  // The lists are read again after a lost answer, and can still confirm the Mail Account.
+  const address = addressOf(answers);
+  // Read again after a lost answer, because it can still confirm the Mail Account.
+  const { data: found } = useQuery({
+    ...mailAccountsQuery(instanceId, { prefix: address, cursor: undefined }),
+    enabled: error instanceof UnconfirmedCreationError,
+  });
   const appeared =
-    error instanceof UnconfirmedError &&
-    mailAccounts?.some(({ address }) => address === addressOf(answers));
-  const mistake = found ?? (appeared ? existsUnconfirmed(addressOf(answers)) : undefined);
+    error instanceof UnconfirmedCreationError && found !== undefined && hasAddress(found, address);
+  const mistake = pointedOut ?? (appeared ? existsUnconfirmed(address) : undefined);
   // The password arrives with the answer, so leaving before it would lose it.
   useBlocker({ shouldBlockFn: () => true, disabled: !busy });
 
-  const change = (answer: Partial<Answers>) => {
-    setAnswers({ ...answers, ...answer });
-    setFound(undefined);
+  const change = (answer: Partial<NewMailAccount>) => {
+    setNewMailAccount({ ...answers, ...answer });
+    setPointedOut(undefined);
     create.reset();
   };
   const pointOut = (next: Mistake | undefined) => {
-    setFound(next);
+    setPointedOut(next);
     if (next?.field === "localPart") {
       input.current?.focus();
     }
@@ -219,16 +143,16 @@ export function CreateMailAccountDialog({
     if (busy) {
       return;
     }
-    if (!isAddress(addressOf(answers))) {
+    if (!isAddress(address)) {
       create.reset();
       pointOut(invalid);
       return;
     }
-    setFound(undefined);
+    setPointedOut(undefined);
     create.mutate(answers, {
       onError: (failure) => {
-        if (failure instanceof UnconfirmedError) {
-          unconfirmed.current.add(addressOf(answers));
+        if (failure instanceof UnconfirmedCreationError) {
+          unconfirmed.current.add(address);
         }
         pointOut(mistakeBehind(failure, answers, unconfirmed.current));
       },
@@ -299,9 +223,7 @@ export function CreateMailAccountDialog({
               <FieldError id={errorId}>{mistake?.text}</FieldError>
             </Field>
           </div>
-          {error !== null && mistake === undefined && (
-            <Failure error={error} address={addressOf(answers)} />
-          )}
+          {error !== null && mistake === undefined && <Failure error={error} address={address} />}
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={onCancel}>
               Cancel
@@ -329,7 +251,7 @@ function Failure({ error, address }: { readonly error: Error; readonly address: 
       </Alert>
     );
   }
-  const unconfirmed = error instanceof UnconfirmedError;
+  const unconfirmed = error instanceof UnconfirmedCreationError;
   return (
     <Alert variant="destructive">
       <AlertTitle>

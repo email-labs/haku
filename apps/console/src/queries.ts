@@ -159,14 +159,6 @@ export const domainQuery = (domainId: DomainId) =>
     queryFn: () => management().domains.read({ params: { domainId } }),
   });
 
-/** Every Mail Account of an Instance, sorted by address. */
-export const mailAccountsQuery = (instanceId: InstanceId) =>
-  queryOptions({
-    queryKey: ["mail-accounts", instanceId],
-    queryFn: () =>
-      everyPage((query) => management().mailAccounts.list({ params: { instanceId }, query })),
-  });
-
 /**
  * Runs a Domain's Record Checks, after which `domainQuery` has the results. When the Domain no
  * longer exists, `domainQuery` fails with the same `NotFoundError`.
@@ -304,7 +296,7 @@ export function useRenameOrganization(organizationId: OrganizationId) {
  * Gives `mutation` a `mutate` that does nothing while a change under `mutationKey` runs. It asks
  * the cache, because a page hears of a running change only a moment later.
  */
-function useOneAtATime<Output, Input>(
+export function useOneAtATime<Output, Input>(
   mutationKey: QueryKey,
   mutation: UseMutationResult<Output, Error, Input>,
 ) {
@@ -367,7 +359,7 @@ const withoutItem =
     list?.filter((item) => item.id !== id);
 
 /** Runs a deletion. When there is nothing left to delete, an earlier one whose answer was lost did it. */
-async function deleted(deletion: Promise<unknown>) {
+export async function deleted(deletion: Promise<unknown>) {
   try {
     await deletion;
   } catch (error) {

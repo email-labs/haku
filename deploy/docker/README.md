@@ -235,7 +235,8 @@ through the DNS fixture and see it admitted, sign in with `haku sign-in-link` an
 sign out. They also sign in with a link that arrives at the SMTP receiver, and leave
 for GitHub and come back refused, without contacting it.
 They create a Mail Account, deliver a message to it over SMTP and read that message over
-IMAP with the password copied from the console.
+IMAP with the password copied from the console. They also reset a password and delete a Mail
+Account, after which IMAP refuses the old password.
 They check the accessibility of each page and fail on any error in the browser. It needs
 Docker, OpenSSL, Python 3, Bun and Node.js 22+, and Playwright's Chromium:
 
