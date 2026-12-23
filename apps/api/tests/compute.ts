@@ -15,6 +15,8 @@ export const startCompute = (operations: Readonly<Record<string, Operation>>) =>
   Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    // Bun drops a quiet connection after 10 seconds, which would hide an answer that stalls.
+    idleTimeout: 0,
     async fetch(request) {
       if (request.headers.get("Authorization") !== `Bearer ${Redacted.value(deploymentSecret)}`) {
         return answer(401);
