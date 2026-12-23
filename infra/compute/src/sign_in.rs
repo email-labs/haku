@@ -3,6 +3,10 @@
 //! A caller keeps only its protocol's part. It reads the credentials, says who is asking and
 //! whether a recent check may be reused, and turns the [`SignIn`] into its own answer.
 
+mod credential_cache;
+
+pub(crate) use credential_cache::{CredentialCache, KEY_LENGTH as CREDENTIAL_CACHE_KEY_LENGTH};
+
 use std::fmt;
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier, password_hash};
@@ -21,7 +25,6 @@ pub(crate) enum SignInCaller {
     /// Edge, for an IMAP or SMTP client. Its request does not say which of the two.
     Edge,
     /// A JMAP request.
-    #[expect(dead_code, reason = "JMAP moves to this module in #404")]
     Jmap,
 }
 
@@ -41,7 +44,6 @@ impl SignInCaller {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecentChecks {
     /// For a protocol that signs in on every request.
-    #[expect(dead_code, reason = "JMAP moves to this module in #404")]
     Reuse,
     /// For a protocol that signs in once per connection.
     Ignore,
@@ -172,11 +174,7 @@ impl Compute {
         password: SecretString,
         password_hash: String,
     ) -> Result<bool, StatusCode> {
-        let fingerprint = self.credential_cache.fingerprint(
-            &format!("{}:{}", signed_in.instance_id, signed_in.mail_account_id),
-            &password_hash,
-            password.expose_secret(),
-        );
+        let fingerprint = self.check_fingerprint(signed_in, &password, &password_hash);
         if self.credential_cache.contains(&fingerprint) {
             return Ok(true);
         }
@@ -185,6 +183,20 @@ impl Compute {
             self.credential_cache.insert(fingerprint);
         }
         Ok(verified)
+    }
+
+    /// Names one check of a password against one hash of one Mail Account.
+    fn check_fingerprint(
+        &self,
+        signed_in: &SignedIn,
+        password: &SecretString,
+        password_hash: &str,
+    ) -> [u8; 32] {
+        self.credential_cache.fingerprint(
+            &format!("{}:{}", signed_in.instance_id, signed_in.mail_account_id),
+            password_hash,
+            password.expose_secret(),
+        )
     }
 }
 
@@ -212,7 +224,7 @@ async fn check_password(password: SecretString, hash: String) -> Result<bool, St
 pub(crate) mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use haku_id::InstanceId;
+    use haku_id::{InstanceId, MailAccountId};
     use haku_storage::{ExistingPassword, InstanceDatabases};
     use secrecy::SecretString;
     use serde_json::{Value, json};
@@ -262,18 +274,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn hash(password: &str) -> anyhow::Result<String> {
+    pub(crate) fn hash(password: &str) -> anyhow::Result<String> {
         Ok(hash_password(
             &SecretString::from(password),
             &[3; MAIL_PASSWORD_SALT_LENGTH],
         )?)
     }
 
-    async fn add_mail_account(
+    pub(crate) async fn add_mail_account(
         compute: &Compute,
         address: &str,
         password_hash: &str,
-    ) -> anyhow::Result<haku_id::MailAccountId> {
+    ) -> anyhow::Result<MailAccountId> {
         Ok(compute
             .databases
             .provision_mail_account(
@@ -461,6 +473,141 @@ pub(crate) mod tests {
         assert!(matches!(
             sign_in(&compute, "longest@example.test", &longest).await,
             SignIn::SignedIn(_)
+        ));
+        Ok(())
+    }
+
+    /// Signs in as a protocol that does so on every request.
+    async fn sign_in_reusing(compute: &Compute, username: &str, password: &str) -> SignIn {
+        compute
+            .sign_in(
+                username,
+                SecretString::from(password),
+                SignInCaller::Jmap,
+                RecentChecks::Reuse,
+            )
+            .await
+    }
+
+    /// Signs Ada in twice, so that the check of [`PASSWORD`] is remembered.
+    async fn remember_ada(compute: &Compute) -> anyhow::Result<MailAccountId> {
+        let first = sign_in_reusing(compute, "ada@example.test", PASSWORD).await;
+        let SignIn::SignedIn(signed_in) = &first else {
+            anyhow::bail!("the right password was not accepted");
+        };
+        assert_eq!(
+            sign_in_reusing(compute, "ada@example.test", PASSWORD).await,
+            first
+        );
+        Ok(signed_in.mail_account_id)
+    }
+
+    #[tokio::test]
+    async fn a_repeated_sign_in_reuses_the_recent_check() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let stored_hash = hash("another")?;
+        add_mail_account(&compute, "grace@example.test", &stored_hash).await?;
+        let first = sign_in_reusing(&compute, "grace@example.test", "another").await;
+        let SignIn::SignedIn(grace) = &first else {
+            anyhow::bail!("the right password was not accepted");
+        };
+        let password = SecretString::from("another");
+        let remembered = compute.check_fingerprint(grace, &password, &stored_hash);
+        assert!(compute.credential_cache.contains(&remembered));
+
+        // Hashing against this one always fails, so only a remembered check can be accepted.
+        let unreadable = "not a hash";
+        let updated = compute
+            .databases
+            .reset_mail_account_password(INSTANCE, grace.mail_account_id, unreadable)
+            .await?;
+        assert!(updated);
+        assert_eq!(
+            sign_in_reusing(&compute, "grace@example.test", "another").await,
+            SignIn::NotChecked
+        );
+        compute
+            .credential_cache
+            .insert(compute.check_fingerprint(grace, &password, unreadable));
+        assert_eq!(
+            sign_in_reusing(&compute, "grace@example.test", "another").await,
+            first
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_remembered_check_opens_only_its_own_mail_account() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        add_mail_account(&compute, "grace@example.test", &hash("another")?).await?;
+        remember_ada(&compute).await?;
+        for (username, password) in [
+            ("ada@example.test", "wrong"),
+            ("grace@example.test", PASSWORD),
+            ("nobody@example.test", PASSWORD),
+        ] {
+            assert_eq!(
+                sign_in_reusing(&compute, username, password).await,
+                SignIn::Refused,
+                "{username}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reset_password_replaces_a_remembered_one_at_once() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let ada = remember_ada(&compute).await?;
+        let updated = compute
+            .databases
+            .reset_mail_account_password(INSTANCE, ada, &hash("replacement")?)
+            .await?;
+        assert!(updated);
+        assert_eq!(
+            sign_in_reusing(&compute, "ada@example.test", PASSWORD).await,
+            SignIn::Refused
+        );
+        assert!(matches!(
+            sign_in_reusing(&compute, "ada@example.test", "replacement").await,
+            SignIn::SignedIn(signed_in) if signed_in.mail_account_id == ada
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_remembered_password_does_not_outlive_its_mail_account() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let deleted = remember_ada(&compute).await?;
+        assert!(
+            compute
+                .databases
+                .remove_mail_account(INSTANCE, deleted)
+                .await?
+        );
+        assert_eq!(
+            sign_in_reusing(&compute, "ada@example.test", PASSWORD).await,
+            SignIn::Refused
+        );
+
+        let recreated =
+            add_mail_account(&compute, "ada@example.test", &hash("replacement")?).await?;
+        assert_ne!(recreated, deleted);
+        assert_eq!(
+            sign_in_reusing(&compute, "ada@example.test", PASSWORD).await,
+            SignIn::Refused
+        );
+        assert!(matches!(
+            sign_in_reusing(&compute, "ada@example.test", "replacement").await,
+            SignIn::SignedIn(signed_in) if signed_in.mail_account_id == recreated
         ));
         Ok(())
     }

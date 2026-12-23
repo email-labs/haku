@@ -1297,8 +1297,8 @@ impl Fixture {
 
         let directory = tempfile::tempdir()?;
         let compute = Compute {
-            credential_cache: crate::jmap::CredentialCache::new(
-                &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
+            credential_cache: crate::sign_in::CredentialCache::new(
+                &[0; crate::sign_in::CREDENTIAL_CACHE_KEY_LENGTH],
             ),
             routing_revision: tokio::sync::watch::channel(Uuid::nil()).0,
             mail_changes: tokio::sync::broadcast::channel(8).0,

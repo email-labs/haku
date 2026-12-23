@@ -80,7 +80,7 @@ struct Compute {
     authenticator: haku_auth::Authenticator,
     dkim: dkim::DkimService<haku_auth::dns::HickoryDnsResolver>,
     jmap_concurrency: jmap::ConcurrencyLimits,
-    credential_cache: jmap::CredentialCache,
+    credential_cache: sign_in::CredentialCache,
 }
 
 #[tokio::main]
@@ -101,9 +101,8 @@ async fn main() -> Result<()> {
     let stand_in_password_hash = stand_in_password_hash().await?;
     let mut routing_revision = [0; 16];
     getrandom::fill(&mut routing_revision).context("cannot generate a routing revision")?;
-    let mut credential_cache_key = [0; jmap::CREDENTIAL_CACHE_KEY_LENGTH];
-    getrandom::fill(&mut credential_cache_key)
-        .context("cannot generate a JMAP credential cache key")?;
+    let mut credential_cache_key = [0; sign_in::CREDENTIAL_CACHE_KEY_LENGTH];
+    getrandom::fill(&mut credential_cache_key).context("cannot generate a credential cache key")?;
     let dns_resolver = match config.dns_server {
         Some(address) => haku_auth::dns::HickoryDnsResolver::from_name_server(address),
         None => haku_auth::dns::HickoryDnsResolver::from_system(),
@@ -112,7 +111,7 @@ async fn main() -> Result<()> {
         sending_limits: config.sending_limits,
         submission_retention: config.submission_retention,
         outbox: outbox::OutboxPublisher::new(config.retry_window_days),
-        credential_cache: jmap::CredentialCache::new(&credential_cache_key),
+        credential_cache: sign_in::CredentialCache::new(&credential_cache_key),
         dkim: dkim::DkimService::new(
             config.key_encryption_key,
             dns_resolver.clone(),

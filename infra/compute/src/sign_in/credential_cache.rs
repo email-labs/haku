@@ -29,7 +29,7 @@ impl CredentialCache {
         }
     }
 
-    pub(crate) fn fingerprint(
+    pub(super) fn fingerprint(
         &self,
         mail_account_key: &str,
         hash: &str,
@@ -43,7 +43,7 @@ impl CredentialCache {
         mac.finalize().into_bytes().into()
     }
 
-    pub(crate) fn contains(&self, fingerprint: &[u8; 32]) -> bool {
+    pub(super) fn contains(&self, fingerprint: &[u8; 32]) -> bool {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -51,7 +51,7 @@ impl CredentialCache {
             .any(|entry| bool::from(entry.ct_eq(fingerprint)))
     }
 
-    pub(crate) fn insert(&self, fingerprint: [u8; 32]) {
+    pub(super) fn insert(&self, fingerprint: [u8; 32]) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // Concurrent verifications of the same password need only one entry.
         if entries.contains(&fingerprint) {

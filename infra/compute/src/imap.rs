@@ -543,8 +543,8 @@ mod tests {
             sending_limits: haku_storage::SendingLimits::default(),
             submission_retention: crate::config::DEFAULT_SUBMISSION_RETENTION,
             outbox: crate::outbox::OutboxPublisher::default(),
-            credential_cache: crate::jmap::CredentialCache::new(
-                &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
+            credential_cache: crate::sign_in::CredentialCache::new(
+                &[0; crate::sign_in::CREDENTIAL_CACHE_KEY_LENGTH],
             ),
             routing_revision: tokio::sync::watch::channel(uuid::Uuid::nil()).0,
             storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
