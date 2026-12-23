@@ -1,16 +1,23 @@
 /** The server state that more than one page reads, and how the console reacts to its failures. */
 import type { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import { NotFoundError, UnauthorizedError, UnavailableError } from "@haku/sdk/errors";
-import type { Domain } from "@haku/sdk/management";
+import {
+  BadRequestError,
+  NotFoundError,
+  UnauthorizedError,
+  UnavailableError,
+} from "@haku/sdk/errors";
+import type { Domain, Instance } from "@haku/sdk/management";
 import {
   MutationCache,
   QueryCache,
   QueryClient,
   type QueryKey,
   type UseMutationOptions,
+  type UseMutationResult,
   queryOptions,
   useIsMutating,
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -135,12 +142,14 @@ export const instancesQuery = (organizationId: OrganizationId) =>
       everyPage((query) => management().instances.list({ params: { organizationId }, query })),
   });
 
+const everyDomain = (instanceId: InstanceId) =>
+  everyPage((query) => management().domains.list({ params: { instanceId }, query }));
+
 /** Every Domain of an Instance, oldest first. */
 export const domainsQuery = (instanceId: InstanceId) =>
   queryOptions({
     queryKey: ["domains", instanceId],
-    queryFn: () =>
-      everyPage((query) => management().domains.list({ params: { instanceId }, query })),
+    queryFn: () => everyDomain(instanceId),
   });
 
 /** A Domain with its Required Records and their latest Record Checks. */
@@ -273,24 +282,64 @@ export const useLinkDomain = (instanceId: InstanceId) =>
     refresh: [["domains", instanceId], ["instances"]],
   });
 
-const makePrimaryKey = (instanceId: InstanceId) => ["make-primary", instanceId];
-
-/**
- * Whether one of an Instance's Domains is being made primary, wherever that began. Another must
- * wait: of two answers, the older one could arrive last and hide the newer.
- */
-export const useIsMakingPrimary = (instanceId: InstanceId) =>
-  useIsMutating({ mutationKey: makePrimaryKey(instanceId) }) > 0;
-
-/**
- * Makes another of an Instance's Domains its Primary Domain, by which every page names it. It does
- * nothing while another is being made primary.
- */
-export function useMakePrimary(instanceId: InstanceId) {
-  const queryClient = useQueryClient();
-  const mutationKey = makePrimaryKey(instanceId);
-  const makePrimary = useChange({
+/** Gives an Organization another name. It does nothing while another name is being saved. */
+export function useRenameOrganization(organizationId: OrganizationId) {
+  const mutationKey = ["rename-organization", organizationId];
+  return useOneAtATime(
     mutationKey,
+    useChange({
+      mutationKey,
+      change: (name: string) =>
+        management().organizations.update({ params: { organizationId }, payload: { name } }),
+      show: (cache, organization) => {
+        cache.setQueryData(organizationQuery(organizationId).queryKey, organization);
+        cache.setQueryData(organizationsQuery.queryKey, withItem(organization));
+      },
+      refresh: [["organization", organizationId], organizationsQuery.queryKey],
+    }),
+  );
+}
+
+/**
+ * Gives `mutation` a `mutate` that does nothing while a change under `mutationKey` runs. It asks
+ * the cache, because a page hears of a running change only a moment later.
+ */
+function useOneAtATime<Output, Input>(
+  mutationKey: QueryKey,
+  mutation: UseMutationResult<Output, Error, Input>,
+) {
+  const cache = useQueryClient();
+  const mutate: typeof mutation.mutate = (...asked) => {
+    if (cache.isMutating({ mutationKey }) === 0) {
+      mutation.mutate(...asked);
+    }
+  };
+  return { ...mutation, mutate };
+}
+
+/**
+ * What the changes of an Instance's own Domains, and its deletion, have in common. Only one runs at
+ * a time: of two answers, the older one could arrive last and hide the newer.
+ */
+const instanceChangeKey = (instanceId: InstanceId) => ["change-instance", instanceId];
+const domainDeletionKey = (instanceId: InstanceId, domainId: DomainId) => [
+  ...instanceChangeKey(instanceId),
+  "delete-domain",
+  domainId,
+];
+const instanceDeletionKey = (instanceId: InstanceId) => [
+  ...instanceChangeKey(instanceId),
+  "delete",
+];
+
+/** Whether one of those changes is running, wherever it began. Another must wait. */
+export const useIsChangingInstance = (instanceId: InstanceId) =>
+  useIsMutating({ mutationKey: instanceChangeKey(instanceId) }) > 0;
+
+/** Makes another of an Instance's Domains its Primary Domain, by which every page names it. */
+export function useMakePrimary(instanceId: InstanceId) {
+  const makePrimary = useChange({
+    mutationKey: [...instanceChangeKey(instanceId), "make-primary"],
     change: (primaryDomainId: DomainId) =>
       management().instances.update({ params: { instanceId }, payload: { primaryDomainId } }),
     show: (cache, instance) => {
@@ -308,13 +357,133 @@ export function useMakePrimary(instanceId: InstanceId) {
     },
     refresh: [["instances"], ["domains", instanceId], ["domain"]],
   });
-  const mutate: typeof makePrimary.mutate = (...asked) => {
-    // Asked of the cache, because a page hears of a running change only a moment later.
-    if (queryClient.isMutating({ mutationKey }) === 0) {
-      makePrimary.mutate(...asked);
+  return useOneAtATime(instanceChangeKey(instanceId), makePrimary);
+}
+
+/** A list without the item that has this ID. */
+const withoutItem =
+  <Item extends { readonly id: string }>(id: Item["id"]) =>
+  (list: readonly Item[] | undefined) =>
+    list?.filter((item) => item.id !== id);
+
+/** Runs a deletion. When there is nothing left to delete, an earlier one whose answer was lost did it. */
+async function deleted(deletion: Promise<unknown>) {
+  try {
+    await deletion;
+  } catch (error) {
+    if (!(error instanceof NotFoundError)) {
+      throw error;
+    }
+  }
+}
+
+/** Deletes one of an Instance's Domains. */
+export function useDeleteDomain({ id: domainId, instanceId }: Pick<Domain, "id" | "instanceId">) {
+  const deletion = useChange({
+    mutationKey: domainDeletionKey(instanceId, domainId),
+    change: () => deleted(management().domains.delete({ params: { domainId } })),
+    show: (cache) => {
+      cache.setQueryData(domainsQuery(instanceId).queryKey, withoutItem(domainId));
+    },
+    refresh: [["domains", instanceId], ["instances"], ["domain", domainId]],
+  });
+  return useOneAtATime(instanceChangeKey(instanceId), deletion);
+}
+
+/** A deletion was not sent, because the Domains read right before did not confirm it. */
+export class NotStartedError extends Error {
+  override readonly name = "NotStartedError";
+}
+
+/** The API refused the name that the console had read, at `readAt`, as the Primary Domain's. */
+export class NameRefusedError extends Error {
+  override readonly name = "NameRefusedError";
+  readonly readAt: number;
+  constructor(readAt: number, cause: Error) {
+    super("Another Domain is the primary one", { cause });
+    this.readAt = readAt;
+  }
+}
+
+/**
+ * Deletes an Instance with everything in it, given the name of its Primary Domain. One that failed
+ * halfway stays listed, and the same call finishes it.
+ *
+ * `onlyDomain` is the Domain that the User was told is the last one. The API cannot check that, so
+ * the Domains are read right before: when it no longer holds, nothing is deleted and
+ * `domainsQuery` has what they are now. One linked between that read and the deletion still goes.
+ */
+export function useDeleteInstance(
+  { id: instanceId, organizationId }: Instance,
+  onlyDomain?: DomainId,
+) {
+  const queryClient = useQueryClient();
+  const { queryKey: namedBy } =
+    onlyDomain === undefined ? instancesQuery(organizationId) : domainsQuery(instanceId);
+  const change = async (confirm: string) => {
+    if (onlyDomain !== undefined) {
+      await expectOnlyDomain(queryClient, instanceId, onlyDomain);
+    }
+    try {
+      await management().instances.delete({ params: { instanceId }, query: { confirm } });
+    } catch (error) {
+      if (error instanceof BadRequestError) {
+        throw new NameRefusedError(queryClient.getQueryState(namedBy)?.dataUpdatedAt ?? 0, error);
+      }
+      throw error;
     }
   };
-  return { ...makePrimary, mutate };
+  const deletion = useChange({
+    mutationKey: instanceDeletionKey(instanceId),
+    change: (confirm: string) => deleted(change(confirm)),
+    show: (cache) => {
+      cache.setQueryData(instancesQuery(organizationId).queryKey, withoutItem(instanceId));
+    },
+    // Halfway, its Domains are no longer verified.
+    refresh: [["instances", organizationId], ["domains", instanceId], ["domain"]],
+  });
+  return useOneAtATime(instanceChangeKey(instanceId), deletion);
+}
+
+/**
+ * Reads an Instance's Domains, and fails unless this one is both the only one and primary. It asks
+ * the API itself: a query could share a read that began earlier, or wait for a connection.
+ */
+async function expectOnlyDomain(cache: QueryClient, instanceId: InstanceId, domainId: DomainId) {
+  const { queryKey } = domainsQuery(instanceId);
+  // An older read that ends later would hide this one.
+  await cache.cancelQueries({ queryKey });
+  let domains: readonly Domain[];
+  try {
+    domains = await everyDomain(instanceId);
+  } catch (error) {
+    if (error instanceof UnauthorizedError || error instanceof NotFoundError) {
+      throw error;
+    }
+    throw new NotStartedError("Haku could not read the Domains", { cause: error });
+  }
+  cache.setQueryData(queryKey, domains);
+  const [only, ...others] = domains;
+  if (only?.id !== domainId || !only.isPrimary || others.length > 0) {
+    throw new NotStartedError("The Domain is not the only one");
+  }
+}
+
+/**
+ * How far this page's deletion of an Instance, or of one of its Domains, has come, or `undefined`
+ * when it never asked for one. What is gone after that was deleted, and is not an unknown address.
+ */
+export function useDeletion(instanceId: InstanceId | undefined, domainId?: DomainId) {
+  const mutationKey =
+    instanceId &&
+    (domainId === undefined
+      ? instanceDeletionKey(instanceId)
+      : domainDeletionKey(instanceId, domainId));
+  return useMutationState({
+    // Without a key, the filter would match every change.
+    filters: { mutationKey: mutationKey ?? ["no-deletion"] },
+    select: ({ state }) => state.status,
+  }).at(-1);
 }
 
 /** Makes the console's outer cache, for the session and for the pages that need none. */

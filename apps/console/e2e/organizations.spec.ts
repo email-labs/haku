@@ -13,8 +13,6 @@ import {
 } from "./install";
 
 const title = (page: Page, name: string) => page.getByRole("heading", { name, level: 1 });
-const menuOf = (page: Page, name: string) =>
-  page.getByRole("combobox", { name: `Organization: ${name}, ` });
 const option = (page: Page, name: string) => page.getByRole("option", { name, exact: true });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Create organization" });
 const field = (page: Page) => dialog(page).getByRole("textbox", { name: "Organization name" });
@@ -60,13 +58,13 @@ test("a User creates an Organization and switches between those they own", async
     await becomesActive(page, () => page.keyboard.press("Enter"));
     await expect(title(page, "Add your first domain")).toBeVisible();
     await expect(dialog(page)).toBeHidden();
-    await expect(menuOf(page, created)).toBeVisible();
+    await expect(userMenu(page, created)).toBeVisible();
   });
   const second = page.url();
 
   await test.step("the console's own address opens the one opened last", async () => {
     await page.goto("/");
-    await expect(menuOf(page, created)).toBeVisible();
+    await expect(userMenu(page, created)).toBeVisible();
     await expect(page).toHaveURL(second);
   });
 
@@ -75,7 +73,7 @@ test("a User creates an Organization and switches between those they own", async
     await becomesActive(other, () => other.goto(first));
     await expect(mainDomain(other)).toBeVisible();
     await page.reload();
-    await expect(menuOf(page, created)).toBeVisible();
+    await expect(userMenu(page, created)).toBeVisible();
     await expect(page).toHaveURL(second);
     await other.reload();
     await expect(mainDomain(other)).toBeVisible();
@@ -85,16 +83,16 @@ test("a User creates an Organization and switches between those they own", async
 
   await test.step("the next sign-in opens it too, also after signing out", async () => {
     await becomesActive(page, () => page.goto(second));
-    await menuOf(page, created).click();
+    await userMenu(page, created).click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(title(page, "Sign in")).toBeVisible();
     await signInAs(page, administrator.email);
-    await expect(menuOf(page, created)).toBeVisible();
+    await expect(userMenu(page, created)).toBeVisible();
     await expect(page).toHaveURL(second);
   });
 
   await test.step("the menu finds the first one and leads back to it", async () => {
-    await menuOf(page, created).click();
+    await userMenu(page, created).click();
     const search = page.getByRole("combobox", { name: "Find an organization" });
     await search.fill("nothing");
     await expect(page.getByText("No organization matches.")).toBeVisible();
@@ -135,7 +133,7 @@ test.describe("on a phone", () => {
     const longName = "o".repeat(200);
 
     await page.getByRole("button", { name: "Open menu" }).click();
-    await menuOf(page, "Code Breaking").click();
+    await userMenu(page, "Code Breaking").click();
     await page.getByRole("button", { name: "Create organization" }).click();
     await expect(field(page)).toBeFocused();
     await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -158,7 +156,7 @@ test.describe("on a phone", () => {
     await page.unroute("**/v1/organizations");
 
     await page.getByRole("button", { name: "Open menu" }).click();
-    await menuOf(page, longName).click();
+    await userMenu(page, longName).click();
     await expect(option(page, longName)).toBeVisible();
     await expectWithin(page, page.getByRole("dialog", { name: "Organizations" }));
     await expectAccessible(page);
@@ -166,7 +164,7 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("dialog")).toBeHidden();
 
     await page.getByRole("button", { name: "Open menu" }).click();
-    await menuOf(page, "Code Breaking").click();
+    await userMenu(page, "Code Breaking").click();
     await page.getByRole("button", { name: "Create organization" }).click();
     await page.route("**/v1/organizations", (route) =>
       route.request().method() === "POST" ? route.abort() : route.continue(),

@@ -5,6 +5,7 @@ import { useMatchRoute } from "@tanstack/react-router";
 export const pages = [
   { title: "Mail accounts", icon: "mail", to: "/$organizationId/$instanceId/mail-accounts" },
   { title: "Domains", icon: "globe", to: "/$organizationId/$instanceId/domains" },
+  { title: "Settings", icon: "settings", to: "/$organizationId/$instanceId/settings" },
 ] as const;
 
 /** The sidebar's page that is open, also while something in it is, such as one Domain. */

@@ -17,7 +17,7 @@ import { PageHeading } from "../../../../../components/page-heading";
 import { QueryState } from "../../../../../components/query-state";
 import {
   domainsQuery,
-  useIsMakingPrimary,
+  useIsChangingInstance,
   useLinkDomain,
   useMakePrimary,
 } from "../../../../../queries";
@@ -137,7 +137,7 @@ function DomainRow({
   const records = `${passing} of ${requiredRecords.length}`;
   const asked = makePrimary.variables === id;
   const action = asked && makePrimary.isPending ? "Making primary" : "Make primary";
-  const waiting = useIsMakingPrimary(instanceId);
+  const waiting = useIsChangingInstance(instanceId);
   const link = useRef<HTMLAnchorElement>(null);
   // The button goes once the Domain is primary, and would take the focus with it.
   const keepFocus = useCallback(
