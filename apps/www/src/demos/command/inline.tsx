@@ -1,6 +1,7 @@
 import { Glyph } from "@haku/ui/components/glyph";
 import {
   Command,
+  CommandEmpty,
   CommandFooter,
   CommandGroup,
   CommandInput,
@@ -13,7 +14,7 @@ import { Text } from "@haku/ui/components/text";
 
 export function CommandInline() {
   return (
-    <Command className="w-full max-w-lg border border-input">
+    <Command label="Commands" className="w-full max-w-lg border border-input">
       <CommandInput placeholder="Search or run a command" />
       <CommandList>
         <CommandGroup heading="Go to">
@@ -34,6 +35,7 @@ export function CommandInline() {
           </CommandItem>
         </CommandGroup>
       </CommandList>
+      <CommandEmpty>Nothing matches.</CommandEmpty>
       <CommandFooter>
         <span>
           <Kbd>↑ ↓</Kbd>{" "}
