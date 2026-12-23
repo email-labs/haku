@@ -5,8 +5,8 @@ use std::sync::Arc;
 use axum::{Json, extract::State, http::StatusCode};
 use haku_contract::{
     AuthenticateMailAccountRequest, AuthenticateMailAccountResponse, ListMailboxesRequest,
-    ListMailboxesResponse, MailAccountAccess, ReadMailboxRequest, ReadMailboxResponse,
-    ReadMessageRequest,
+    ListMailboxesResponse, MAIL_CHANGE_WAIT, MailAccountAccess, ReadMailboxRequest,
+    ReadMailboxResponse, ReadMessageRequest,
 };
 
 use crate::{
@@ -82,7 +82,7 @@ pub(crate) async fn read_mailbox(
             .await
             .map_err(|cause| internal_error_caused_by("cannot read mailbox changes", cause))?;
         if log.0 <= after {
-            let _elapsed = tokio::time::timeout(crate::changes::WAIT_TIMEOUT, async {
+            let _elapsed = tokio::time::timeout(MAIL_CHANGE_WAIT, async {
                 loop {
                     match hints.recv().await {
                         Ok(instance) if instance != instance_id => {}

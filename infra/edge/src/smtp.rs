@@ -485,7 +485,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(listener, application).await });
         Ok(FakeCompute {
-            routes: Routes::new(Compute::new(url, SecretString::from("0".repeat(64)))),
+            routes: Routes::new(Compute::new(url, SecretString::from("0".repeat(64)))?),
             deliveries,
             registry_down,
         })
@@ -571,8 +571,8 @@ mod tests {
         let acceptor = Certificates::load(TestCertificate::generate()?.write(directory.path())?)?
             .acceptor()?;
         let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let compute = Compute::new(url, SecretString::from("0".repeat(64)))?;
         let edge = async move {
-            let compute = Compute::new(url, SecretString::from("0".repeat(64)));
             let limits = SignInLimits::default();
             let connection = Connection {
                 client_ip: Ipv4Addr::new(192, 0, 2, 1).into(),

@@ -286,7 +286,7 @@ mod tests {
         let compute_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let compute_url = format!("http://{}", compute_listener.local_addr()?).parse()?;
         tokio::spawn(async move { axum::serve(compute_listener, compute_application).await });
-        let compute = Compute::new(compute_url, SecretString::from("0".repeat(64)));
+        let compute = Compute::new(compute_url, SecretString::from("0".repeat(64)))?;
         let application = super::router(
             compute,
             HeaderValue::from_static("https://mail.example.test"),
@@ -322,7 +322,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let application = super::router(
-            Compute::new(compute_url, SecretString::from("0".repeat(64))),
+            Compute::new(compute_url, SecretString::from("0".repeat(64)))?,
             HeaderValue::from_static("https://mail.example.test"),
             crate::sign_in::SignInLimits::default(),
         );
