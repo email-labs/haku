@@ -8,7 +8,12 @@
 //! them. IMAP subscribes to a path, which may have no Mailbox, and JMAP to a Mailbox. A Mailbox's
 //! own flag and the subscription to its path always agree.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+};
 
 use haku_core::imap::SubscribedMailbox;
 use haku_id::{MailAccountId, MailboxId};
@@ -29,27 +34,88 @@ const INBOX: &str = "INBOX";
 /// Maximum length in octets of one name in a path, matching JMAP `maxSizeMailboxName`.
 const MAX_NAME_BYTES: usize = 255;
 
+/// The text is not a Mailbox path: a name in it is empty, too long or has a control character.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("a name in the Mailbox path is empty, longer than 255 octets or has a control character")]
+pub(crate) struct InvalidMailboxPath;
+
+/// The full path of a Mailbox, normalized and checked. It may have no Mailbox.
+///
+/// Parsing writes an `INBOX` at the top in uppercase and drops one trailing `/`. The 255-octet
+/// limit is on each name in the path, not on the whole path.
+///
+/// Paths order as `LIST` and `LSUB` show them: INBOX first, then the others by path.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct MailboxPath(String);
+
+impl MailboxPath {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Splits the path into the names of the ancestors, topmost first, and the leaf name.
+    fn split_leaf(&self) -> (Vec<&str>, &str) {
+        match self.0.rsplit_once(DELIMITER) {
+            Some((ancestors, name)) => (ancestors.split(DELIMITER).collect(), name),
+            None => (Vec::new(), &self.0),
+        }
+    }
+}
+
+impl Ord for MailboxPath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.0 != INBOX, &self.0).cmp(&(other.0 != INBOX, &other.0))
+    }
+}
+
+impl PartialOrd for MailboxPath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl From<MailboxPath> for String {
+    fn from(path: MailboxPath) -> Self {
+        path.0
+    }
+}
+
+impl fmt::Display for MailboxPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for MailboxPath {
+    type Err = InvalidMailboxPath;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let trimmed = raw.strip_suffix(DELIMITER).unwrap_or(raw);
+        let valid = trimmed.split(DELIMITER).all(|name| {
+            !name.is_empty()
+                && name.len() <= MAX_NAME_BYTES
+                && !name.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        });
+        if !valid {
+            return Err(InvalidMailboxPath);
+        }
+        let top_length = trimmed.find(DELIMITER).unwrap_or(trimmed.len());
+        let (top, below) = trimmed.split_at(top_length);
+        Ok(Self(if top.eq_ignore_ascii_case(INBOX) {
+            format!("{INBOX}{below}")
+        } else {
+            trimmed.to_owned()
+        }))
+    }
+}
+
 /// Normalizes an IMAP mailbox path (`INBOX` prefix uppercase, single trailing `/` removed)
 /// and checks structural validity.
 ///
 /// The 255-octet limit is on each name in the path, not on the whole path.
 #[must_use]
 pub fn normalize_mailbox_name(raw: &str) -> Option<String> {
-    let trimmed = raw.strip_suffix(DELIMITER).unwrap_or(raw);
-    let valid = trimmed.split(DELIMITER).all(|name| {
-        !name.is_empty()
-            && name.len() <= MAX_NAME_BYTES
-            && !name.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    });
-    if !valid {
-        return None;
-    }
-    let first = trimmed.split(DELIMITER).next()?;
-    Some(if first.eq_ignore_ascii_case(INBOX) {
-        format!("{INBOX}{}", &trimmed[first.len()..])
-    } else {
-        trimmed.to_owned()
-    })
+    raw.parse::<MailboxPath>().ok().map(String::from)
 }
 
 /// Why a Mailbox cannot take a place in the tree.
@@ -72,9 +138,9 @@ pub(crate) enum PlaceRefusal {
 /// One Mailbox and its place in the tree.
 #[derive(Clone, Debug)]
 pub(crate) struct TreeMailbox {
-    pub(crate) id: String,
+    pub(crate) id: MailboxId,
     pub(crate) name: String,
-    pub(crate) parent_id: Option<String>,
+    pub(crate) parent_id: Option<MailboxId>,
     /// Zero, which is never a valid UIDVALIDITY, in a Mailbox that is planned but not stored.
     pub(crate) uid_validity: i64,
     pub(crate) uid_next: i64,
@@ -90,7 +156,7 @@ impl TreeMailbox {
 /// Every Mailbox of one Mail Account by ID, as one read saw them or as a write plans them.
 #[derive(Clone, Debug)]
 pub(crate) struct MailboxTree {
-    mailboxes: HashMap<String, TreeMailbox>,
+    mailboxes: HashMap<MailboxId, TreeMailbox>,
 }
 
 impl MailboxTree {
@@ -99,7 +165,17 @@ impl MailboxTree {
         connection: &mut SqliteConnection,
         mail_account_id: &MailAccountId,
     ) -> Result<Self, sqlx::Error> {
-        let rows = sqlx::query_as::<_, (String, String, Option<String>, i64, i64, bool)>(
+        let rows = sqlx::query_as::<
+            _,
+            (
+                Text<MailboxId>,
+                String,
+                Option<Text<MailboxId>>,
+                i64,
+                i64,
+                bool,
+            ),
+        >(
             "SELECT id, name, parent_id, uid_validity, uid_next, is_subscribed != 0
              FROM mailboxes WHERE mail_account_id = ?",
         )
@@ -109,11 +185,11 @@ impl MailboxTree {
         let mailboxes = rows
             .into_iter()
             .map(
-                |(id, name, parent_id, uid_validity, uid_next, is_subscribed)| {
+                |(Text(id), name, parent_id, uid_validity, uid_next, is_subscribed)| {
                     let mailbox = TreeMailbox {
-                        id: id.clone(),
+                        id,
                         name,
-                        parent_id,
+                        parent_id: parent_id.map(|Text(id)| id),
                         uid_validity,
                         uid_next,
                         is_subscribed,
@@ -141,63 +217,65 @@ impl MailboxTree {
         &'a self,
         mailbox: &'a TreeMailbox,
     ) -> impl Iterator<Item = &'a TreeMailbox> {
-        std::iter::successors(Some(mailbox), |mailbox| {
-            self.with_id(mailbox.parent_id.as_deref()?)
-        })
-        .take(self.mailboxes.len() + 1)
+        std::iter::successors(Some(mailbox), |mailbox| self.with_id(mailbox.parent_id?))
+            .take(self.mailboxes.len() + 1)
     }
 
     /// Returns the full path of a Mailbox in this tree.
-    pub(crate) fn path(&self, mailbox: &TreeMailbox) -> String {
+    ///
+    /// The names need no second check: IMAP names come from a checked path, and `Mailbox/set`
+    /// holds JMAP names to the same rules.
+    pub(crate) fn path(&self, mailbox: &TreeMailbox) -> MailboxPath {
         let mut names: Vec<&str> = self
             .with_ancestors(mailbox)
             .map(|mailbox| mailbox.name.as_str())
             .collect();
         names.reverse();
-        names.join(DELIMITER)
+        MailboxPath(names.join(DELIMITER))
     }
 
     /// Returns every path, INBOX first and then in order.
-    pub(crate) fn paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self
+    pub(crate) fn paths(&self) -> Vec<MailboxPath> {
+        let mut paths: Vec<MailboxPath> = self
             .mailboxes
             .values()
             .map(|mailbox| self.path(mailbox))
             .collect();
-        paths.sort_by(|a, b| (a != INBOX, a).cmp(&(b != INBOX, b)));
+        paths.sort();
         paths
     }
 
     /// Returns the Mailbox at this full path.
-    pub(crate) fn at_path(&self, path: &str) -> Option<&TreeMailbox> {
-        let mut found: Option<&TreeMailbox> = None;
-        for name in path.split(DELIMITER) {
-            found = Some(self.child(found.map(|parent| parent.id.as_str()), name)?);
+    pub(crate) fn at_path(&self, path: &MailboxPath) -> Option<&TreeMailbox> {
+        let (ancestors, name) = path.split_leaf();
+        let mut parent_id = None;
+        for ancestor in ancestors {
+            parent_id = Some(self.child(parent_id, ancestor)?.id);
         }
-        found
+        self.child(parent_id, name)
     }
 
     /// Returns the Mailbox with this ID.
-    pub(crate) fn with_id(&self, id: &str) -> Option<&TreeMailbox> {
-        self.mailboxes.get(id)
+    pub(crate) fn with_id(&self, id: MailboxId) -> Option<&TreeMailbox> {
+        self.mailboxes.get(&id)
     }
 
-    fn child(&self, parent_id: Option<&str>, name: &str) -> Option<&TreeMailbox> {
+    fn child(&self, parent_id: Option<MailboxId>, name: &str) -> Option<&TreeMailbox> {
         self.mailboxes
             .values()
-            .find(|mailbox| mailbox.parent_id.as_deref() == parent_id && mailbox.name == name)
+            .find(|mailbox| mailbox.parent_id == parent_id && mailbox.name == name)
     }
 
     /// Whether this is the ID of INBOX, which is never renamed, moved or deleted.
-    pub(crate) fn is_inbox(&self, id: &str) -> bool {
+    pub(crate) fn is_inbox(&self, id: MailboxId) -> bool {
         self.with_id(id).is_some_and(TreeMailbox::is_inbox)
     }
 
     /// Whether any Mailbox has this one as its parent.
-    pub(crate) fn has_children(&self, id: &str) -> bool {
+    pub(crate) fn has_children(&self, id: MailboxId) -> bool {
         self.mailboxes
             .values()
-            .any(|mailbox| mailbox.parent_id.as_deref() == Some(id))
+            .any(|mailbox| mailbox.parent_id == Some(id))
     }
 
     /// Plans a Mailbox with this ID, new or already in the tree, under this name and parent.
@@ -205,8 +283,8 @@ impl MailboxTree {
     /// The Mailboxes below it follow without a change of their own.
     pub(crate) fn place(
         &mut self,
-        id: &str,
-        parent_id: Option<&str>,
+        id: MailboxId,
+        parent_id: Option<MailboxId>,
         name: &str,
     ) -> Result<(), PlaceRefusal> {
         if self.is_inbox(id) {
@@ -239,29 +317,26 @@ impl MailboxTree {
         {
             return Err(PlaceRefusal::Taken);
         }
-        let mailbox = self
-            .mailboxes
-            .entry(id.to_owned())
-            .or_insert_with(|| TreeMailbox {
-                id: id.to_owned(),
-                name: String::new(),
-                parent_id: None,
-                uid_validity: 0,
-                uid_next: 1,
-                is_subscribed: false,
-            });
+        let mailbox = self.mailboxes.entry(id).or_insert_with(|| TreeMailbox {
+            id,
+            name: String::new(),
+            parent_id: None,
+            uid_validity: 0,
+            uid_next: 1,
+            is_subscribed: false,
+        });
         name.clone_into(&mut mailbox.name);
-        mailbox.parent_id = parent_id.map(str::to_owned);
+        mailbox.parent_id = parent_id;
         Ok(())
     }
 
     /// Plans a new Mailbox at this path, after its missing ancestors.
     ///
     /// Returns the IDs of all the new Mailboxes, the topmost first.
-    pub(crate) fn create_at(&mut self, path: &str) -> Result<Vec<MailboxId>, PlaceRefusal> {
+    pub(crate) fn create_at(&mut self, path: &MailboxPath) -> Result<Vec<MailboxId>, PlaceRefusal> {
         let (mut created, parent_id, name) = self.create_ancestors(path)?;
         let id = MailboxId::generate();
-        self.place(&id.to_string(), parent_id.as_deref(), name)?;
+        self.place(id, parent_id, name)?;
         created.push(id);
         Ok(created)
     }
@@ -269,81 +344,80 @@ impl MailboxTree {
     /// Plans the move of a Mailbox to this path, after creating the path's missing ancestors.
     ///
     /// Returns the IDs of the new ancestors, the topmost first.
-    pub(crate) fn move_to(&mut self, id: &str, path: &str) -> Result<Vec<MailboxId>, PlaceRefusal> {
+    pub(crate) fn move_to(
+        &mut self,
+        id: MailboxId,
+        path: &MailboxPath,
+    ) -> Result<Vec<MailboxId>, PlaceRefusal> {
         // Unlike JMAP, IMAP refuses to rename a Mailbox to the path it already has.
         if self.at_path(path).is_some_and(|taken| taken.id == id) {
             return Err(PlaceRefusal::Taken);
         }
         let (created, parent_id, name) = self.create_ancestors(path)?;
-        self.place(id, parent_id.as_deref(), name)?;
+        self.place(id, parent_id, name)?;
         Ok(created)
     }
 
     /// Plans the missing ancestors of `path`, returning them, the parent's ID and the leaf name.
     fn create_ancestors<'a>(
         &mut self,
-        path: &'a str,
-    ) -> Result<(Vec<MailboxId>, Option<String>, &'a str), PlaceRefusal> {
-        let (ancestors, name) = match path.rsplit_once(DELIMITER) {
-            Some((parent, name)) => (Some(parent), name),
-            None => (None, path),
-        };
+        path: &'a MailboxPath,
+    ) -> Result<(Vec<MailboxId>, Option<MailboxId>, &'a str), PlaceRefusal> {
+        let (ancestors, name) = path.split_leaf();
         let mut created = Vec::new();
-        let mut parent_id: Option<String> = None;
-        for ancestor in ancestors.into_iter().flat_map(|path| path.split(DELIMITER)) {
-            let existing = self
-                .child(parent_id.as_deref(), ancestor)
-                .map(|mailbox| mailbox.id.clone());
+        let mut parent_id = None;
+        for ancestor in ancestors {
+            let existing = self.child(parent_id, ancestor).map(|mailbox| mailbox.id);
             parent_id = Some(if let Some(existing) = existing {
                 existing
             } else {
                 let id = MailboxId::generate();
-                self.place(&id.to_string(), parent_id.as_deref(), ancestor)?;
+                self.place(id, parent_id, ancestor)?;
                 created.push(id);
-                id.to_string()
+                id
             });
         }
         Ok((created, parent_id, name))
     }
 
     /// Plans the removal of a Mailbox that has no children.
-    pub(crate) fn remove(&mut self, id: &str) {
-        self.mailboxes.remove(id);
+    pub(crate) fn remove(&mut self, id: MailboxId) {
+        self.mailboxes.remove(&id);
     }
 
     /// Brings subscriptions in step after a write created, renamed, moved or destroyed Mailboxes.
     ///
-    /// `self` is the tree before the write, and `after` the one it stored. Each subscription follows its Mailbox to the new path,
-    /// and one whose Mailbox is gone is removed. A Mailbox that arrives at a path subscribed without
-    /// a Mailbox becomes subscribed, unless the client said otherwise: `requested` holds what it asked
-    /// for, by Mailbox ID. Returns the IDs of the Mailboxes in `after` that are now subscribed.
+    /// `self` is the tree before the write, and `after` the one it stored. Each subscription follows
+    /// its Mailbox to the new path, and one whose Mailbox is gone is removed. A Mailbox that arrives
+    /// at a path subscribed without a Mailbox becomes subscribed, unless the client said otherwise:
+    /// `requested` holds what it asked for. Returns the Mailboxes in `after` that are now subscribed.
     pub(crate) async fn settle_subscriptions(
         &self,
         connection: &mut SqliteConnection,
         change: &mut MailAccountChange,
         after: &Self,
-        requested: &HashMap<String, bool>,
-    ) -> Result<HashSet<String>, sqlx::Error> {
+        requested: &HashMap<MailboxId, bool>,
+    ) -> Result<HashSet<MailboxId>, sqlx::Error> {
         // Every old path is given up first, so a Mailbox that takes one over does not inherit it.
         let mut old_paths = HashMap::with_capacity(self.mailboxes.len());
         for mailbox in self.mailboxes.values() {
             let path = self.path(mailbox);
             let stayed = after
-                .with_id(&mailbox.id)
+                .with_id(mailbox.id)
                 .is_some_and(|mailbox| after.path(mailbox) == path);
             if mailbox.is_subscribed && !stayed {
                 write_subscription(connection, change, &path, None, false).await?;
             }
-            old_paths.insert(mailbox.id.as_str(), path);
+            old_paths.insert(mailbox.id, path);
         }
         let subscribed_paths = read_subscribed_paths(connection, change.mail_account_id()).await?;
         let mut subscribed_ids = HashSet::new();
         for mailbox in after.mailboxes.values() {
             let path = after.path(mailbox);
             let requested = requested.get(&mailbox.id).copied();
-            if requested.is_none() && old_paths.get(mailbox.id.as_str()) == Some(&path) {
+            if requested.is_none() && old_paths.get(&mailbox.id) == Some(&path) {
                 if mailbox.is_subscribed {
-                    subscribed_ids.insert(mailbox.id.clone());
+                    subscribed_ids.insert(mailbox.id);
                 }
                 continue;
             }
@@ -353,7 +427,7 @@ impl MailboxTree {
                 write_subscription(connection, change, &path, Some(mailbox), subscribed).await?;
             }
             if subscribed {
-                subscribed_ids.insert(mailbox.id.clone());
+                subscribed_ids.insert(mailbox.id);
             }
         }
         Ok(subscribed_ids)
@@ -365,7 +439,7 @@ impl MailboxTree {
 pub(crate) struct NewMailbox<'a> {
     pub(crate) id: MailboxId,
     pub(crate) name: &'a str,
-    pub(crate) parent_id: Option<&'a str>,
+    pub(crate) parent_id: Option<MailboxId>,
     pub(crate) role: Option<&'a str>,
     pub(crate) sort_order: i64,
 }
@@ -393,7 +467,7 @@ pub(crate) async fn insert_mailbox(
     .bind(Text(mailbox.id))
     .bind(Text(change.mail_account_id()))
     .bind(mailbox.name)
-    .bind(mailbox.parent_id)
+    .bind(mailbox.parent_id.map(Text))
     .bind(mailbox.role)
     .bind(mailbox.sort_order)
     .bind(uid_validity)
@@ -415,12 +489,12 @@ pub(crate) async fn store_place(
         "UPDATE mailboxes SET name = ?, parent_id = ? WHERE id = ? AND mail_account_id = ?",
     )
     .bind(&mailbox.name)
-    .bind(mailbox.parent_id.as_deref())
-    .bind(&mailbox.id)
+    .bind(mailbox.parent_id.map(Text))
+    .bind(Text(mailbox.id))
     .bind(Text(change.mail_account_id()))
     .execute(&mut **transaction)
     .await?;
-    change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Updated);
+    change.record(DataType::Mailbox, mailbox.id, ChangeKind::Updated);
     Ok(())
 }
 
@@ -430,7 +504,7 @@ pub(crate) async fn store_place(
 pub(crate) async fn write_subscription(
     connection: &mut SqliteConnection,
     change: &mut MailAccountChange,
-    path: &str,
+    path: &MailboxPath,
     mailbox: Option<&TreeMailbox>,
     subscribed: bool,
 ) -> Result<(), sqlx::Error> {
@@ -441,16 +515,16 @@ pub(crate) async fn write_subscription(
     };
     sqlx::query(statement)
         .bind(Text(change.mail_account_id()))
-        .bind(path)
+        .bind(Text(path))
         .execute(&mut *connection)
         .await?;
     if let Some(mailbox) = mailbox.filter(|mailbox| mailbox.is_subscribed != subscribed) {
         sqlx::query("UPDATE mailboxes SET is_subscribed = ? WHERE id = ?")
             .bind(subscribed)
-            .bind(&mailbox.id)
+            .bind(Text(mailbox.id))
             .execute(connection)
             .await?;
-        change.record(DataType::Mailbox, &mailbox.id, ChangeKind::Updated);
+        change.record(DataType::Mailbox, mailbox.id, ChangeKind::Updated);
     }
     Ok(())
 }
@@ -459,13 +533,14 @@ pub(crate) async fn write_subscription(
 pub(crate) async fn read_subscribed_paths(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
-) -> Result<HashSet<String>, sqlx::Error> {
-    let paths =
-        sqlx::query_scalar::<_, String>("SELECT name FROM subscriptions WHERE mail_account_id = ?")
-            .bind(Text(mail_account_id))
-            .fetch_all(connection)
-            .await?;
-    Ok(paths.into_iter().collect())
+) -> Result<HashSet<MailboxPath>, sqlx::Error> {
+    let paths = sqlx::query_scalar::<_, Text<MailboxPath>>(
+        "SELECT name FROM subscriptions WHERE mail_account_id = ?",
+    )
+    .bind(Text(mail_account_id))
+    .fetch_all(connection)
+    .await?;
+    Ok(paths.into_iter().map(|Text(path)| path).collect())
 }
 
 /// Lists what `LSUB` shows, INBOX first and then by path. A path without a Mailbox is not selectable.
@@ -477,16 +552,14 @@ pub(crate) async fn list_subscriptions(
     let tree = MailboxTree::read(&mut transaction, mail_account_id).await?;
     let paths = read_subscribed_paths(&mut transaction, mail_account_id).await?;
     transaction.commit().await?;
-    let mailbox_paths: HashSet<String> = tree.paths().into_iter().collect();
-    let in_order: BTreeMap<(bool, String), bool> = paths
-        .into_iter()
-        .map(|path| {
-            let selectable = mailbox_paths.contains(&path);
-            ((path != INBOX, path), selectable)
-        })
-        .collect();
+    let mailbox_paths: HashSet<MailboxPath> = tree.paths().into_iter().collect();
+    let mut in_order: Vec<MailboxPath> = paths.into_iter().collect();
+    in_order.sort();
     Ok(in_order
         .into_iter()
-        .map(|((_, name), selectable)| SubscribedMailbox { name, selectable })
+        .map(|path| SubscribedMailbox {
+            selectable: mailbox_paths.contains(&path),
+            name: path.into(),
+        })
         .collect())
 }

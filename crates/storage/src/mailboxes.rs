@@ -9,7 +9,10 @@ use haku_core::{
 use haku_id::{InstanceId, MailAccountId, MailboxId};
 use sqlx::types::Text;
 
-use crate::{InstanceDatabases, MessageObjectKey, mailbox_tree::MailboxTree};
+use crate::{
+    InstanceDatabases, MessageObjectKey,
+    mailbox_tree::{MailboxPath, MailboxTree},
+};
 
 /// A mailbox could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +33,10 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         Ok(MailboxTree::read(&mut connection, mail_account_id)
             .await?
-            .paths())
+            .paths()
+            .into_iter()
+            .map(String::from)
+            .collect())
     }
 
     /// Returns the mailbox at this full path and its messages, read in one transaction.
@@ -52,10 +58,16 @@ impl InstanceDatabases {
                 .fetch_optional(&mut *transaction)
                 .await?;
         let tree = MailboxTree::read(&mut transaction, mail_account_id).await?;
-        let (Some(change_counter), Some(mailbox)) = (change_counter, tree.at_path(path)) else {
+        // Only a path already in its normal form names a Mailbox here.
+        let mailbox = path
+            .parse::<MailboxPath>()
+            .ok()
+            .filter(|normalized| normalized.as_str() == path)
+            .and_then(|path| tree.at_path(&path));
+        let (Some(change_counter), Some(mailbox)) = (change_counter, mailbox) else {
             return Ok(None);
         };
-        let id: MailboxId = mailbox.id.parse().map_err(|_id_error| invalid())?;
+        let id = mailbox.id;
         let uid_validity = decode_nonzero(mailbox.uid_validity)?.into();
         let uid_next = decode_nonzero(mailbox.uid_next)?.into();
         let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool, Option<Vec<u8>>, Option<Vec<u8>>)>(
