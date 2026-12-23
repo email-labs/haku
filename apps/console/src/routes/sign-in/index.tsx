@@ -10,7 +10,7 @@ import { CenteredPage } from "../../components/centered-page";
 import { EmailSignIn } from "../../components/email-sign-in";
 import { GitHubRefusal, GitHubSignIn } from "../../components/github-sign-in";
 import { QueryState } from "../../components/query-state";
-import { sessionQuery, statusQuery } from "../../queries";
+import { statusQuery, useSession } from "../../queries";
 
 export const Route = createFileRoute("/sign-in/")({
   // The key is always set: the router passes on the value from the address for one left out.
@@ -27,7 +27,7 @@ export const Route = createFileRoute("/sign-in/")({
 function SignInPage() {
   const { returnTo = "/", error } = Route.useSearch();
   const refusedLink = useLocation({ select: ({ state }) => state.refusedLink });
-  const session = useQuery(sessionQuery);
+  const session = useSession();
   const status = useQuery(statusQuery);
 
   // Also when the User signs in from another tab, which this one notices when it is looked at.

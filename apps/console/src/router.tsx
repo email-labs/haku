@@ -1,13 +1,15 @@
 import { createRouter } from "@tanstack/react-router";
 
-import { makeQueryClient } from "./queries";
+import { makeOuterQueryClient } from "./queries";
 import { routeTree } from "./routeTree.gen";
 
 export function getRouter() {
   return createRouter({
     routeTree,
-    context: { queryClient: makeQueryClient() },
+    context: { outerQueryClient: makeOuterQueryClient() },
     defaultPreload: "intent",
+    // One "Not found" page for every address, instead of one inside the page around it.
+    notFoundMode: "root",
     scrollRestoration: true,
   });
 }

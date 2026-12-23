@@ -16,8 +16,13 @@ import { useShortcuts } from "./shortcuts";
 import { StepForm } from "./step-form";
 import { steps } from "./steps";
 
-/** Opens the console as a new page, so it starts with the Administrator's session. */
-const openConsole = () => window.location.replace("/");
+/**
+ * Opens the console as a new page, so it starts with the Administrator's session. A Domain that is
+ * not admitted opens on its own page, to be verified there.
+ */
+function openConsole({ organizationId, id, primaryDomain }: Instance, admitted: boolean) {
+  window.location.replace(admitted ? "/" : `/${organizationId}/${id}/domains/${primaryDomain.id}`);
+}
 
 /** Moves the focus to the step's heading when it opens. */
 function useHeadingFocus() {
@@ -28,12 +33,13 @@ function useHeadingFocus() {
 
 /** Shows the first Domain's records and checks them. Neither has to succeed to go on. */
 export function DnsStep({
-  primaryDomain,
+  instance,
   onDone,
 }: {
-  readonly primaryDomain: Instance["primaryDomain"];
+  readonly instance: Instance;
   readonly onDone: (outcome: { readonly admitted: boolean }) => void;
 }) {
+  const { primaryDomain } = instance;
   const form = useHeadingFocus();
   const domain = useQuery(domainQuery(primaryDomain.id));
   const checks = useRecordChecks(primaryDomain.id);
@@ -45,9 +51,9 @@ export function DnsStep({
   );
   useEffect(() => {
     if (signedOut) {
-      openConsole();
+      openConsole(instance, admitted);
     }
-  }, [signedOut]);
+  }, [signedOut, instance, admitted]);
 
   const waiting = checks.isPending || domain.data === undefined;
   const check = () => {
@@ -107,15 +113,17 @@ export function DnsStep({
 /** Says what setup created, and what is left when DNS was skipped. */
 export function ReadyStep({
   answers,
-  domain,
+  instance,
   admitted,
 }: {
   readonly answers: Answers;
-  readonly domain: string;
+  readonly instance: Instance;
   readonly admitted: boolean;
 }) {
   const form = useHeadingFocus();
-  useShortcuts({ onEnter: openConsole, onEscape: () => undefined });
+  const domain = instance.primaryDomain.name;
+  const open = () => openConsole(instance, admitted);
+  useShortcuts({ onEnter: open, onEscape: () => undefined });
   const created = [
     ["Administrator", `${answers.name.trim()}, ${answers.email.trim()}`],
     ["Organization", organizationNameOf(answers).trim()],
@@ -128,7 +136,7 @@ export function ReadyStep({
       icon="check"
       title="Haku is ready"
       note="This is what was created."
-      onSubmit={openConsole}
+      onSubmit={open}
       buttons={
         <Button type="submit" className="ml-auto">
           Open the console
@@ -150,7 +158,7 @@ export function ReadyStep({
       </dl>
       {!admitted && (
         <StatusMark state="warning" className="items-start">
-          {domain} is not verified yet. The console's home page has its records and checks them.
+          {domain} is not verified yet. The console opens on its records and checks them.
         </StatusMark>
       )}
     </StepForm>
