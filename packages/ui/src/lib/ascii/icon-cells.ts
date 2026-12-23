@@ -22,6 +22,21 @@ const globe = drawing([
   "000000000220000000",
 ]);
 
+const envelope = drawing([
+  "000000000000000000",
+  "002abbbbbbbbbba200",
+  "09xzzzzzzzzzzzzx90",
+  "0mzzq82222227qzzm0",
+  "0mzoxzm5005mzxozm0",
+  "0mza2ixylkyxi2azm0",
+  "0mza003kyyk300azm0",
+  "0mza0000330000azm0",
+  "0mzd2222222222dzm0",
+  "09xzzzzzzzzzzzzx90",
+  "002abbbbbbbbbba200",
+  "000000000000000000",
+]);
+
 /** Each icon `motion` of the way through its movement, from 0 to 1. It is at rest at both ends. */
 const icons = {
   /** Turns once around its vertical axis. */
@@ -32,6 +47,11 @@ const icons = {
     // Edge on, it would vanish.
     const width = Math.abs(facing) < 0.1 ? 0.1 : facing;
     return (column, row) => globe(middle + (column - middle) / width, row);
+  },
+  /** Shakes from side to side twice, less and less. */
+  mail: (motion: number): Coverage => {
+    const shift = 1.4 * Math.sin(4 * Math.PI * motion) * (1 - motion);
+    return (column, row) => envelope(column - shift, row);
   },
 };
 

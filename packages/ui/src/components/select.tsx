@@ -55,6 +55,10 @@ function SelectTrigger({
   );
 }
 
+/**
+ * The list itself. It is added at the end of the page unless `container` names the element to put
+ * it in, such as part of the dialog that the select is in, so that it stays inside that landmark.
+ */
 function SelectContent({
   className,
   children,
@@ -63,14 +67,16 @@ function SelectContent({
   align = "center",
   alignOffset = 0,
   alignItemWithTrigger = true,
+  container,
   ...props
 }: SelectPrimitive.Popup.Props &
+  Pick<SelectPrimitive.Portal.Props, "container"> &
   Pick<
     SelectPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"
   >) {
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={container}>
       <SelectPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

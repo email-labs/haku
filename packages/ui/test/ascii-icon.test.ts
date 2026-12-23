@@ -1,25 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import { iconCells, iconGrid } from "../src/lib/ascii/icon-cells";
+import { type AsciiIconName, iconCells, iconGrid } from "../src/lib/ascii/icon-cells";
 
-const drawn = (seconds: number | undefined, movedAt = 0) =>
-  iconCells("globe", { seconds, movedAt, pointer: undefined });
+const drawn = (seconds: number | undefined, movedAt = 0, name: AsciiIconName = "globe") =>
+  iconCells(name, { seconds, movedAt, pointer: undefined });
 const widthOf = (cells: ReturnType<typeof drawn>) => {
   const columns = cells.map(({ column }) => column);
   return Math.max(...columns) - Math.min(...columns) + 1;
 };
 
 describe("ascii icon", () => {
-  it("comes to rest as the still drawing", () => {
+  it.each(["globe", "mail"] as const)("%s comes to rest as the still drawing", (name) => {
     // Long after it moved, and while the band of light is outside the icon.
     const places = (cells: ReturnType<typeof drawn>) =>
       cells.map(({ column, row }) => [column, row]);
-    expect(places(drawn(36))).toEqual(places(drawn(undefined)));
+    expect(places(drawn(36, 0, name))).toEqual(places(drawn(undefined, 0, name)));
   });
 
-  it("stays inside its grid and visible through its whole movement", () => {
+  it.each(["globe", "mail"] as const)("%s stays inside its grid as it moves", (name) => {
     for (let step = 0; step <= 60; step += 1) {
-      const cells = drawn(10 + (step / 60) * 1.4, 10);
+      const cells = drawn(10 + (step / 60) * 1.4, 10, name);
       expect(cells.length).toBeGreaterThan(0);
       expect(cells.every(({ column }) => column >= 0 && column < iconGrid.columns)).toBe(true);
     }
