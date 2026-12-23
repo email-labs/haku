@@ -300,6 +300,10 @@ async fn jmap_is_subscribed_syncs_with_imap_lsub() -> TestResult {
                 name: "Archive".into(),
                 selectable: true,
             },
+            SubscribedMailbox {
+                name: "Archive/Sub".into(),
+                selectable: true,
+            },
         ]
     );
 
@@ -324,10 +328,16 @@ async fn jmap_is_subscribed_syncs_with_imap_lsub() -> TestResult {
     .await?;
     assert_eq!(
         db.subscribed_mailboxes(instance(1), &account).await?,
-        [SubscribedMailbox {
-            name: "INBOX".into(),
-            selectable: true,
-        }]
+        [
+            SubscribedMailbox {
+                name: "INBOX".into(),
+                selectable: true,
+            },
+            SubscribedMailbox {
+                name: "Archive/Sub".into(),
+                selectable: true,
+            },
+        ]
     );
     Ok(())
 }

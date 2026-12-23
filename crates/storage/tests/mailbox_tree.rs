@@ -8,8 +8,8 @@ use haku_core::{
 };
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
 use haku_storage::{
-    AppendMessage, CreateMailboxInput, ExistingPassword, InstanceDatabases, MailboxSetRequest,
-    NewMessage,
+    AppendMessage, CreateMailboxInput, DataType, ExistingPassword, InstanceDatabases,
+    MailboxSetRequest, NewMessage, UpdateMailboxInput,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -423,5 +423,283 @@ async fn delete_removes_only_the_mailbox_at_the_path() -> TestResult {
         fixture.paths().await?,
         ["INBOX", "Archive", "Archive/Sub", "Work"]
     );
+    Ok(())
+}
+
+/// An update that changes nothing until a test fills it in.
+fn unchanged(id: u128) -> UpdateMailboxInput {
+    UpdateMailboxInput {
+        id: MailboxId::from_u128(id).to_string(),
+        name: None,
+        parent_id: None,
+        role: None,
+        sort_order: None,
+        is_subscribed: None,
+    }
+}
+
+fn renamed(id: u128, name: &str) -> UpdateMailboxInput {
+    UpdateMailboxInput {
+        name: Some(name.into()),
+        ..unchanged(id)
+    }
+}
+
+fn moved(id: u128, parent: Option<u128>) -> UpdateMailboxInput {
+    UpdateMailboxInput {
+        parent_id: Some(parent.map(|parent| MailboxId::from_u128(parent).to_string())),
+        ..unchanged(id)
+    }
+}
+
+fn subscribed(id: u128, is_subscribed: bool) -> UpdateMailboxInput {
+    UpdateMailboxInput {
+        is_subscribed: Some(is_subscribed),
+        ..unchanged(id)
+    }
+}
+
+impl Fixture {
+    async fn jmap_set(
+        &self,
+        updates: Vec<UpdateMailboxInput>,
+        destroys: &[u128],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let result = self
+            .databases
+            .set_mailboxes(
+                instance(),
+                &self.account,
+                &MailboxSetRequest {
+                    if_in_state: None,
+                    creates: Vec::new(),
+                    updates,
+                    destroys: destroys
+                        .iter()
+                        .map(|id| MailboxId::from_u128(*id).to_string())
+                        .collect(),
+                    on_destroy_remove_emails: false,
+                },
+            )
+            .await?;
+        assert_eq!(result.not_updated, []);
+        assert_eq!(result.not_destroyed, []);
+        Ok(())
+    }
+
+    async fn subscribe(&self, path: &str, subscribed: bool) -> TestResult {
+        let (outcome, changed) = self
+            .databases
+            .set_subscription(instance(), &self.account, path, subscribed)
+            .await?;
+        assert_eq!((outcome, changed), (MailboxMutationOutcome::Ok, true));
+        Ok(())
+    }
+
+    /// What `LSUB` lists besides INBOX, with `(gone)` after a path that has no Mailbox.
+    async fn lsub(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let listed = self
+            .databases
+            .subscribed_mailboxes(instance(), &self.account)
+            .await?;
+        Ok(listed
+            .into_iter()
+            .filter(|entry| entry.name != "INBOX")
+            .map(|entry| {
+                if entry.selectable {
+                    entry.name
+                } else {
+                    format!("{} (gone)", entry.name)
+                }
+            })
+            .collect())
+    }
+
+    async fn is_subscribed(&self, id: u128) -> Result<bool, Box<dyn std::error::Error>> {
+        let id = MailboxId::from_u128(id);
+        let snapshot = self.databases.mailboxes(instance(), &self.account).await?;
+        let mailbox = snapshot.mailboxes.iter().find(|mailbox| mailbox.id == id);
+        Ok(mailbox.ok_or("Mailbox exists")?.is_subscribed)
+    }
+
+    async fn change_counter(&self) -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(self
+            .databases
+            .mailboxes(instance(), &self.account)
+            .await?
+            .change_counter)
+    }
+
+    /// The Mailboxes that `Mailbox/changes` reports since `since`.
+    async fn changed_since(&self, since: u64) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let changes = self
+            .databases
+            .changes(instance(), &self.account, DataType::Mailbox, since)
+            .await?;
+        Ok(changes
+            .entries
+            .into_iter()
+            .map(|entry| entry.entity_id)
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn subscribing_to_a_nested_path_in_one_protocol_shows_in_the_other() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    assert_eq!(fixture.lsub().await?, ["Archive/Sub"]);
+    assert!(fixture.is_subscribed(ARCHIVE_SUB).await?);
+    assert!(
+        !fixture.is_subscribed(WORK_SUB).await?,
+        "a Mailbox with the same name elsewhere has its own subscription"
+    );
+
+    fixture
+        .jmap_set(
+            vec![subscribed(WORK_SUB, true), subscribed(ARCHIVE_SUB, false)],
+            &[],
+        )
+        .await?;
+    assert_eq!(fixture.lsub().await?, ["Work/Sub"]);
+
+    fixture.subscribe("Work/Sub", false).await?;
+    assert_eq!(fixture.lsub().await?, [""; 0]);
+    assert!(!fixture.is_subscribed(WORK_SUB).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_jmap_rename_or_move_carries_the_subscriptions_of_the_whole_branch() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    let sub = MailboxId::from_u128(ARCHIVE_SUB);
+    fixture.jmap_create(20, "2026", Some(sub)).await?;
+    for path in ["Archive", "Archive/Sub/2026", "Work/Sub"] {
+        fixture.subscribe(path, true).await?;
+    }
+
+    let before = fixture.change_counter().await?;
+    fixture.jmap_set(vec![renamed(ARCHIVE, "Old")], &[]).await?;
+    assert_eq!(
+        fixture.lsub().await?,
+        ["Old", "Old/Sub/2026", "Work/Sub"],
+        "no old path is left behind"
+    );
+    assert_eq!(
+        fixture.changed_since(before).await?,
+        [MailboxId::from_u128(ARCHIVE).to_string()],
+        "the Mailboxes below keep their own state"
+    );
+
+    fixture
+        .jmap_set(vec![moved(ARCHIVE, Some(WORK))], &[])
+        .await?;
+    assert_eq!(
+        fixture.lsub().await?,
+        ["Work/Old", "Work/Old/Sub/2026", "Work/Sub"]
+    );
+    fixture
+        .jmap_set(vec![moved(ARCHIVE_SUB, None)], &[])
+        .await?;
+    assert_eq!(fixture.lsub().await?, ["Sub/2026", "Work/Old", "Work/Sub"]);
+    assert!(!fixture.is_subscribed(ARCHIVE_SUB).await?);
+    assert!(fixture.is_subscribed(20).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_path_taken_over_in_the_same_set_does_not_inherit_the_subscription() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive", true).await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    fixture
+        .jmap_set(vec![renamed(ARCHIVE, "Old"), renamed(WORK, "Archive")], &[])
+        .await?;
+    assert_eq!(fixture.lsub().await?, ["Old", "Old/Sub"]);
+    assert!(!fixture.is_subscribed(WORK).await?);
+    assert!(!fixture.is_subscribed(WORK_SUB).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_subscription_without_a_mailbox_waits_for_one_at_its_path() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    fixture
+        .databases
+        .delete_mailbox(instance(), &fixture.account, "Archive/Sub")
+        .await?;
+    fixture.subscribe("Work/Later/2026", true).await?;
+    assert_eq!(
+        fixture.lsub().await?,
+        ["Archive/Sub (gone)", "Work/Later/2026 (gone)"]
+    );
+
+    fixture.create("Archive/Sub").await?;
+    assert_eq!(
+        fixture.lsub().await?,
+        ["Archive/Sub", "Work/Later/2026 (gone)"]
+    );
+
+    fixture
+        .jmap_create(20, "2026", Some(MailboxId::from_u128(WORK_SUB)))
+        .await?;
+    let before = fixture.change_counter().await?;
+    fixture
+        .jmap_set(vec![renamed(WORK_SUB, "Later")], &[])
+        .await?;
+    assert_eq!(fixture.lsub().await?, ["Archive/Sub", "Work/Later/2026"]);
+    assert!(fixture.is_subscribed(20).await?);
+    assert!(
+        fixture
+            .changed_since(before)
+            .await?
+            .contains(&MailboxId::from_u128(20).to_string()),
+        "a JMAP client learns that the Mailbox became subscribed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn jmap_can_refuse_the_subscription_waiting_at_a_path() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Work/Later", true).await?;
+    let update = UpdateMailboxInput {
+        is_subscribed: Some(false),
+        ..renamed(WORK_SUB, "Later")
+    };
+    fixture.jmap_set(vec![update], &[]).await?;
+    assert_eq!(fixture.lsub().await?, [""; 0]);
+    assert!(!fixture.is_subscribed(WORK_SUB).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn destroying_a_nested_mailbox_over_jmap_removes_its_subscription() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.subscribe("Archive/Sub", true).await?;
+    fixture.subscribe("Work/Sub", true).await?;
+    fixture.jmap_set(Vec::new(), &[ARCHIVE_SUB]).await?;
+    assert_eq!(fixture.lsub().await?, ["Work/Sub"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn imap_rename_carries_the_subscriptions_of_the_whole_branch() -> TestResult {
+    let fixture = Fixture::with_two_subs().await?;
+    fixture.create("Archive/Plans/May").await?;
+    for path in ["Archive", "Archive/Plans/May", "Archive/Sub"] {
+        fixture.subscribe(path, true).await?;
+    }
+    fixture.subscribe("Old/Plans", true).await?;
+    assert_eq!(
+        fixture.rename("Archive", "Old").await?,
+        MailboxMutationOutcome::Ok
+    );
+    assert_eq!(
+        fixture.lsub().await?,
+        ["Old", "Old/Plans", "Old/Plans/May", "Old/Sub"]
+    );
+    assert!(fixture.is_subscribed(ARCHIVE_SUB).await?);
     Ok(())
 }
