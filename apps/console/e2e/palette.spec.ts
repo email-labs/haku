@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   administrator,
@@ -34,6 +34,19 @@ async function openFirst(page: Page, name: string) {
   await expect(field(page)).toHaveAttribute("aria-activedescendant", id ?? "");
   await page.keyboard.press("Enter");
   await expect(palette(page)).toBeHidden();
+}
+
+/** Checks how an option is drawn: filled with a caret while selected, ticked when it is the open one. */
+async function expectLook(
+  shown: Locator,
+  { selected, checked }: { readonly selected: boolean; readonly checked: boolean },
+) {
+  const transparent = "rgba(0, 0, 0, 0)";
+  const fill = expect(shown);
+  await (selected ? fill.not : fill).toHaveCSS("background-color", transparent);
+  const [caret, tick] = [shown.locator("> :first-child"), shown.locator("> :last-child")];
+  await expect(caret).toHaveCSS("visibility", selected ? "visible" : "hidden");
+  await expect(tick).toHaveCSS("opacity", checked ? "1" : "0");
 }
 
 /** Adds a domain in the dialog that is open, which leads to its page. */
@@ -95,7 +108,12 @@ test("a User reaches pages, domains and actions from the keyboard", async ({ pag
     await openFirst(page, "example.test");
     await expect(selector(page, "example.test")).toBeVisible();
     await expect(title(page, "Settings")).toBeVisible();
-    await search(page, "palette.test");
+    await search(page, ".test");
+    await expectLook(option(page, "example.test"), { selected: true, checked: true });
+    await expectLook(option(page, "palette.test"), { selected: false, checked: false });
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("palette.test");
+    await expectLook(option(page, "palette.test"), { selected: true, checked: false });
     await expect(option(page, "palette.test")).toContainText("Not verified yet");
     await openFirst(page, "palette.test");
     await expect(selector(page, "palette.test, Not verified yet")).toBeVisible();
@@ -147,6 +165,8 @@ test("a User reaches pages, domains and actions from the keyboard", async ({ pag
     await selector(page, "example.test").click();
     await expect(page.getByRole("combobox", { name: "Find a domain" })).toBeFocused();
     await page.keyboard.press("Control+k");
+    await expect(palette(page)).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Find a domain" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "Domains" })).toBeHidden();
     await expect(palette(page)).toBeHidden();
@@ -179,7 +199,9 @@ test.describe("on a phone", () => {
     await open();
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
-    await page.keyboard.press("Escape");
+    await field(page).fill("nothing like it");
+    await expect(palette(page).getByRole("status")).toHaveText("Nothing matches.");
+    await palette(page).getByRole("button", { name: "Close" }).tap();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(menuButton(page)).toBeFocused();
 

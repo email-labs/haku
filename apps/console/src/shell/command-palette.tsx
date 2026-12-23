@@ -13,6 +13,7 @@ import {
 import { Glyph } from "@haku/ui/components/glyph";
 import { Kbd } from "@haku/ui/components/kbd";
 import { useSidebar } from "@haku/ui/components/sidebar";
+import { Text } from "@haku/ui/components/text";
 import { useNavigate } from "@tanstack/react-router";
 import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 
@@ -31,6 +32,13 @@ const isShortcut = (event: KeyboardEvent) =>
   !event.shiftKey &&
   !event.altKey &&
   !event.isComposing;
+
+/** The keys that work in the palette, with what each does. */
+const hints = [
+  ["↑ ↓", "move"],
+  ["enter", "open"],
+  ["esc", "close"],
+] as const;
 
 /** Looks like a search field and opens the palette, which has the real one. */
 export function SearchButton({ onOpen }: { readonly onOpen: () => void }) {
@@ -135,11 +143,13 @@ export function CommandPalette({
       title="Command palette"
       description="Opens a page, a domain or an action."
       filter={matchWords}
+      showCloseButton
       initialFocus={input}
       // Dismissed, the focus goes back. Otherwise it goes on to what was picked.
       finalFocus={() => picked.current === undefined}
     >
-      <CommandInput ref={input} placeholder="Page, domain or action" />
+      {/* Clear of the close button. */}
+      <CommandInput ref={input} placeholder="Page, domain or action" className="mr-12" />
       <CommandList label="Pages, actions and domains">
         {chosen && (
           <CommandGroup heading="Pages">
@@ -188,7 +198,8 @@ export function CommandPalette({
           <CommandGroup heading="Domains">
             {instances.map((instance) => (
               <CommandItem
-                key={instance.id}
+                // Another item for another name: cmdk only reads the keywords of a new one.
+                key={`${instance.id} ${nameOf(instance)}`}
                 // Not its name: several can wait for the same Domain to be verified.
                 value={instance.id}
                 keywords={[nameOf(instance)]}
@@ -204,15 +215,14 @@ export function CommandPalette({
       </CommandList>
       <CommandEmpty>Nothing matches.</CommandEmpty>
       <CommandFooter className="hidden sm:flex">
-        <span>
-          <Kbd>↑ ↓</Kbd> move
-        </span>
-        <span>
-          <Kbd>enter</Kbd> open
-        </span>
-        <span>
-          <Kbd>esc</Kbd> close
-        </span>
+        {hints.map(([keys, use]) => (
+          <span key={keys}>
+            <Kbd>{keys}</Kbd>
+            <Text render={<span />} size="xs" tone="muted">
+              {use}
+            </Text>
+          </span>
+        ))}
       </CommandFooter>
     </CommandDialog>
   );
