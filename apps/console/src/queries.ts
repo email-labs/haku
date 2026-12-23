@@ -1,11 +1,15 @@
 /** The server state that more than one page reads, and how the console reacts to its failures. */
 import type { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { NotFoundError, UnauthorizedError, UnavailableError } from "@haku/sdk/errors";
+import type { Domain } from "@haku/sdk/management";
 import {
   MutationCache,
   QueryCache,
   QueryClient,
+  type QueryKey,
+  type UseMutationOptions,
   queryOptions,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
@@ -121,6 +125,119 @@ export function useRecordChecks(domainId: DomainId) {
       }
     },
   });
+}
+
+/** A list with `item` in it: in place of the one with its ID, or else at the end. */
+const withItem =
+  <Item extends { readonly id: string }>(item: Item) =>
+  (list: readonly Item[] | undefined) =>
+    list?.some(({ id }) => id === item.id)
+      ? list.map((other) => (other.id === item.id ? item : other))
+      : list && [...list, item];
+
+/**
+ * Makes a change, then has every query that shows it say so. `show` writes what the API confirmed
+ * into the cache, so the change is there when `mutate` reports success, with or without a
+ * connection. The queries under `refresh` are then read again, which nothing waits for.
+ * A `mutationKey` lets other components tell that the change is running.
+ */
+function useChange<Input, Output>({
+  change,
+  show,
+  refresh,
+  ...options
+}: Pick<UseMutationOptions, "mutationKey"> & {
+  readonly change: (input: Input) => Promise<Output>;
+  readonly show: (cache: QueryClient, confirmed: Output) => void;
+  readonly refresh: readonly QueryKey[];
+}) {
+  const cache = useQueryClient();
+  const readAgain = () => {
+    for (const queryKey of refresh) {
+      // Not awaited: each query says itself how that goes.
+      void cache.invalidateQueries({ queryKey });
+    }
+  };
+  return useMutation({
+    ...options,
+    mutationFn: change,
+    onSuccess: async (confirmed) => {
+      // An older read that ends later would hide the change.
+      await Promise.all(refresh.map((queryKey) => cache.cancelQueries({ queryKey })));
+      show(cache, confirmed);
+      readAgain();
+    },
+    // The change can have been made and only its answer lost.
+    onError: readAgain,
+  });
+}
+
+/** Adds a domain, which creates an Instance with it as the Primary Domain. */
+export const useAddDomain = (organizationId: OrganizationId) =>
+  useChange({
+    change: (domain: string) =>
+      management().instances.create({ params: { organizationId }, payload: { domain } }),
+    show: (cache, instance) => {
+      cache.setQueryData(instancesQuery(organizationId).queryKey, withItem(instance));
+    },
+    refresh: [["instances", organizationId]],
+  });
+
+/** Links another Domain to an Instance. */
+export const useLinkDomain = (instanceId: InstanceId) =>
+  useChange({
+    change: (name: string) =>
+      management().domains.create({ params: { instanceId }, payload: { name } }),
+    show: (cache, domain) => {
+      cache.setQueryData(domainQuery(domain.id).queryKey, domain);
+      cache.setQueryData(domainsQuery(instanceId).queryKey, withItem(domain));
+    },
+    // The Instances too: when this one is gone, their list says so.
+    refresh: [["domains", instanceId], ["instances"]],
+  });
+
+const makePrimaryKey = (instanceId: InstanceId) => ["make-primary", instanceId];
+
+/**
+ * Whether one of an Instance's Domains is being made primary, wherever that began. Another must
+ * wait: of two answers, the older one could arrive last and hide the newer.
+ */
+export const useIsMakingPrimary = (instanceId: InstanceId) =>
+  useIsMutating({ mutationKey: makePrimaryKey(instanceId) }) > 0;
+
+/**
+ * Makes another of an Instance's Domains its Primary Domain, by which every page names it. It does
+ * nothing while another is being made primary.
+ */
+export function useMakePrimary(instanceId: InstanceId) {
+  const queryClient = useQueryClient();
+  const mutationKey = makePrimaryKey(instanceId);
+  const makePrimary = useChange({
+    mutationKey,
+    change: (primaryDomainId: DomainId) =>
+      management().instances.update({ params: { instanceId }, payload: { primaryDomainId } }),
+    show: (cache, instance) => {
+      const marked = (domain: Domain) => ({
+        ...domain,
+        isPrimary: domain.id === instance.primaryDomain.id,
+      });
+      const { queryKey } = domainsQuery(instanceId);
+      const domains = cache.getQueryData(queryKey) ?? [];
+      cache.setQueryData(queryKey, (list) => list?.map(marked));
+      for (const { id } of domains) {
+        cache.setQueryData(domainQuery(id).queryKey, (domain) => domain && marked(domain));
+      }
+      cache.setQueryData(instancesQuery(instance.organizationId).queryKey, withItem(instance));
+    },
+    refresh: [["instances"], ["domains", instanceId], ["domain"]],
+  });
+  const mutate: typeof makePrimary.mutate = (...asked) => {
+    // Asked of the cache, because a page hears of a running change only a moment later.
+    if (queryClient.isMutating({ mutationKey }) === 0) {
+      makePrimary.mutate(...asked);
+    }
+  };
+  return { ...makePrimary, mutate };
 }
 
 /** Makes the console's outer cache, for the session and for the pages that need none. */

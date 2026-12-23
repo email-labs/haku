@@ -68,6 +68,7 @@ function open(path: string) {
   // As in the browser: the console renders the whole document, and React never finishes handling
   // an event when that document is inside one of its own elements.
   render(<RouterProvider router={router} />, { container: document });
+  return router;
 }
 
 // jsdom has none of these, nor a canvas, which the page's icon does without.
@@ -87,7 +88,11 @@ vi.stubGlobal(
 vi.stubGlobal("scrollTo", () => {});
 vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 
-afterEach(cleanup);
+afterEach(() => {
+  // While a page still listens: TanStack Query keeps what it last heard for the next test.
+  window.dispatchEvent(new Event("online"));
+  cleanup();
+});
 
 test("earlier results stay visible while the checks run and after they could not", async () => {
   const unavailable = Promise.withResolvers<Response>();
@@ -299,4 +304,342 @@ test("a read that began while the checks ran does not hide their results", async
   await within(record).findByText("Passes");
   await stale.answer(domain);
   within(record).getByText("Passes");
+});
+
+const instancesPath = `/v1/organizations/${organizationId}/instances`;
+const domainsPath = `/v1/instances/${first.id}/domains`;
+const list = (...data: readonly unknown[]) => Response.json({ data, nextCursor: null });
+
+/** Another domain of the Organization, and what the API answers about its one Domain. */
+const second = instance("second.test");
+const secondDomain: Domain = {
+  ...second.primaryDomain,
+  instanceId: second.id,
+  isPrimary: true,
+  requiredRecords: [],
+};
+const secondAdded: Record<string, Answer> = {
+  [`GET ${instancesPath}`]: () => list(first, second),
+  [`GET /v1/instances/${second.id}/domains`]: () => list(secondDomain),
+  [`GET /v1/domains/${secondDomain.id}`]: () => Response.json(secondDomain),
+  [`POST /v1/domains/${secondDomain.id}/record-checks`]: () => Response.json(secondDomain),
+};
+
+/** Types second.test in the dialog that `action` opens on the Domains page, and submits it. */
+async function submitSecond(action: "Add a domain" | "Link domain") {
+  fireEvent.click(await screen.findByRole("button", { name: action }));
+  const dialog = await screen.findByRole("dialog");
+  const field = within(dialog).getByRole<HTMLInputElement>("textbox", { name: "Domain" });
+  fireEvent.change(field, { target: { value: "second.test" } });
+  fireEvent.submit(field);
+  return { dialog, field };
+}
+
+test("a domain that could not be added stays typed, to try again", async () => {
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain),
+    [`POST ${instancesPath}`]: () => problem(503, "unavailable"),
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  const { dialog, field } = await submitSecond("Add a domain");
+  await within(dialog).findByText("Haku did not answer");
+  expect(field.value).toBe("second.test");
+
+  serve({
+    ...answers,
+    ...secondAdded,
+    [`POST ${instancesPath}`]: () => Response.json(second, { status: 201 }),
+  });
+  fireEvent.submit(field);
+  await screen.findByRole("heading", { name: "second.test", level: 1 });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a domain whose page does not open is not added again", async () => {
+  const add = vi.fn(() => {
+    serve({ ...answers, ...secondAdded });
+    return Response.json(second, { status: 201 });
+  });
+  serve({ [`GET ${domainsPath}`]: () => list(domain), [`POST ${instancesPath}`]: add });
+  const router = open(`/${organizationId}/${first.id}/domains`);
+  await screen.findByRole("button", { name: "Add a domain" });
+  vi.spyOn(router, "navigate").mockRejectedValueOnce(new Error("no page"));
+  const { dialog } = await submitSecond("Add a domain");
+  await within(dialog).findByText("second.test was added");
+  expect(within(dialog).getByRole("button", { name: "Close" })).toHaveProperty("disabled", false);
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Open its page" }));
+  await screen.findByRole("heading", { name: "second.test", level: 1 });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(add).toHaveBeenCalledOnce();
+});
+
+test("a domain submitted offline is not added later by itself", async () => {
+  const link = vi.fn(() => {
+    throw new TypeError("Failed to fetch");
+  });
+  serve({ [`GET ${domainsPath}`]: () => list(domain), [`POST ${domainsPath}`]: link });
+  open(`/${organizationId}/${first.id}/domains`);
+  await screen.findByRole("button", { name: "Link domain" });
+  fireEvent(window, new Event("offline"));
+  try {
+    const { dialog } = await submitSecond("Link domain");
+    await within(dialog).findByText("Haku did not answer");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  } finally {
+    fireEvent(window, new Event("online"));
+  }
+  await screen.findByRole("link", { name: "example.test" });
+  expect(link).toHaveBeenCalledOnce();
+});
+
+const linked: Domain = {
+  ...domain,
+  id: DomainId.make(),
+  name: "linked.test",
+  isPrimary: false,
+};
+const update = `PATCH /v1/instances/${first.id}`;
+
+test("a Domain made primary by an answer that was lost is not said to have failed", async () => {
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain, linked),
+    [update]: () => {
+      serve({
+        ...answers,
+        [`GET ${domainsPath}`]: () =>
+          list({ ...domain, isPrimary: false }, { ...linked, isPrimary: true }),
+      });
+      return problem(503, "unavailable");
+    },
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  fireEvent.click(await screen.findByRole("button", { name: "Make primary: linked.test" }));
+  await screen.findByRole("button", { name: "Make primary: example.test" });
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Nor later, once another Domain is primary again.
+  serve({
+    ...answers,
+    [`GET ${domainsPath}`]: () => list(domain, linked),
+    [update]: () => Response.json(first),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Make primary: example.test" }));
+  await screen.findByRole("button", { name: "Make primary: linked.test" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a Domain that may not have been made primary says that Haku did not confirm it", async () => {
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain, linked),
+    [update]: () => problem(503, "unavailable"),
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  fireEvent.click(await screen.findByRole("button", { name: "Make primary: linked.test" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Haku did not confirm that linked.test is primary");
+});
+
+const goOffline = () => window.dispatchEvent(new Event("offline"));
+const goOnline = () => window.dispatchEvent(new Event("online"));
+
+/** When the connection drops after the API has made a change. */
+const drops = ["before the lists are read again", "while the lists are read again"] as const;
+
+/**
+ * Has the API answer `change` with `answer`, after which `later` is what it answers. The
+ * connection drops at the given time, and until it returns nothing else is answered.
+ */
+function serveUntilDropped(
+  drop: (typeof drops)[number],
+  change: string,
+  answer: unknown,
+  later: Record<string, Answer>,
+) {
+  let offline = false;
+  serve({
+    ...answers,
+    [change]: () => {
+      const unreachable = Object.keys(later).map((request) => [
+        request,
+        () => {
+          offline = true;
+          goOffline();
+          throw new TypeError("Failed to fetch");
+        },
+      ]);
+      serve({ ...answers, ...Object.fromEntries(unreachable) });
+      if (drop === "before the lists are read again") {
+        offline = true;
+        goOffline();
+      }
+      return Response.json(answer, { status: change.startsWith("POST") ? 201 : 200 });
+    },
+  });
+  return async () => {
+    await vi.waitFor(() => expect(offline).toBe(true));
+    serve({ ...answers, ...later });
+    goOnline();
+  };
+}
+
+test.each(drops)("an added domain opens when the connection drops %s", async (drop) => {
+  serve({ [`GET ${domainsPath}`]: () => list(domain) });
+  const reconnect = serveUntilDropped(drop, `POST ${instancesPath}`, second, secondAdded);
+  const router = open(`/${organizationId}/${first.id}/domains`);
+  await submitSecond("Add a domain");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(router.state.location.pathname).toBe(
+    `/${organizationId}/${second.id}/domains/${secondDomain.id}`,
+  );
+  await screen.findAllByRole("combobox", { name: /^Domain: second\.test/ });
+  expect(screen.queryByText("Page not found")).toBeNull();
+  await reconnect();
+  await screen.findByRole("heading", { name: "second.test", level: 1 });
+});
+
+test.each(drops)("a linked Domain opens when the connection drops %s", async (drop) => {
+  const added = { ...linked, name: "second.test" };
+  serve({ [`GET ${domainsPath}`]: () => list(domain) });
+  const reconnect = serveUntilDropped(drop, `POST ${domainsPath}`, added, {
+    [`GET ${domainsPath}`]: () => list(domain, added),
+    [`GET /v1/domains/${added.id}`]: () => Response.json(added),
+    [`POST /v1/domains/${added.id}/record-checks`]: () => Response.json(added),
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  await submitSecond("Link domain");
+  await screen.findByRole("heading", { name: "second.test", level: 1 });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  openDomains();
+  await screen.findByRole("link", { name: "second.test" });
+  await reconnect();
+  await screen.findByRole("link", { name: "second.test" });
+});
+
+test.each(drops)("a Domain made primary shows when the connection drops %s", async (drop) => {
+  const renamed = {
+    ...first,
+    primaryDomain: { id: linked.id, name: linked.name, status: linked.status },
+  };
+  serve({ [`GET ${domainsPath}`]: () => list(domain, linked) });
+  const reconnect = serveUntilDropped(drop, update, renamed, {
+    [`GET ${instancesPath}`]: () => list(renamed),
+    [`GET ${domainsPath}`]: () =>
+      list({ ...domain, isPrimary: false }, { ...linked, isPrimary: true }),
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  fireEvent.click(await screen.findByRole("button", { name: "Make primary: linked.test" }));
+  await screen.findByRole("button", { name: "Make primary: example.test" });
+  await screen.findAllByRole("combobox", { name: /^Domain: linked\.test/ });
+  await reconnect();
+  await screen.findByRole("button", { name: "Make primary: example.test" });
+});
+
+test("a domain missing from a list that waits to be read again is not said to be gone", async () => {
+  serve({ [`GET ${domainsPath}`]: () => list(domain) });
+  const router = open(`/${organizationId}/${first.id}/domains`);
+  await screen.findByRole("link", { name: "example.test" });
+  // Added elsewhere, such as in another tab.
+  serve({ ...answers, ...secondAdded });
+  goOffline();
+  lookAtTab();
+  await router.navigate({
+    to: "/$organizationId/$instanceId/domains",
+    params: { organizationId, instanceId: second.id },
+  });
+  await screen.findByText("Loading");
+  expect(screen.queryByText("Page not found")).toBeNull();
+  goOnline();
+  await screen.findByRole("link", { name: "second.test" });
+});
+
+test("while a Domain is being made primary, no other can be", async () => {
+  const third: Domain = { ...linked, id: DomainId.make(), name: "third.test" };
+  const answer = Promise.withResolvers<Response>();
+  const change = vi.fn(() => answer.promise);
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain, linked, third),
+    [readDomain]: () => Response.json(domain),
+    [checkRecords]: () => Response.json(domain),
+    [update]: change,
+  });
+  open(`/${organizationId}/${first.id}/domains`);
+  const button = await screen.findByRole("button", { name: "Make primary: linked.test" });
+  button.focus();
+  fireEvent.click(button);
+  const expectOtherRefused = async () => {
+    const other = await screen.findByRole("button", { name: "Make primary: third.test" });
+    await vi.waitFor(() => expect(other.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(other);
+  };
+  await expectOtherRefused();
+  await screen.findByRole("button", { name: "Making primary: linked.test" });
+  expect(document.activeElement).toBe(button);
+
+  // Nor after leaving the page and coming back.
+  fireEvent.click(screen.getByRole("link", { name: "example.test" }));
+  await screen.findByRole("heading", { name: "example.test", level: 1 });
+  openDomains();
+  await expectOtherRefused();
+
+  serve({
+    ...answers,
+    [`GET ${domainsPath}`]: () =>
+      list({ ...domain, isPrimary: false }, { ...linked, isPrimary: true }, third),
+  });
+  answer.resolve(Response.json({ ...first, primaryDomain: linked }));
+  await screen.findByRole("button", { name: "Make primary: example.test" });
+  await vi.waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Make primary: third.test" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true"),
+  );
+  expect(change).toHaveBeenCalledOnce();
+});
+
+test("two Domains made primary at once send one request", async () => {
+  const third: Domain = { ...linked, id: DomainId.make(), name: "third.test" };
+  const change = vi.fn(never);
+  serve({ [`GET ${domainsPath}`]: () => list(domain, linked, third), [update]: change });
+  open(`/${organizationId}/${first.id}/domains`);
+  const one = await screen.findByRole("button", { name: "Make primary: linked.test" });
+  const other = screen.getByRole("button", { name: "Make primary: third.test" });
+  one.click();
+  other.click();
+  await screen.findByRole("button", { name: "Making primary: linked.test" });
+  await vi.waitFor(() => expect(change).toHaveBeenCalled());
+  expect(change).toHaveBeenCalledOnce();
+});
+
+test("focus follows a Domain made primary, unless the User moved it", async () => {
+  for (const moved of [false, true]) {
+    const answer = Promise.withResolvers<Response>();
+    serve({
+      [`GET ${domainsPath}`]: () => list(domain, linked),
+      [update]: () => answer.promise,
+    });
+    open(`/${organizationId}/${first.id}/domains`);
+    const button = await screen.findByRole("button", { name: "Make primary: linked.test" });
+    button.focus();
+    fireEvent.click(button);
+    await screen.findByRole("button", { name: "Making primary: linked.test" });
+    if (moved) {
+      button.blur();
+    }
+    serve({
+      ...answers,
+      [`GET ${domainsPath}`]: () =>
+        list({ ...domain, isPrimary: false }, { ...linked, isPrimary: true }),
+    });
+    answer.resolve(Response.json({ ...first, primaryDomain: linked }));
+    const next = await screen.findByRole("button", { name: "Make primary: example.test" });
+    await vi.waitFor(() => expect(next.getAttribute("aria-disabled")).not.toBe("true"));
+    expect(document.activeElement).toBe(
+      moved ? document.body : screen.getByRole("link", { name: "linked.test" }),
+    );
+    cleanup();
+  }
 });

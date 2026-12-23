@@ -1,5 +1,6 @@
 /** Chooses the Instance that the pages show. The console names each one by its Primary Domain. */
 import type { Instance } from "@haku/sdk/management";
+import { Button } from "@haku/ui/components/button";
 import {
   Combobox,
   ComboboxContent,
@@ -15,8 +16,9 @@ import { StatusGlyph } from "@haku/ui/components/status-glyph";
 import { Text } from "@haku/ui/components/text";
 import { cn } from "@haku/ui/lib/utils";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
+import { useAddDomainDialog } from "./add-domain";
 import { pages, useOpenPage } from "./pages";
 
 const nameOf = ({ primaryDomain }: Instance) => primaryDomain.name;
@@ -25,7 +27,10 @@ const nameOf = ({ primaryDomain }: Instance) => primaryDomain.name;
 const attentionOf = ({ primaryDomain }: Instance) =>
   primaryDomain.status === "pending" ? "Not verified yet" : undefined;
 
-/** Lists `instances` with `chosen` marked. Another choice opens the same page for that one. */
+/**
+ * Lists `instances` with `chosen` marked. Another choice opens the same page for that one. It ends
+ * with adding a domain.
+ */
 export function DomainSelector({
   instances,
   chosen,
@@ -40,6 +45,8 @@ export function DomainSelector({
   const { setOpenMobile } = useSidebar();
   const { to } = useOpenPage() ?? pages[0];
   const attention = attentionOf(chosen);
+  const [listed, setListed] = useState(false);
+  const addDomain = useAddDomainDialog();
 
   const open = (instance: Instance | null) => {
     if (instance === null) {
@@ -55,6 +62,8 @@ export function DomainSelector({
 
   return (
     <Combobox
+      open={listed}
+      onOpenChange={setListed}
       items={instances}
       value={chosen}
       onValueChange={open}
@@ -96,6 +105,19 @@ export function DomainSelector({
             </ComboboxItem>
           )}
         </ComboboxList>
+        <div className="border-t p-1">
+          <Button
+            variant="outline"
+            className="h-8 w-full"
+            onClick={() => {
+              setListed(false);
+              setOpenMobile(false);
+              addDomain.open();
+            }}
+          >
+            Add a domain
+          </Button>
+        </div>
       </ComboboxContent>
     </Combobox>
   );

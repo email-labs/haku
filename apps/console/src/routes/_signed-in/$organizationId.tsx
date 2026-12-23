@@ -7,6 +7,7 @@ import { Outlet, createFileRoute, useParams } from "@tanstack/react-router";
 import { NotFoundPage } from "../../components/not-found-page";
 import { QueryState } from "../../components/query-state";
 import { domainQuery, instancesQuery, organizationQuery } from "../../queries";
+import { AddDomainProvider } from "../../shell/add-domain";
 import { ConsoleShell } from "../../shell/console-shell";
 
 export const Route = createFileRoute("/_signed-in/$organizationId")({
@@ -30,11 +31,12 @@ function OrganizationLayout() {
   });
 
   const chosen = instances.data?.find(({ id }) => id === instanceId);
-  // An Instance that was just created can be missing until the list has been read again.
+  // An Instance created elsewhere is missing until the list is read again. Only a finished read
+  // confirms that there is none: one that failed, or waits for a connection, says nothing.
   const unlisted = instanceId !== undefined && instances.data !== undefined && !chosen;
   const missing =
     [organization, instances, domain].some((query) => query?.error instanceof NotFoundError) ||
-    (unlisted && instances.isSuccess && !instances.isFetching) ||
+    (unlisted && instances.isSuccess && instances.fetchStatus === "idle") ||
     (domain?.data !== undefined && domain.data.instanceId !== instanceId);
   if (missing) {
     return <NotFoundPage />;
@@ -47,8 +49,10 @@ function OrganizationLayout() {
     );
   }
   return (
-    <ConsoleShell organization={organization.data} instances={instances.data} chosen={chosen}>
-      <Outlet />
-    </ConsoleShell>
+    <AddDomainProvider organizationId={organizationId} first={instances.data.length === 0}>
+      <ConsoleShell organization={organization.data} instances={instances.data} chosen={chosen}>
+        <Outlet />
+      </ConsoleShell>
+    </AddDomainProvider>
   );
 }
