@@ -13,9 +13,9 @@ use haku_contract::{
 };
 use haku_core::submission::SubmissionRejection;
 use haku_id::TestSendId;
-use haku_jobs::test_send::{
-    JobRegistryError,
-    producer::{self, AvailableSlot, TestSendSlot},
+use haku_jobs::{
+    claims::JobRegistryError,
+    test_send::producer::{self, AvailableSlot, TestSendSlot},
 };
 use haku_protocol::submission::prepare_submission;
 

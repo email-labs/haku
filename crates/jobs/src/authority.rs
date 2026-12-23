@@ -13,7 +13,7 @@ use std::{
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-use crate::test_send::CLAIM_SECONDS;
+use crate::claims::CLAIM_SECONDS;
 
 /// Four renewals fit in one claim, so a few can fail without losing it.
 const RENEW_INTERVAL: Duration = Duration::from_secs(30);

@@ -9,13 +9,11 @@ use haku_core::delivery::{Outcome, TerminalReason};
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
 use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, TestSendId, WorkerId};
 use haku_jobs::{
+    claims::{DEFAULT_INSTANCE_CLAIM_LIMIT, JobRegistryError},
     progress::RecipientProgress,
     retry::RetryPolicy,
     submission::{AttemptOutcome, Checkpointed, DeliveryClaim, DeliveryQueue, HandoffRecord},
-    test_send::{
-        CredentialFingerprint, DEFAULT_INSTANCE_CLAIM_LIMIT, JobRegistryError, TestClaim,
-        TestOutcome, TestQueue,
-    },
+    test_send::{CredentialFingerprint, TestClaim, TestOutcome, TestQueue},
 };
 use haku_telemetry::redact::ReplyStage;
 use sqlx::{

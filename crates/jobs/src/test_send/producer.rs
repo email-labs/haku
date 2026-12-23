@@ -9,7 +9,10 @@ use sqlx::{
     types::{Json, Text},
 };
 
-use crate::{activation::ConnectionKind, claims::lock_domain, test_send::JobRegistryError};
+use crate::{
+    activation::ConnectionKind,
+    claims::{JobRegistryError, lock_domain},
+};
 
 /// An unclaimed test should finish with a diagnostic even if Worker was offline for a long time.
 const QUEUE_LIFETIME_SECONDS: i32 = 15 * 60;

@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use haku_contract::{SUBMISSION_STATUS_PATH, SubmissionStatusUpdate};
 use haku_id::JobId;
-use haku_jobs::{submission::DeliveryQueue, test_send::JobRegistryError};
+use haku_jobs::{claims::JobRegistryError, submission::DeliveryQueue};
 use secrecy::{ExposeSecret, SecretString};
 
 /// Compute may have a notice to make durable for every recipient of a Submission.

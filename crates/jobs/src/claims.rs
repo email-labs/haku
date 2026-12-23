@@ -1,11 +1,32 @@
-//! Registry locks and selection shared by Test Send and Submission Job claims.
+//! Claim defaults, registry errors, locks and selection shared by all Job kinds.
+
+use std::{borrow::Cow, num::NonZeroU32, time::Duration};
 
 use haku_id::{InstanceId, JobId};
-use std::time::Duration;
-
 use sqlx::{Postgres, Transaction, types::Text};
 
-use crate::test_send::CLAIM_SECONDS;
+/// Default live claim duration in seconds.
+pub const CLAIM_SECONDS: u64 = 120;
+/// Default registry cap on simultaneous live claims for one Instance.
+///
+/// `HAKU_WORKER_INSTANCE_CLAIM_LIMIT` overrides it.
+pub const DEFAULT_INSTANCE_CLAIM_LIMIT: NonZeroU32 =
+    NonZeroU32::new(4).expect("the default Instance claim limit is positive");
+
+/// A registry operation could not be completed or confirmed.
+#[derive(Debug, thiserror::Error)]
+#[error("Job registry operation failed")]
+pub struct JobRegistryError(#[from] sqlx::Error);
+
+impl JobRegistryError {
+    /// Returns only the PostgreSQL error code, without row contents or connection details.
+    #[must_use]
+    pub fn sqlstate(&self) -> Option<Cow<'_, str>> {
+        self.0
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+    }
+}
 
 /// How many busy Instances one claim passes over before leaving the rest to the next poll.
 pub(crate) const BUSY_INSTANCE_LIMIT: usize = 16;

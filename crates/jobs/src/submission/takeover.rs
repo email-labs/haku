@@ -12,9 +12,8 @@ use super::{
     lock_publication,
 };
 use crate::{
-    claims::{now_sql, window_end_sql},
+    claims::{JobRegistryError, now_sql, window_end_sql},
     progress::{Diagnostic, Observation, RecipientProgress},
-    test_send::JobRegistryError,
 };
 
 /// Limit registry work per pass so recovery cannot monopolize the queue.

@@ -1,6 +1,6 @@
 //! Single-attempt Test Send claim and activation handling in the Platform Registry.
 
-use std::{borrow::Cow, fmt, num::NonZeroU32};
+use std::{fmt, num::NonZeroU32};
 
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
 use haku_id::{AttemptId, InstanceId, JobId, TestSendId, WorkerId};
@@ -11,16 +11,14 @@ use sqlx::{
     types::{Json, Text},
 };
 
-use crate::{claims::owns_domain, progress::Diagnostic};
+use crate::{
+    claims::{JobRegistryError, owns_domain},
+    progress::Diagnostic,
+};
 
 mod claims;
 pub mod producer;
 
-/// Default live claim duration in seconds.
-pub const CLAIM_SECONDS: u64 = 120;
-/// Default registry cap on simultaneous live claims for one Instance.
-pub const DEFAULT_INSTANCE_CLAIM_LIMIT: NonZeroU32 =
-    NonZeroU32::new(4).expect("the default Instance claim limit is positive");
 /// Limit registry work per pass so recovery cannot monopolize the queue.
 const RECOVERY_BATCH: i64 = 32;
 
@@ -182,21 +180,6 @@ impl StartOutcome {
                 reason: "domain_ownership_changed",
             }),
         }
-    }
-}
-
-/// A registry operation could not be completed or confirmed.
-#[derive(Debug, thiserror::Error)]
-#[error("Job registry operation failed")]
-pub struct JobRegistryError(#[from] sqlx::Error);
-
-impl JobRegistryError {
-    /// Returns only the PostgreSQL error code, without row contents or connection details.
-    #[must_use]
-    pub fn sqlstate(&self) -> Option<Cow<'_, str>> {
-        self.0
-            .as_database_error()
-            .and_then(sqlx::error::DatabaseError::code)
     }
 }
 

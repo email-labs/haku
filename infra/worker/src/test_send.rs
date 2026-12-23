@@ -12,9 +12,8 @@ use haku_delivery::{
 use haku_id::WorkerId;
 use haku_jobs::{
     authority::ClaimAuthority,
-    test_send::{
-        CredentialFingerprint, JobRegistryError, RecoveredTest, TestClaim, TestOutcome, TestQueue,
-    },
+    claims::JobRegistryError,
+    test_send::{CredentialFingerprint, RecoveredTest, TestClaim, TestOutcome, TestQueue},
 };
 use haku_storage::MessageStorage;
 use haku_telemetry::redact::ReplyStage;

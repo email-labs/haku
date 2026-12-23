@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use haku_id::WorkerId;
 use haku_jobs::{
-    activation::ActivationVerifier, retry::RetryPolicy, test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
+    activation::ActivationVerifier, claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
 };
 use serde_json::json;
 use sqlx::types::{Json, Text};

@@ -7,10 +7,10 @@ use haku_core::delivery::{Outcome, TerminalReason};
 use haku_delivery::{DeliveryFailure, DeliveryReason, RecipientOutcome};
 use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use haku_jobs::{
+    claims::DEFAULT_INSTANCE_CLAIM_LIMIT,
     progress::RecipientProgress,
     retry::RetryPolicy,
     submission::{AttemptOutcome, Checkpointed, DeliveryClaim, DeliveryQueue, HandoffRecord},
-    test_send::DEFAULT_INSTANCE_CLAIM_LIMIT,
 };
 use haku_telemetry::redact::ReplyStage;
 use sqlx::{

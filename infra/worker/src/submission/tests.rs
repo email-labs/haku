@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use haku_jobs::{
     activation::ActivationVerifier,
+    claims::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
     retry::RetryPolicy,
-    test_send::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
 };
 use serde_json::json;
 use sqlx::{

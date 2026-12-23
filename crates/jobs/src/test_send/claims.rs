@@ -7,10 +7,11 @@ use sqlx::{
 };
 
 use crate::claims::{
-    BUSY_INSTANCE_LIMIT, Eligibility, JobKind, candidate, claim_seconds, lock_renewal, reserve,
+    BUSY_INSTANCE_LIMIT, Eligibility, JobKind, JobRegistryError, candidate, claim_seconds,
+    lock_renewal, reserve,
 };
 
-use super::{JobRegistryError, RECOVERY_BATCH, RecoveredTest, TestClaim, TestQueue};
+use super::{RECOVERY_BATCH, RecoveredTest, TestClaim, TestQueue};
 
 /// The Job, its Test Send and Instance, the claim generation and whether delivery is uncertain.
 type RecoveredRow = (Text<JobId>, Text<TestSendId>, Text<InstanceId>, i64, bool);

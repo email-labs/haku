@@ -14,10 +14,9 @@ use sqlx::{
 
 use super::{DeliveryClaim, DeliveryQueue, lock_publication};
 use crate::{
-    claims::{now_sql, window_end_sql},
+    claims::{JobRegistryError, now_sql, window_end_sql},
     progress::{Diagnostic, Observation, RecipientProgress},
     retry::RetryPolicy,
-    test_send::JobRegistryError,
 };
 
 /// Limit registry work per pass so expiry cannot monopolize the queue.
