@@ -30,7 +30,7 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         Ok(MailboxTree::read(&mut connection, mail_account_id)
             .await?
-            .into_paths())
+            .paths())
     }
 
     /// Returns the mailbox at this full path and its messages, read in one transaction.
