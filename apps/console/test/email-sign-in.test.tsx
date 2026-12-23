@@ -137,3 +137,20 @@ test("too many requests and a failure each say what to do", async () => {
   await ask("ada@example.test");
   await screen.findByText(/did not answer.*Try again/);
 });
+
+test("a link asked for offline fails at once and is not sent later by itself", async () => {
+  const { requests } = open("/sign-in", {
+    answer: () => {
+      throw new TypeError("Failed to fetch");
+    },
+  });
+  await field();
+  fireEvent(window, new Event("offline"));
+  try {
+    await ask("ada@example.test");
+    await screen.findByText(/did not answer.*Try again/);
+  } finally {
+    fireEvent(window, new Event("online"));
+  }
+  expect(requests).toHaveLength(1);
+});
