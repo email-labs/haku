@@ -1,5 +1,7 @@
 import { Demo } from "../../../design/demo";
 import { LedgerRows } from "../../../demos/ledger/rows";
+import { LedgerNarrow } from "../../../demos/ledger/narrow";
+import ledgerNarrowSource from "../../../demos/ledger/narrow.tsx?raw";
 import ledgerRowsSource from "../../../demos/ledger/rows.tsx?raw";
 
 # Ledger
@@ -12,6 +14,14 @@ Domains with their state and record count, the first row selected.
 
 <Demo label="Rows, with the first one selected" source={ledgerRowsSource}>
   <LedgerRows />
+</Demo>
+
+## Narrow
+
+The same kind of list on a phone. With `narrowColumns` it never scrolls sideways: what does not fit moves beneath the name.
+
+<Demo label="A list with little room" source={ledgerNarrowSource}>
+  <LedgerNarrow />
 </Demo>
 
 ## Best practices
