@@ -4,18 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use haku_contract::{MailAccountAccess, REQUEST_ID_HEADER};
-use haku_id::{InstanceId, MailAccountId, RequestId};
+use haku_id::RequestId;
 use haku_protocol::imap::{Credentials, MailboxRead};
 use secrecy::SecretString;
 
 use crate::compute::{
     Compute,
-    testing::{StandIn, ended, failure_log, pass},
-};
-
-const ACCESS: MailAccountAccess = MailAccountAccess {
-    instance_id: InstanceId::from_u128(1),
-    mail_account_id: MailAccountId::from_u128(2),
+    testing::{ACCESS, StandIn, ended, failure_log, pass},
 };
 
 const UNKNOWN_CREDENTIALS: &str = r#"{"mail_account":null}"#;

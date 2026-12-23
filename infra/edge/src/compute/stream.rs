@@ -29,6 +29,9 @@ const BODY_PART_TIMEOUT: Duration = Duration::from_mins(3);
 /// §4.5.3.2.6's timeout for the reply after the final DATA marker.
 pub(super) const ANSWER_START_TIMEOUT: Duration = Duration::from_mins(10);
 
+/// Longest wait for the next part of Compute's answer, the same as for a part of the body.
+pub(super) const ANSWER_PART_TIMEOUT: Duration = Duration::from_mins(3);
+
 /// Parts waiting for the HTTP client. One is enough, because a sender waits until its part is taken
 /// and the HTTP client has a buffer of its own.
 const BODY_QUEUE_LENGTH: usize = 1;
@@ -270,6 +273,28 @@ impl StreamAnswer {
         } else {
             Err(CallFailure::Refused(self.status()))
         }
+    }
+
+    /// Reads the next part of the answer; `None` once it is complete.
+    pub(super) async fn next_part(&mut self) -> Result<Option<Bytes>, CallFailure> {
+        timeout(ANSWER_PART_TIMEOUT, self.response.chunk())
+            .await
+            .map_err(|_elapsed| CallFailure::AnswerTimedOut)?
+            .map_err(CallFailure::incomplete)
+    }
+
+    /// Reads the rest of the answer, which fails unless it arrives whole.
+    pub(super) async fn bytes(mut self) -> Result<Vec<u8>, CallFailure> {
+        let mut answer = Vec::new();
+        while let Some(part) = self.next_part().await? {
+            answer.extend_from_slice(&part);
+        }
+        Ok(answer)
+    }
+
+    /// Reads the rest of the answer as JSON.
+    pub(super) async fn json<R: DeserializeOwned>(self) -> Result<R, CallFailure> {
+        serde_json::from_slice(&self.bytes().await?).map_err(CallFailure::InvalidAnswer)
     }
 
     /// Reads the rest of the answer as JSON, with one limit for all of it instead of each part.

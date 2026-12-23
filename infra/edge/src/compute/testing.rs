@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
+use haku_contract::MailAccountAccess;
+use haku_id::{InstanceId, MailAccountId};
 use secrecy::SecretString;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -18,6 +20,12 @@ use super::Compute;
 pub(crate) const TEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const MIB: usize = 1024 * 1024;
+
+/// A signed-in Mail Account.
+pub(crate) const ACCESS: MailAccountAccess = MailAccountAccess {
+    instance_id: InstanceId::from_u128(1),
+    mail_account_id: MailAccountId::from_u128(2),
+};
 
 /// Accepts Edge's connections and answers only when told to.
 pub(crate) struct StandIn {

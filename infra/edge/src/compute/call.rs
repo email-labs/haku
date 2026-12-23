@@ -165,7 +165,7 @@ async fn read_answer<R: DeserializeOwned>(request: RequestBuilder) -> Result<R, 
 }
 
 /// Sends a request and accepts only a successful status, so a redirect is a failure too.
-pub(super) async fn send(request: RequestBuilder) -> Result<Response, CallFailure> {
+async fn send(request: RequestBuilder) -> Result<Response, CallFailure> {
     let response = request.send().await.map_err(CallFailure::incomplete)?;
     if response.status().is_success() {
         Ok(response)
