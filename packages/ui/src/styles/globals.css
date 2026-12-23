@@ -315,6 +315,18 @@
   );
 }
 
+/* The soft light around a page's ASCII icon: a tight halo and a wide one. */
+@utility icon-glow {
+  filter: drop-shadow(
+      0 0 calc(2px * var(--glow-k))
+        color-mix(in oklch, currentColor calc(50% * var(--glow-k)), transparent)
+    )
+    drop-shadow(
+      0 0 calc(12px * var(--glow-k))
+        color-mix(in oklch, currentColor calc(32% * var(--glow-k)), transparent)
+    );
+}
+
 /* Panels: a thin lit detail at the centre of the top edge. */
 @utility lit-edge {
   position: relative;
@@ -515,6 +527,28 @@
 @utility ledger-grid {
   min-width: var(--ledger-min);
   grid-template-columns: var(--ledger-cols);
+}
+/* A ledger with narrow columns changes to them, without its header, when it is short of room. */
+@utility ledger-narrow {
+  container: ledger / inline-size;
+  @container ledger (width < 36rem) {
+    & > [data-slot="ledger-row"] {
+      grid-template-columns: var(--ledger-narrow-cols);
+    }
+    & > [data-slot="ledger-header"] {
+      display: none;
+    }
+  }
+}
+@utility ledger-wide-only {
+  @container ledger (width < 36rem) {
+    display: none;
+  }
+}
+@utility ledger-narrow-only {
+  @container ledger (width >= 36rem) {
+    display: none;
+  }
 }
 
 /* Grid tracks: a fill column beside an auto one, and two auto rows. */

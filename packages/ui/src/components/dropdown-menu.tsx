@@ -19,7 +19,12 @@ function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
   return <MenuPrimitive.Trigger data-slot="dropdown-menu-trigger" {...props} />;
 }
 
+/**
+ * The menu itself. It is added at the end of the page unless `container` names the element to put
+ * it in, such as the navigation it belongs to, so that it stays inside that landmark.
+ */
 function DropdownMenuContent({
+  container,
   align = "start",
   alignOffset = 0,
   side = "bottom",
@@ -27,9 +32,10 @@ function DropdownMenuContent({
   className,
   ...props
 }: MenuPrimitive.Popup.Props &
+  Pick<MenuPrimitive.Portal.Props, "container"> &
   Pick<MenuPrimitive.Positioner.Props, "align" | "alignOffset" | "side" | "sideOffset">) {
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal container={container}>
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
         align={align}

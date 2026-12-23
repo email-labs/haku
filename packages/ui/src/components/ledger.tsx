@@ -6,17 +6,20 @@ import { cn } from "cn";
 /**
  * Text-row table. Every row is a grid with the same `columns` template; the first track is the
  * caret, shown on the selected row. Below `minWidth` the ledger scrolls sideways instead of
- * squeezing its columns.
+ * squeezing its columns. With `narrowColumns` it never does: short of room, it changes to that
+ * template and drops its header. Give the cells that do not fit the `ledger-wide-only` class, and
+ * repeat what they say beneath the row's name in a `ledger-narrow-only` element.
  */
 function Ledger({
   columns,
-  minWidth = "32rem",
+  narrowColumns,
+  minWidth = narrowColumns === undefined ? "32rem" : "0px",
   className,
   style,
   ref,
   tabIndex,
   ...props
-}: React.ComponentProps<"div"> & { columns: string; minWidth?: string }) {
+}: React.ComponentProps<"div"> & { columns: string; narrowColumns?: string; minWidth?: string }) {
   const own = useRef<HTMLDivElement | null>(null);
   const [scrolls, setScrolls] = useState(false);
 
@@ -44,10 +47,12 @@ function Ledger({
       className={cn(
         textVariants({ size: "sm" }),
         "overflow-x-auto border border-border lit-edge focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring",
+        narrowColumns !== undefined && "ledger-narrow",
         className,
       )}
       style={{
         ["--ledger-cols" as string]: `0.75rem ${columns}`,
+        ["--ledger-narrow-cols" as string]: `0.75rem ${narrowColumns ?? columns}`,
         ["--ledger-min" as string]: minWidth,
         ...style,
       }}

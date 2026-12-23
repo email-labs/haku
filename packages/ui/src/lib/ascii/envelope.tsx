@@ -2,12 +2,10 @@ import { useEffect, useRef } from "react";
 import { Text } from "@haku/ui/components/text";
 import { usePrefersReducedMotion } from "@haku/ui/lib/dither/motion";
 
-import { beginFrame, repaintOnChange } from "./canvas";
+import { animate, beginFrame } from "./canvas";
 import { envelopeCells, poseAt } from "./envelope-cells";
 
 const fontSize = 8;
-/** The turn is slow, so 30 frames a second look smooth. */
-const frameMs = 1000 / 30;
 
 /** Draws the envelope as it is after `seconds`. */
 function draw(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D, seconds: number) {
@@ -34,36 +32,7 @@ export function SpinningEnvelope() {
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
 
-    let seconds = 0;
-    let frame = 0;
-    let last: number | undefined;
-    const paint = () => draw(canvas, context, seconds);
-    const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
-      last ??= now;
-      if (now - last < frameMs) return;
-      // A long gap, as after a hidden tab, moves the envelope one step rather than jumping.
-      seconds += Math.min(now - last, 100) / 1000;
-      last = now;
-      paint();
-    };
-
-    paint();
-    const unwatch = repaintOnChange(canvas, paint);
-    let screen: IntersectionObserver | undefined;
-    if (!reducedMotion) {
-      screen = new IntersectionObserver(([entry]) => {
-        cancelAnimationFrame(frame);
-        last = undefined;
-        if (entry?.isIntersecting) frame = requestAnimationFrame(tick);
-      });
-      screen.observe(canvas);
-    }
-    return () => {
-      cancelAnimationFrame(frame);
-      screen?.disconnect();
-      unwatch();
-    };
+    return animate(canvas, reducedMotion, (seconds) => draw(canvas, context, seconds));
   }, [reducedMotion]);
 
   return (

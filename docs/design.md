@@ -17,7 +17,7 @@ Technical, between Render and PlanetScale, closest to OpenStatus. Unkey is the r
 - The console page is quiet: grain only, no gradient. The animated ASCII field belongs to first-run setup, sign-in and empty states. Outside them, the one moving ASCII drawing is the icon in the page header.
 - A check in progress, such as a DNS check, is a `StatusMark` with its bracketed `Spinner`, plus the indeterminate `ProgressBar` sweep when it takes a while. No scan lines or other one-off effects.
 - Use `<Glyph name="…" />` from `@haku/ui/components/glyph` for decorative interface marks. Glyph hides every mark from assistive technology. It draws icons from Carbon (`@carbon/icons-react`) in the surrounding text colour: 20px by default, 16px inside a button, and as tall as the text inside a status mark. It draws character marks such as `›`, `×`, `+` and `…` in Ioskeley Mono in a one-character-wide cell; a mark the font lacks, such as the check, is a Carbon icon instead. Large decorative icons use the coverage ASCII form.
-- Each console page's header has its icon in that form, about 110px wide (80px on a phone), with a soft glow. It assembles when the page opens and plays its motion once, and again when the header is hovered. At rest a faint band of light crosses it, and it lights up near the pointer. Under reduced motion it is a still drawing. The same page's icon in the sidebar is a small Carbon icon, dimmer than its label.
+- Each console page's header has its icon in that form, about 110px wide (80px on a phone), with a soft glow. It assembles when the page opens and plays its motion once, and again when the header is hovered. At rest a faint band of light crosses it, and it lights up near the pointer. Under reduced motion it is a still drawing. It is `AsciiIcon`, from `@haku/ui/lib/ascii/icon`. The same page's icon in the sidebar is a small Carbon icon, dimmer than its label.
 
 ## Words
 
@@ -178,6 +178,15 @@ Each item shows the mistake, then the fix.
 <Table>{mailAccounts.map(/* rows */)}</Table>
 // Right
 <Ledger>{mailAccounts.map(/* rows */)}</Ledger>
+```
+
+**A list that scrolls sideways on a phone.** Give the `Ledger` its `narrowColumns`, and move what does not fit beneath the row's name.
+
+```tsx
+// Wrong
+<Ledger columns="1fr 9rem 6rem" minWidth="38rem">{/* rows */}</Ledger>
+// Right
+<Ledger columns="1fr 9rem 6rem" narrowColumns="1fr">{/* rows */}</Ledger>
 ```
 
 **`Dialog` for a destructive confirmation.** Use `AlertDialog`.
