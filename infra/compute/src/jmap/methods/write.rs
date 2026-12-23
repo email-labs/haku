@@ -771,6 +771,7 @@ fn mailbox_failure_to_set_error(failure: &MailboxSetFailure) -> SetError {
         MailboxSetFailure::NotFound => SetError::not_found("mailbox not found"),
         MailboxSetFailure::Forbidden(reason) => SetError::forbidden(reason),
         MailboxSetFailure::WillDestroy => SetError::will_destroy("mailbox is also being destroyed"),
+        MailboxSetFailure::InvalidName(reason) => SetError::invalid_properties(["name"], reason),
         MailboxSetFailure::InvalidParent(reason) => {
             SetError::invalid_properties(["parentId"], reason)
         }

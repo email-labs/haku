@@ -382,6 +382,137 @@ async fn mailbox_set_create_update_query_and_destroy_work_end_to_end() -> Result
     Ok(())
 }
 
+fn assert_invalid_name(error: &Value) {
+    assert_eq!(error["type"], "invalidProperties");
+    assert_eq!(error["properties"], json!(["name"]));
+}
+
+#[tokio::test]
+async fn mailbox_set_refuses_slash_and_top_level_inbox_on_create() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let account = fixture.account();
+    let inbox_id = fixture
+        .databases
+        .mailboxes(instance(), &fixture.mail_account_id)
+        .await?
+        .mailboxes[0]
+        .id
+        .to_string();
+
+    let responses = fixture
+        .request(json!([[
+            "Mailbox/set",
+            {
+                "accountId": account,
+                "create": {
+                    "slash": {"name": "Work/Projects"},
+                    "lower": {"name": "inbox"},
+                    "mixed": {"name": "Inbox", "parentId": null},
+                    "upper": {"name": "INBOX"},
+                    "parent": {"name": "Work"},
+                    "nestedLower": {"name": "inbox", "parentId": "#parent"},
+                    "nestedUpper": {"name": "INBOX", "parentId": "#parent"},
+                    "underInbox": {"name": "Inbox", "parentId": inbox_id}
+                }
+            },
+            "c1"
+        ]]))
+        .await?;
+
+    let body = &responses[0][1];
+    for id in ["slash", "lower", "mixed", "upper"] {
+        assert_invalid_name(&body["notCreated"][id]);
+    }
+    for id in ["parent", "nestedLower", "nestedUpper", "underInbox"] {
+        assert!(body["created"][id]["id"].is_string(), "{id} created");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mailbox_set_refuses_slash_and_top_level_inbox_on_update_and_move() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let account = fixture.account();
+    let inbox_id = fixture
+        .databases
+        .mailboxes(instance(), &fixture.mail_account_id)
+        .await?
+        .mailboxes[0]
+        .id
+        .to_string();
+
+    let seed = fixture
+        .request(json!([[
+            "Mailbox/set",
+            {
+                "accountId": account,
+                "create": {
+                    "work": {"name": "Work"},
+                    "personal": {"name": "Personal"},
+                    "other": {"name": "Other"},
+                    "nested": {"name": "inbox", "parentId": "#work"}
+                }
+            },
+            "seed"
+        ]]))
+        .await?;
+    let work_id = seed[0][1]["created"]["work"]["id"]
+        .as_str()
+        .context("work id")?;
+    let personal_id = seed[0][1]["created"]["personal"]["id"]
+        .as_str()
+        .context("personal id")?;
+    let other_id = seed[0][1]["created"]["other"]["id"]
+        .as_str()
+        .context("other id")?;
+    let nested_id = seed[0][1]["created"]["nested"]["id"]
+        .as_str()
+        .context("nested id")?;
+
+    let update = fixture
+        .request(json!([[
+            "Mailbox/set",
+            {
+                "accountId": account,
+                "update": {
+                    work_id: {"name": "Work/Sub"},
+                    personal_id: {"name": "Inbox"},
+                    nested_id: {"parentId": null},
+                    &inbox_id: {"name": "INBOX", "isSubscribed": true},
+                    other_id: {"name": "Renamed"}
+                }
+            },
+            "u1"
+        ]]))
+        .await?;
+    let body = &update[0][1];
+    assert_invalid_name(&body["notUpdated"][work_id]);
+    assert_invalid_name(&body["notUpdated"][personal_id]);
+    assert_invalid_name(&body["notUpdated"][nested_id]);
+    assert!(body["updated"].get(&inbox_id).is_some());
+    assert!(body["updated"].get(other_id).is_some());
+
+    let rename_cases = fixture
+        .request(json!([[
+            "Mailbox/set",
+            {
+                "accountId": account,
+                "update": {
+                    work_id: {"name": "INBOX"},
+                    personal_id: {"name": "inbox"},
+                    nested_id: {"parentId": null, "name": "Notes"}
+                }
+            },
+            "u2"
+        ]]))
+        .await?;
+    let body2 = &rename_cases[0][1];
+    assert_invalid_name(&body2["notUpdated"][work_id]);
+    assert_invalid_name(&body2["notUpdated"][personal_id]);
+    assert!(body2["updated"].get(nested_id).is_some());
+    Ok(())
+}
+
 async fn seed_upload(fixture: &Fixture, raw: &[u8]) -> Result<String> {
     let blob_key = fixture.message_storage.put(instance(), raw).await?;
     let now = crate::delivery::received_at().context("system clock")?;
