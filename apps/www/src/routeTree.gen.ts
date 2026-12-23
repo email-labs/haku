@@ -64,7 +64,6 @@ import { Route as DesignComponentsTabsRouteImport } from './routes/design/compon
 import { Route as DesignComponentsTextRouteImport } from './routes/design/components/text'
 import { Route as DesignComponentsTextareaRouteImport } from './routes/design/components/textarea'
 import { Route as DesignComponentsTooltipRouteImport } from './routes/design/components/tooltip'
-import { Route as DesignExamplesConsoleRouteImport } from './routes/design/examples/console'
 import { Route as DesignExamplesMessageViewerRouteImport } from './routes/design/examples/message-viewer'
 import { Route as DesignExamplesStatTileRouteImport } from './routes/design/examples/stat-tile'
 
@@ -366,11 +365,6 @@ const DesignComponentsTooltipRoute = DesignComponentsTooltipRouteImport.update({
   path: '/components/tooltip',
   getParentRoute: () => DesignRoute,
 } as any)
-const DesignExamplesConsoleRoute = DesignExamplesConsoleRouteImport.update({
-  id: '/examples/console',
-  path: '/examples/console',
-  getParentRoute: () => DesignRoute,
-} as any)
 const DesignExamplesMessageViewerRoute =
   DesignExamplesMessageViewerRouteImport.update({
     id: '/examples/message-viewer',
@@ -438,7 +432,6 @@ export interface FileRoutesByFullPath {
   '/design/components/text': typeof DesignComponentsTextRoute
   '/design/components/textarea': typeof DesignComponentsTextareaRoute
   '/design/components/tooltip': typeof DesignComponentsTooltipRoute
-  '/design/examples/console': typeof DesignExamplesConsoleRoute
   '/design/examples/message-viewer': typeof DesignExamplesMessageViewerRoute
   '/design/examples/stat-tile': typeof DesignExamplesStatTileRoute
   '/design/components/': typeof DesignComponentsIndexRoute
@@ -497,7 +490,6 @@ export interface FileRoutesByTo {
   '/design/components/text': typeof DesignComponentsTextRoute
   '/design/components/textarea': typeof DesignComponentsTextareaRoute
   '/design/components/tooltip': typeof DesignComponentsTooltipRoute
-  '/design/examples/console': typeof DesignExamplesConsoleRoute
   '/design/examples/message-viewer': typeof DesignExamplesMessageViewerRoute
   '/design/examples/stat-tile': typeof DesignExamplesStatTileRoute
   '/design/components': typeof DesignComponentsIndexRoute
@@ -558,7 +550,6 @@ export interface FileRoutesById {
   '/design/components/text': typeof DesignComponentsTextRoute
   '/design/components/textarea': typeof DesignComponentsTextareaRoute
   '/design/components/tooltip': typeof DesignComponentsTooltipRoute
-  '/design/examples/console': typeof DesignExamplesConsoleRoute
   '/design/examples/message-viewer': typeof DesignExamplesMessageViewerRoute
   '/design/examples/stat-tile': typeof DesignExamplesStatTileRoute
   '/design/components/': typeof DesignComponentsIndexRoute
@@ -620,7 +611,6 @@ export interface FileRouteTypes {
     | '/design/components/text'
     | '/design/components/textarea'
     | '/design/components/tooltip'
-    | '/design/examples/console'
     | '/design/examples/message-viewer'
     | '/design/examples/stat-tile'
     | '/design/components/'
@@ -679,7 +669,6 @@ export interface FileRouteTypes {
     | '/design/components/text'
     | '/design/components/textarea'
     | '/design/components/tooltip'
-    | '/design/examples/console'
     | '/design/examples/message-viewer'
     | '/design/examples/stat-tile'
     | '/design/components'
@@ -739,7 +728,6 @@ export interface FileRouteTypes {
     | '/design/components/text'
     | '/design/components/textarea'
     | '/design/components/tooltip'
-    | '/design/examples/console'
     | '/design/examples/message-viewer'
     | '/design/examples/stat-tile'
     | '/design/components/'
@@ -1137,13 +1125,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DesignComponentsTooltipRouteImport
       parentRoute: typeof DesignRoute
     }
-    '/design/examples/console': {
-      id: '/design/examples/console'
-      path: '/examples/console'
-      fullPath: '/design/examples/console'
-      preLoaderRoute: typeof DesignExamplesConsoleRouteImport
-      parentRoute: typeof DesignRoute
-    }
     '/design/examples/message-viewer': {
       id: '/design/examples/message-viewer'
       path: '/examples/message-viewer'
@@ -1214,7 +1195,6 @@ interface DesignRouteChildren {
   DesignComponentsTextRoute: typeof DesignComponentsTextRoute
   DesignComponentsTextareaRoute: typeof DesignComponentsTextareaRoute
   DesignComponentsTooltipRoute: typeof DesignComponentsTooltipRoute
-  DesignExamplesConsoleRoute: typeof DesignExamplesConsoleRoute
   DesignExamplesMessageViewerRoute: typeof DesignExamplesMessageViewerRoute
   DesignExamplesStatTileRoute: typeof DesignExamplesStatTileRoute
   DesignComponentsIndexRoute: typeof DesignComponentsIndexRoute
@@ -1273,7 +1253,6 @@ const DesignRouteChildren: DesignRouteChildren = {
   DesignComponentsTextRoute: DesignComponentsTextRoute,
   DesignComponentsTextareaRoute: DesignComponentsTextareaRoute,
   DesignComponentsTooltipRoute: DesignComponentsTooltipRoute,
-  DesignExamplesConsoleRoute: DesignExamplesConsoleRoute,
   DesignExamplesMessageViewerRoute: DesignExamplesMessageViewerRoute,
   DesignExamplesStatTileRoute: DesignExamplesStatTileRoute,
   DesignComponentsIndexRoute: DesignComponentsIndexRoute,
