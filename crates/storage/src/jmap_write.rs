@@ -13,6 +13,7 @@ use crate::{
         Attempt, ChangeCounter, ChangeKind, MailAccountChange, WriteConflict, counter_u64,
         write_mail_account,
     },
+    mailbox_tree::MailboxTree,
     mailboxes::next_uid_validity,
     message_write::{
         MessageInsert, Placement, assign_thread, delete_messages, delete_unplaced_messages,
@@ -513,7 +514,6 @@ struct MailboxState {
     name: String,
     parent_id: Option<String>,
     role: Option<String>,
-    is_subscribed: bool,
     has_emails: bool,
 }
 
@@ -521,6 +521,7 @@ struct MailboxSnapshot {
     counter: ChangeCounter,
     last_uid_validity: i64,
     mailboxes: HashMap<String, MailboxState>,
+    tree: MailboxTree,
 }
 
 struct MailboxSetPlan {
@@ -539,6 +540,19 @@ struct MailboxSetPlan {
 impl MailboxSetPlan {
     fn has_mutations(&self) -> bool {
         !self.creates.is_empty() || !self.updates.is_empty() || !self.destroys.is_empty()
+    }
+
+    /// Returns the subscriptions the client asked for, by Mailbox ID.
+    fn requested_subscriptions(&self) -> HashMap<String, bool> {
+        let created = self
+            .creates
+            .iter()
+            .map(|create| (create.assigned_id.to_string(), create.is_subscribed));
+        let updated = self
+            .updates
+            .iter()
+            .filter_map(|update| Some((update.id.clone(), update.is_subscribed?)));
+        created.chain(updated).collect()
     }
 
     fn into_result(self, old_state: u64, new_state: u64) -> MailboxSetResult {
@@ -565,8 +579,8 @@ async fn read_mailbox_snapshot(
             .bind(Text(mail_account_id))
             .fetch_one(&mut *connection)
             .await?;
-    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool, bool)>(
-        "SELECT b.id, b.name, b.parent_id, b.role, b.is_subscribed != 0,
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(
+        "SELECT b.id, b.name, b.parent_id, b.role,
                 EXISTS (SELECT 1 FROM mailbox_messages mm WHERE mm.mailbox_id = b.id)
          FROM mailboxes b WHERE b.mail_account_id = ?",
     )
@@ -574,7 +588,7 @@ async fn read_mailbox_snapshot(
     .fetch_all(&mut *connection)
     .await?;
     let mut mailboxes = HashMap::with_capacity(rows.len());
-    for (id, name, parent_id, role, is_subscribed, has_emails) in rows {
+    for (id, name, parent_id, role, has_emails) in rows {
         mailboxes.insert(
             id.clone(),
             MailboxState {
@@ -582,15 +596,16 @@ async fn read_mailbox_snapshot(
                 name,
                 parent_id,
                 role,
-                is_subscribed,
                 has_emails,
             },
         );
     }
+    let tree = MailboxTree::read(connection, mail_account_id).await?;
     Ok(MailboxSnapshot {
         counter,
         last_uid_validity,
         mailboxes,
+        tree,
     })
 }
 
@@ -686,7 +701,6 @@ fn plan_mailbox_creates(
                         name: item.name.clone(),
                         parent_id: item.parent_id.clone(),
                         role: item.role.clone(),
-                        is_subscribed: item.is_subscribed,
                         has_emails: false,
                     },
                 );
@@ -793,7 +807,6 @@ fn plan_mailbox_updates(
             name: update.name.clone().unwrap_or(current.name),
             parent_id: update.parent_id.clone().unwrap_or(current.parent_id),
             role: update.role.clone().unwrap_or(current.role),
-            is_subscribed: update.is_subscribed.unwrap_or(current.is_subscribed),
             has_emails: current.has_emails,
         };
         state_map.insert(next.id.clone(), next);
@@ -990,36 +1003,30 @@ async fn commit_mailbox_set(
         .counter
         .write(connection, async |transaction, changes| {
             let mut last_uid_validity = snapshot.last_uid_validity;
-            let mut mailboxes = snapshot.mailboxes.clone();
             if !apply_mailbox_creates(
                 transaction,
                 mail_account_id,
                 &plan.creates,
                 &mut last_uid_validity,
-                &mut mailboxes,
                 changes,
             )
             .await?
             {
                 return Ok(Attempt::Conflict);
             }
-            apply_mailbox_updates(
-                transaction,
-                mail_account_id,
-                &plan.updates,
-                &mut mailboxes,
-                changes,
-            )
-            .await?;
+            apply_mailbox_updates(transaction, mail_account_id, &plan.updates, changes).await?;
             apply_mailbox_destroys(
                 transaction,
                 mail_account_id,
                 &plan.destroys,
                 plan.on_destroy_remove_emails,
-                &mailboxes,
                 changes,
             )
             .await?;
+            snapshot
+                .tree
+                .settle_subscriptions(transaction, changes, &plan.requested_subscriptions())
+                .await?;
             Ok(Attempt::Commit(MailboxSetResult {
                 old_state: counter_u64(snapshot.counter.value())?,
                 new_state: counter_u64(changes.number())?,
@@ -1039,7 +1046,6 @@ async fn apply_mailbox_creates(
     mail_account_id: &MailAccountId,
     creates: &[CreateMailboxInput],
     last_uid_validity: &mut i64,
-    mailboxes: &mut HashMap<String, MailboxState>,
     changes: &mut MailAccountChange,
 ) -> Result<bool, sqlx::Error> {
     for create in creates {
@@ -1051,7 +1057,7 @@ async fn apply_mailbox_creates(
         sqlx::query(
             "INSERT INTO mailboxes
                  (id, mail_account_id, name, parent_id, role, sort_order, is_subscribed, uid_validity)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
         )
         .bind(Text(create.assigned_id))
         .bind(Text(mail_account_id))
@@ -1059,30 +1065,9 @@ async fn apply_mailbox_creates(
         .bind(create.parent_id.as_deref())
         .bind(create.role.as_deref())
         .bind(create.sort_order)
-        .bind(i64::from(create.is_subscribed))
         .bind(uid_validity)
         .execute(&mut **transaction)
         .await?;
-        if create.parent_id.is_none() {
-            sync_subscription_row(
-                transaction,
-                mail_account_id,
-                &create.name,
-                create.is_subscribed,
-            )
-            .await?;
-        }
-        mailboxes.insert(
-            create.assigned_id.to_string(),
-            MailboxState {
-                id: create.assigned_id.to_string(),
-                name: create.name.clone(),
-                parent_id: create.parent_id.clone(),
-                role: create.role.clone(),
-                is_subscribed: create.is_subscribed,
-                has_emails: false,
-            },
-        );
         changes.record(
             DataType::Mailbox,
             create.assigned_id.to_string(),
@@ -1096,11 +1081,10 @@ async fn apply_mailbox_updates(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
     updates: &[UpdateMailboxInput],
-    mailboxes: &mut HashMap<String, MailboxState>,
     changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     for update in updates {
-        apply_one_mailbox_update(transaction, mail_account_id, update, mailboxes, changes).await?;
+        apply_one_mailbox_update(transaction, mail_account_id, update, changes).await?;
     }
     Ok(())
 }
@@ -1109,7 +1093,6 @@ async fn apply_one_mailbox_update(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mail_account_id: &MailAccountId,
     update: &UpdateMailboxInput,
-    mailboxes: &mut HashMap<String, MailboxState>,
     changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     if let Some(name) = &update.name {
@@ -1144,54 +1127,7 @@ async fn apply_one_mailbox_update(
             .execute(&mut **transaction)
             .await?;
     }
-    if let Some(is_subscribed) = update.is_subscribed {
-        sqlx::query("UPDATE mailboxes SET is_subscribed = ? WHERE id = ? AND mail_account_id = ?")
-            .bind(i64::from(is_subscribed))
-            .bind(&update.id)
-            .bind(Text(mail_account_id))
-            .execute(&mut **transaction)
-            .await?;
-    }
-    sync_updated_mailbox_subscription(transaction, mail_account_id, update, mailboxes).await?;
     changes.record(DataType::Mailbox, update.id.clone(), ChangeKind::Updated);
-    Ok(())
-}
-
-async fn sync_updated_mailbox_subscription(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    update: &UpdateMailboxInput,
-    mailboxes: &mut HashMap<String, MailboxState>,
-) -> Result<(), sqlx::Error> {
-    let Some(prev) = mailboxes.get(&update.id).cloned() else {
-        return Ok(());
-    };
-    let next_name = update.name.clone().unwrap_or_else(|| prev.name.clone());
-    let next_parent = update
-        .parent_id
-        .clone()
-        .unwrap_or_else(|| prev.parent_id.clone());
-    let next_subscribed = update.is_subscribed.unwrap_or(prev.is_subscribed);
-    if prev.parent_id.is_none()
-        && prev.is_subscribed
-        && (next_parent.is_some() || !next_subscribed || next_name != prev.name)
-    {
-        sync_subscription_row(transaction, mail_account_id, &prev.name, false).await?;
-    }
-    if next_parent.is_none() && next_subscribed {
-        sync_subscription_row(transaction, mail_account_id, &next_name, true).await?;
-    }
-    mailboxes.insert(
-        update.id.clone(),
-        MailboxState {
-            id: prev.id,
-            name: next_name,
-            parent_id: next_parent,
-            role: update.role.clone().unwrap_or(prev.role),
-            is_subscribed: next_subscribed,
-            has_emails: prev.has_emails,
-        },
-    );
     Ok(())
 }
 
@@ -1200,7 +1136,6 @@ async fn apply_mailbox_destroys(
     mail_account_id: &MailAccountId,
     destroys: &[String],
     on_destroy_remove_emails: bool,
-    mailboxes: &HashMap<String, MailboxState>,
     changes: &mut MailAccountChange,
 ) -> Result<(), sqlx::Error> {
     if destroys.is_empty() {
@@ -1232,11 +1167,6 @@ async fn apply_mailbox_destroys(
             .bind(Text(mail_account_id))
             .execute(&mut **transaction)
             .await?;
-        if let Some(state) = mailboxes.get(mailbox_id)
-            && state.parent_id.is_none()
-        {
-            sync_subscription_row(transaction, mail_account_id, &state.name, false).await?;
-        }
         changes.record(DataType::Mailbox, mailbox_id.clone(), ChangeKind::Destroyed);
     }
 
@@ -1927,31 +1857,6 @@ async fn bump_mailbox_uids(
         }
     }
     Ok(true)
-}
-
-async fn sync_subscription_row(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    mail_account_id: &MailAccountId,
-    name: &str,
-    subscribed: bool,
-) -> Result<(), sqlx::Error> {
-    if subscribed {
-        sqlx::query(
-            "INSERT INTO subscriptions (mail_account_id, name) VALUES (?, ?)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(Text(mail_account_id))
-        .bind(name)
-        .execute(&mut **transaction)
-        .await?;
-    } else {
-        sqlx::query("DELETE FROM subscriptions WHERE mail_account_id = ? AND name = ?")
-            .bind(Text(mail_account_id))
-            .bind(name)
-            .execute(&mut **transaction)
-            .await?;
-    }
-    Ok(())
 }
 
 fn placeholders(count: usize) -> String {
