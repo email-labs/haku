@@ -146,11 +146,15 @@ test("a Mail Account is created and receives mail", async ({ page, context }) =>
         Object.entries(sessionStorage),
         window.history.state,
         window.name,
-        (await indexedDB.databases()).map(({ name }) => name),
-        await caches.keys(),
         document.documentElement.outerHTML,
       ]),
     );
+    // Neither is used at all, so nothing in them has to be read.
+    const databases = await page.evaluate(async () => ({
+      indexedDb: (await indexedDB.databases()).length,
+      caches: (await caches.keys()).length,
+    }));
+    expect(databases).toEqual({ indexedDb: 0, caches: 0 });
     const cookies = JSON.stringify(await context.cookies());
     const everywhere = [...seen, stored, cookies, await allLogs()];
     // Without the text, which an assertion would print.

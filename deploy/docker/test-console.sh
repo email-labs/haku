@@ -20,8 +20,10 @@ export HAKU_DNS_FIXTURE_DIRECTORY=$fixtures HAKU_SMTP_FIXTURES=$fixtures HAKU_TL
 source deploy/docker/smtp-fixtures.sh
 mkdir "$HAKU_TLS_DIRECTORY"
 source deploy/docker/edge-certificate.sh
-# The tests write each password they are given here, and nothing below prints one of them.
-export HAKU_SEEN_PASSWORDS=$fixtures/seen-passwords
+# The tests write each password they are given here, and nothing below prints one of them. Unlike the
+# fixtures, no container has this directory.
+passwords=$(mktemp -d)
+export HAKU_SEEN_PASSWORDS=$passwords/seen
 touch "$HAKU_SEEN_PASSWORDS"
 redact() {
   python3 deploy/docker/redact-passwords.py "$HAKU_SEEN_PASSWORDS"
@@ -39,7 +41,7 @@ cleanup() {
     docker compose logs --no-color 2>&1 | redact >&2 || true
   fi
   docker compose down --volumes || true
-  rm -rf "$fixtures"
+  rm -rf "$fixtures" "$passwords"
 }
 trap cleanup EXIT
 
