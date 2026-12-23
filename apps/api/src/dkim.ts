@@ -8,18 +8,19 @@
 
 import { parseArgs } from "node:util";
 import { InstanceId } from "@haku/id";
-import { Data, Effect, Redacted, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { Data, Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 
+import { askCompute, type ComputeConfig, type ComputeRefused } from "./compute";
 import { controlPlaneConfig, domainName } from "./config";
 
 class InvalidArguments extends Data.TaggedError("InvalidArguments")<{
   message: string;
 }> {}
 
-class ComputeRequestFailed extends Data.TaggedError("ComputeRequestFailed")<{
+class DkimRequestRefused extends Data.TaggedError("DkimRequestRefused")<{
   message: string;
-  cause?: unknown;
+  cause: ComputeRefused;
 }> {}
 
 /** The control-plane actions, with the action names Compute's contract uses. */
@@ -64,8 +65,6 @@ const DkimDomain = Schema.Struct({
   key_encryption_key: Schema.String,
   selectors: Schema.Array(DkimSelector),
 });
-
-const ComputeRefusal = Schema.Struct({ error: Schema.String });
 
 /** Parses the command line, or fails with the reason it cannot be run. */
 const parseCommand = Effect.fn("parseCommand")(function* (args: ReadonlyArray<string>) {
@@ -127,43 +126,24 @@ function isMode(value: string | undefined): value is Mode {
   return value !== undefined && Object.hasOwn(modes, value);
 }
 
-const sendCommand = Effect.fn("sendCommand")(function* (
-  config: Effect.Success<typeof controlPlaneConfig>,
+/** Explains a refusal with the reason Compute named, or with the start of its answer. */
+const refused = (refusal: ComputeRefused) => {
+  const { reason, answer, status } = refusal;
+  const [named, detail] =
+    reason === undefined ? ["unreadable", answer.slice(0, 200)] : [reason, ""];
+  return new DkimRequestRefused({
+    message: `Compute refused the DKIM request: ${named} ${detail} (HTTP ${status})`,
+    cause: refusal,
+  });
+};
+
+const sendCommand = (
+  config: ComputeConfig,
   body: Effect.Success<ReturnType<typeof parseCommand>>,
-) {
-  const client = yield* HttpClient.HttpClient;
-  const request = yield* HttpClientRequest.post(new URL("/internal/dkim", config.computeUrl)).pipe(
-    HttpClientRequest.bearerToken(Redacted.value(config.secret)),
-    HttpClientRequest.bodyJson(body),
-    Effect.mapError(
-      (cause) =>
-        new ComputeRequestFailed({ message: "Could not encode the Compute request", cause }),
-    ),
+) =>
+  askCompute(config, { path: "/internal/dkim", body }, DkimDomain).pipe(
+    Effect.catchTag("ComputeRefused", (refusal) => Effect.fail(refused(refusal))),
   );
-  const response = yield* client.execute(request).pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.timeout("30 seconds"),
-    Effect.mapError(
-      (cause) => new ComputeRequestFailed({ message: "Could not reach the Compute API", cause }),
-    ),
-  );
-  if (response.status !== 200) {
-    const reason = yield* HttpClientResponse.schemaBodyJson(ComputeRefusal)(response).pipe(
-      Effect.map((refusal) => refusal.error),
-      Effect.orElseSucceed(() => "unreadable"),
-    );
-    const detail =
-      reason === "unreadable" ? yield* response.text.pipe(Effect.orElseSucceed(() => "")) : "";
-    return yield* new ComputeRequestFailed({
-      message: `Compute refused the DKIM request: ${reason} ${detail.slice(0, 200)} (HTTP ${response.status})`,
-    });
-  }
-  return yield* HttpClientResponse.schemaBodyJson(DkimDomain)(response).pipe(
-    Effect.mapError(
-      (cause) => new ComputeRequestFailed({ message: "Invalid Compute API response", cause }),
-    ),
-  );
-});
 
 /**
  * The `haku dkim` Server Command, which reads or changes a Domain's DKIM selectors through Compute

@@ -1,7 +1,7 @@
 /** Calls Compute's internal API with the control-plane secret. */
 
 import { NotFound, Unavailable } from "@haku/contract/problems";
-import { Data, Effect, Schema } from "effect";
+import { Data, Duration, Effect, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type { controlPlaneConfig } from "./config";
@@ -23,6 +23,15 @@ export class ComputeRefused extends Data.TaggedError("ComputeRefused")<{
   readonly message: string;
   readonly path: string;
   readonly status: number;
+  /** The reason Compute named, when its answer names one. */
+  readonly reason: string | undefined;
+  /**
+   * Compute's answer, or an empty text when it could not be read. The management API never logs
+   * or returns it.
+   */
+  readonly answer: string;
+  /** Why the answer could not be read, when it could not. */
+  readonly cause?: unknown;
 }> {}
 
 /** Compute answered with success and a body that is not what the operation promises. */
@@ -43,6 +52,38 @@ const unreachable = (cause: unknown) =>
 const invalidResponse = (cause: unknown) =>
   new InvalidComputeResponse({ message: "Invalid Compute API response", cause });
 
+/** How long a whole call may take, so an answer that stalls halfway ends too. */
+const callLimit = Duration.seconds(30);
+
+const decodeReason = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
+/** Fails with the refusal. Its status stands even when its answer cannot be read in time. */
+const failRefused = (
+  path: string,
+  response: HttpClientResponse.HttpClientResponse,
+  timeLeft: Duration.Duration,
+) =>
+  response.text.pipe(
+    Effect.timeout(timeLeft),
+    Effect.map((answer) => ({ answer })),
+    Effect.catchTags({
+      HttpClientError: (cause) => Effect.succeed({ answer: "", cause }),
+      TimeoutError: (cause) => Effect.succeed({ answer: "", cause }),
+    }),
+    Effect.flatMap(
+      (read) =>
+        new ComputeRefused({
+          message: `Compute refused the request (HTTP ${response.status})`,
+          path,
+          status: response.status,
+          reason: Option.getOrUndefined(decodeReason(read.answer))?.error,
+          ...read,
+        }),
+    ),
+  );
+
 const request = <A, E, R>(
   config: ComputeConfig,
   { path, body }: ComputeRequest,
@@ -50,7 +91,7 @@ const request = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient;
-    const response = yield* client
+    const [elapsed, response] = yield* client
       .execute(
         HttpClientRequest.post(new URL(path, config.computeUrl)).pipe(
           HttpClientRequest.bearerToken(config.secret),
@@ -59,21 +100,19 @@ const request = <A, E, R>(
       )
       .pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeout(callLimit),
         Effect.mapError(unreachable),
+        Effect.timed,
       );
+    const timeLeft = Duration.subtract(callLimit, elapsed);
     if (response.status < 200 || response.status >= 300) {
-      return yield* new ComputeRefused({
-        message: `Compute refused the request (HTTP ${response.status})`,
-        path,
-        status: response.status,
-      });
+      return yield* failRefused(path, response, timeLeft);
     }
-    return yield* read(response);
-  }).pipe(
-    // One limit for the whole call, so an answer that stalls halfway ends too.
-    Effect.timeout("30 seconds"),
-    Effect.catchTag("TimeoutError", (cause) => Effect.fail(unreachable(cause))),
-  );
+    return yield* read(response).pipe(
+      Effect.timeout(timeLeft),
+      Effect.catchTag("TimeoutError", (cause) => Effect.fail(unreachable(cause))),
+    );
+  });
 
 /** Has Compute carry out an operation whose success needs no answer. */
 export const callCompute = (config: ComputeConfig, operation: ComputeRequest) =>
