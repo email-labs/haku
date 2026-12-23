@@ -95,8 +95,9 @@ pub struct CreateMailboxInput {
     pub role: Option<String>,
     /// Sort order.
     pub sort_order: i64,
-    /// Subscription flag.
-    pub is_subscribed: bool,
+    /// Subscription state, if the client gave one. Otherwise the Mailbox takes the subscription
+    /// waiting at its path, if any.
+    pub is_subscribed: Option<bool>,
 }
 
 /// One Mailbox to update in `Mailbox/set`.
@@ -156,6 +157,15 @@ pub enum MailboxSetFailure {
     MailboxHasEmail,
 }
 
+/// One Mailbox created by `Mailbox/set`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CreatedMailbox {
+    /// Server-assigned ID.
+    pub id: MailboxId,
+    /// Whether the Mailbox is subscribed once the call is complete.
+    pub is_subscribed: bool,
+}
+
 /// Outcome of `Mailbox/set`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MailboxSetResult {
@@ -163,8 +173,8 @@ pub struct MailboxSetResult {
     pub old_state: u64,
     /// Change counter after the call.
     pub new_state: u64,
-    /// Created Mailboxes as `(creation_id, server_id)`.
-    pub created: Vec<(String, MailboxId)>,
+    /// Created Mailboxes, keyed by creation ID.
+    pub created: Vec<(String, CreatedMailbox)>,
     /// Failed creations as `(creation_id, reason)`.
     pub not_created: Vec<(String, MailboxSetFailure)>,
     /// Updated Mailbox IDs.
@@ -410,9 +420,9 @@ impl InstanceDatabases {
                 let plan = plan_mailbox_set(&snapshot, request);
                 if !plan.has_mutations() {
                     let state = counter_u64(snapshot.counter.value())?;
-                    return Ok(Some(plan.into_result(state, state)));
+                    return Ok(Some(plan.into_result(state, state, &HashSet::new())));
                 }
-                Ok(commit_mailbox_set(connection, mail_account_id, &snapshot, &plan).await?)
+                Ok(commit_mailbox_set(connection, mail_account_id, &snapshot, plan).await?)
             }
         })
         .await
@@ -565,7 +575,7 @@ impl MailboxSetPlan {
         let created = self
             .creates
             .iter()
-            .map(|create| (create.assigned_id.to_string(), create.is_subscribed));
+            .filter_map(|create| Some((create.assigned_id.to_string(), create.is_subscribed?)));
         let updated = self
             .updates
             .iter()
@@ -573,11 +583,25 @@ impl MailboxSetPlan {
         created.chain(updated).collect()
     }
 
-    fn into_result(self, old_state: u64, new_state: u64) -> MailboxSetResult {
+    /// Reports the plan, with the IDs of the Mailboxes that are subscribed after it.
+    fn into_result(
+        self,
+        old_state: u64,
+        new_state: u64,
+        subscribed: &HashSet<String>,
+    ) -> MailboxSetResult {
+        let created = self
+            .created
+            .into_iter()
+            .map(|(creation_id, id)| {
+                let is_subscribed = subscribed.contains(&id.to_string());
+                (creation_id, CreatedMailbox { id, is_subscribed })
+            })
+            .collect();
         MailboxSetResult {
             old_state,
             new_state,
-            created: self.created,
+            created,
             not_created: self.not_created,
             updated: self.updated,
             not_updated: self.not_updated,
@@ -861,7 +885,7 @@ async fn commit_mailbox_set(
     connection: &mut SqliteConnection,
     mail_account_id: &MailAccountId,
     snapshot: &MailboxSnapshot,
-    plan: &MailboxSetPlan,
+    plan: MailboxSetPlan,
 ) -> Result<Option<MailboxSetResult>, sqlx::Error> {
     snapshot
         .counter
@@ -872,7 +896,7 @@ async fn commit_mailbox_set(
             {
                 return Ok(Attempt::Conflict);
             }
-            apply_mailbox_updates(transaction, mail_account_id, plan, changes).await?;
+            apply_mailbox_updates(transaction, mail_account_id, &plan, changes).await?;
             apply_mailbox_destroys(
                 transaction,
                 mail_account_id,
@@ -881,7 +905,7 @@ async fn commit_mailbox_set(
                 changes,
             )
             .await?;
-            snapshot
+            let subscribed = snapshot
                 .tree
                 .settle_subscriptions(
                     transaction,
@@ -890,16 +914,11 @@ async fn commit_mailbox_set(
                     &plan.requested_subscriptions(),
                 )
                 .await?;
-            Ok(Attempt::Commit(MailboxSetResult {
-                old_state: counter_u64(snapshot.counter.value())?,
-                new_state: counter_u64(changes.number())?,
-                created: plan.created.clone(),
-                not_created: plan.not_created.clone(),
-                updated: plan.updated.clone(),
-                not_updated: plan.not_updated.clone(),
-                destroyed: plan.destroyed.clone(),
-                not_destroyed: plan.not_destroyed.clone(),
-            }))
+            Ok(Attempt::Commit(plan.into_result(
+                counter_u64(snapshot.counter.value())?,
+                counter_u64(changes.number())?,
+                &subscribed,
+            )))
         })
         .await
 }

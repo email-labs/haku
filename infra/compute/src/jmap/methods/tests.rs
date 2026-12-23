@@ -382,6 +382,68 @@ async fn mailbox_set_create_update_query_and_destroy_work_end_to_end() -> Result
     Ok(())
 }
 
+#[tokio::test]
+async fn recreating_a_mailbox_restores_its_subscription_unless_the_client_refuses_it() -> Result<()>
+{
+    let fixture = Fixture::new().await?;
+    let account = fixture.account();
+    for path in ["Restored", "Refused"] {
+        fixture
+            .databases
+            .create_mailbox(instance(), &fixture.mail_account_id, path)
+            .await?;
+        fixture
+            .databases
+            .set_subscription(instance(), &fixture.mail_account_id, path, true)
+            .await?;
+        fixture
+            .databases
+            .delete_mailbox(instance(), &fixture.mail_account_id, path)
+            .await?;
+    }
+
+    let responses = fixture
+        .request(json!([
+            ["Mailbox/set", {
+                "accountId": account,
+                "create": {
+                    "restored": {"name": "Restored"},
+                    "refused": {"name": "Refused", "isSubscribed": false},
+                    "new": {"name": "New"}
+                }
+            }, "s"],
+            ["Mailbox/get", {
+                "accountId": account,
+                "ids": ["#restored", "#refused", "#new"],
+                "properties": ["name", "isSubscribed"]
+            }, "g"]
+        ]))
+        .await?;
+
+    let created = &responses[0][1]["created"];
+    assert_eq!(created["restored"]["isSubscribed"], true);
+    assert_eq!(created["new"]["isSubscribed"], false);
+    assert!(
+        created["refused"].get("isSubscribed").is_none(),
+        "the client already knows the value it set"
+    );
+    let stored: Vec<_> = responses[1][1]["list"]
+        .as_array()
+        .context("list")?
+        .iter()
+        .map(|mailbox| (mailbox["name"].as_str(), mailbox["isSubscribed"].as_bool()))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            (Some("Restored"), Some(true)),
+            (Some("Refused"), Some(false)),
+            (Some("New"), Some(false)),
+        ]
+    );
+    Ok(())
+}
+
 fn assert_invalid_name(error: &Value) {
     assert_eq!(error["type"], "invalidProperties");
     assert_eq!(error["properties"], json!(["name"]));

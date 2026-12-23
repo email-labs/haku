@@ -20,9 +20,9 @@ use haku_protocol::jmap::{
     state::State,
 };
 use haku_storage::{
-    CreateMailboxInput, EmailImportFailure, EmailPatchInput, EmailSetFailure, EmailSetRequest,
-    ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest, MessageObjectKey,
-    UpdateEmailInput, UpdateMailboxInput,
+    CreateMailboxInput, CreatedMailbox, EmailImportFailure, EmailPatchInput, EmailSetFailure,
+    EmailSetRequest, ImportEmailInput, JmapWriteError, MailboxSetFailure, MailboxSetRequest,
+    MessageObjectKey, UpdateEmailInput, UpdateMailboxInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -624,7 +624,7 @@ fn prepare_mailbox_creates(
                     parent_id: parsed.parent_id.clone().flatten(),
                     role: parsed.role.clone().flatten(),
                     sort_order: parsed.sort_order.unwrap_or(0),
-                    is_subscribed: parsed.is_subscribed.unwrap_or(false),
+                    is_subscribed: parsed.is_subscribed,
                 });
                 meta.insert(creation_id, parsed);
             }
@@ -654,15 +654,15 @@ fn prepare_mailbox_updates(
 }
 
 fn collect_created_mailboxes(
-    created: Vec<(String, MailboxId)>,
+    created: Vec<(String, CreatedMailbox)>,
     create_meta: &HashMap<String, MailboxCreate>,
     created_ids: &mut Map<String, Value>,
 ) -> Map<String, Value> {
     let mut map = Map::new();
-    for (creation_id, assigned_id) in created {
-        created_ids.insert(creation_id.clone(), assigned_id.to_string().into());
+    for (creation_id, mailbox) in created {
+        created_ids.insert(creation_id.clone(), mailbox.id.to_string().into());
         if let Some(meta) = create_meta.get(&creation_id) {
-            map.insert(creation_id, created_mailbox_object(assigned_id, meta));
+            map.insert(creation_id, created_mailbox_object(mailbox, meta));
         }
     }
     map
@@ -729,10 +729,10 @@ fn to_storage_email_patch(patch: EmailPatch, created_ids: &Map<String, Value>) -
     }
 }
 
-fn created_mailbox_object(assigned_id: MailboxId, meta: &MailboxCreate) -> Value {
+fn created_mailbox_object(created: CreatedMailbox, meta: &MailboxCreate) -> Value {
     let is_inbox = meta.role.as_ref().and_then(Option::as_deref) == Some("inbox");
     let mut object = Map::new();
-    object.insert("id".into(), assigned_id.to_string().into());
+    object.insert("id".into(), created.id.to_string().into());
     if meta.parent_id.is_none() {
         object.insert("parentId".into(), Value::Null);
     }
@@ -743,7 +743,7 @@ fn created_mailbox_object(assigned_id: MailboxId, meta: &MailboxCreate) -> Value
         object.insert("sortOrder".into(), json!(0));
     }
     if meta.is_subscribed.is_none() {
-        object.insert("isSubscribed".into(), json!(false));
+        object.insert("isSubscribed".into(), json!(created.is_subscribed));
     }
     object.insert("totalEmails".into(), json!(0));
     object.insert("unreadEmails".into(), json!(0));
