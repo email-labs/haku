@@ -25,7 +25,7 @@ This document records how Haku is shaped and how its services behave and work to
 | Worker | Delivery, retries, maintenance | Native, or event driven | Through Compute | Reads directly |
 | Relay *(opt-in)* | Direct-to-MX SMTP handoff on hosts with outbound port 25 and reverse DNS | Persistent native process | No access | No direct access *(streamed by Worker)* |
 
-Job handlers, retry rules and the Platform Registry operations for the queue, Outbox flags and Test Sends live in `crates/jobs`. The Worker service takes Jobs from the queue and runs them ([ADR 0006](adr/0006-separate-worker-without-instance-database-access.md)). Self-hosted installs send through authenticated external SMTP by default and can enable `infra/relay` for direct-to-MX delivery ([ADR 0013](adr/0013-external-smtp-and-opt-in-direct-relay.md)).
+Job handlers, the order of a delivery attempt, retry rules and the Platform Registry operations for the queue, Outbox flags and Test Sends live in `crates/jobs`. The Worker service takes Jobs from the queue and runs them ([ADR 0006](adr/0006-separate-worker-without-instance-database-access.md)). Self-hosted installs send through authenticated external SMTP by default and can enable `infra/relay` for direct-to-MX delivery ([ADR 0013](adr/0013-external-smtp-and-opt-in-direct-relay.md)).
 
 ## Code layout
 

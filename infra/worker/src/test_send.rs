@@ -23,7 +23,6 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{
-    claim::log_claim_lost,
     config::{ConnectionSettings, SendingConfig},
     diagnostics::report_registry_error,
     external_smtp::{self, SmtpSetupError},
@@ -289,6 +288,16 @@ async fn record_handoff(queue: &TestQueue<'_>, claim: &TestClaim, recipients: &[
             false
         }
     }
+}
+
+/// Reports a claim that stopped being Worker's, within the Job's span.
+fn log_claim_lost(stage: &str, stopped_before_handoff: bool) {
+    tracing::warn!(
+        event = "job.claim_lost",
+        stage,
+        stopped_before_handoff,
+        "lost the claim on a Job"
+    );
 }
 
 /// Where the exchange stood when authority was lost.

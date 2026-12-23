@@ -21,11 +21,13 @@ sqlx = { workspace = true, features = ["json", "postgres"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 haku-id = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [lints]
