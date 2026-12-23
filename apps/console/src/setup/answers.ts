@@ -6,6 +6,7 @@ import { Schema } from "effect";
 
 import { domainNameMistake, isDomainName } from "../domain-name";
 import { bytesOfGigabytes } from "../gigabytes";
+import { isOrganizationName, organizationNameMistake } from "../organization-name";
 import { isUserEmail, userEmailMistake } from "../user-email";
 
 /** A storage limit as typed. The size is kept while the limit is off. */
@@ -60,7 +61,7 @@ export const toSetupAnswers = (answers: Answers): SetupAnswers => ({
   domain: answers.domain.trim(),
 });
 
-const { administrator, organizationName, instanceLimitBytes } = setupAnswers.fields;
+const { administrator, instanceLimitBytes } = setupAnswers.fields;
 const isLimit = Schema.is(instanceLimitBytes);
 const wholeGigabytes = "Enter a whole number of gigabytes, or turn on Unlimited.";
 
@@ -84,8 +85,8 @@ const rules: {
   },
   organization: {
     path: "organizationName",
-    accepts: (answers) => Schema.is(organizationName)(answers.organizationName),
-    mistake: "Enter a name for the organization, in up to 200 characters.",
+    accepts: (answers) => isOrganizationName(answers.organizationName),
+    mistake: organizationNameMistake,
   },
   instanceLimit: {
     path: "instanceLimitBytes",

@@ -4,6 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import {
   addUser,
   administrator,
+  createOrganization,
   expectAccessible,
   expectNoSidewaysScroll,
   home,
@@ -70,17 +71,6 @@ async function addSlowly(page: Page, action: "Add a domain" | "Link domain", nam
   await checked(page);
   await page.unroute(/\/v1\/\w+\/\w+\/(instances|domains)$/);
 }
-
-/** Creates an Organization with the management API, because the console cannot yet. */
-const createOrganization = (page: Page, name: string) =>
-  page.evaluate(async (body) => {
-    const response = await fetch("/v1/organizations", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-    });
-    return response.text();
-  }, JSON.stringify({ name }));
 
 test("a User browses the Domains of each domain they choose", async ({ page, context }) => {
   await signInAs(page, administrator.email);
@@ -292,9 +282,7 @@ test("a User adds a domain, links another to it and makes that one primary", asy
 test("an Organization without a domain asks for its first", async ({ page }) => {
   await signInAs(page, await addUser("Hedy"));
   await expect(title(page, "No organization")).toBeVisible();
-  const created = await createOrganization(page, "Frequency Hopping");
-  const [organizationId] = /org_\w+/.exec(created) ?? [];
-  await page.goto(`/${organizationId}`);
+  await page.goto(`/${await createOrganization(page, "Frequency Hopping")}`);
   await expect(title(page, "Add your first domain")).toBeVisible();
   await expectAccessible(page);
   await page.getByRole("button", { name: "Add a domain" }).click();

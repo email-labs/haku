@@ -66,7 +66,7 @@ test("a User signs in with a link and signs out", async ({ page, context }) => {
   await test.step("signing out ends the session", async () => {
     await userMenu(page).click();
     await expectAccessible(page);
-    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
     await expect(signInPage(page)).toBeVisible();
     await page.goto("/");
     await expect(signInPage(page)).toBeVisible();
