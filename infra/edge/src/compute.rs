@@ -2,6 +2,7 @@
 
 mod call;
 mod delivery;
+mod message;
 mod stream;
 mod submission;
 #[cfg(test)]
@@ -13,19 +14,17 @@ pub(crate) use submission::SubmissionUpload;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use haku_contract::{
-    APPEND_MESSAGE_PATH, APPEND_REQUEST_HEADER, AUTHENTICATE_MAIL_ACCOUNT_PATH,
-    AppendMessageRequest, AuthenticateMailAccountRequest, AuthenticateMailAccountResponse,
-    CHECK_RECIPIENT_PATH, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH, CheckRecipientRequest,
-    CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH, DeleteMailboxRequest,
-    EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, JMAP_ORIGIN_HEADER, LIST_MAILBOXES_PATH,
-    LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
-    ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_AUTHORIZATION_HEADER,
-    MAIL_CHANGE_WAIT, MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
-    MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH,
-    RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH,
-    ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest, RecipientCheck,
+    AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest,
+    AuthenticateMailAccountResponse, CHECK_RECIPIENT_PATH, COPY_MESSAGES_PATH, CREATE_MAILBOX_PATH,
+    CheckRecipientRequest, CheckRecipientResponse, CreateMailboxRequest, DELETE_MAILBOX_PATH,
+    DeleteMailboxRequest, EXPUNGE_MAILBOX_PATH, ExpungeMailboxRequest, JMAP_ORIGIN_HEADER,
+    LIST_MAILBOXES_PATH, LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest,
+    ListMailboxesResponse, ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH,
+    MAIL_AUTHORIZATION_HEADER, MAIL_CHANGE_WAIT, MOVE_MESSAGES_PATH, MailAccountAccess,
+    MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse, MailboxMutationResponse,
+    READ_MAILBOX_PATH, RENAME_MAILBOX_PATH, REQUEST_ID_HEADER, ROUTING_CHANGE_WAIT,
+    ROUTING_CHANGES_PATH, ReadMailboxRequest, ReadMailboxResponse, RecipientCheck,
     RenameMailboxRequest, SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH,
     SearchMailboxRequest, SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest,
     TransferMessagesRequest,
@@ -33,16 +32,15 @@ use haku_contract::{
 use haku_core::{
     email_address::EmailAddress,
     imap::{
-        AppendOutcome, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome,
-        SubscribedMailbox, TransferOutcome,
+        ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome, SubscribedMailbox,
+        TransferOutcome,
     },
-    message::Uid,
     storage_quota::StorageQuotaScope,
 };
-use haku_id::{MailboxId, RequestId};
+use haku_id::RequestId;
 use haku_protocol::imap::{
-    AppendRequest, Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead,
-    SearchRequest, SearchResult, StoreRequest, TransferRequest,
+    Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead, SearchRequest, SearchResult,
+    StoreRequest, TransferRequest,
 };
 use reqwest::{
     Body, Client, Method, Url,
@@ -52,7 +50,7 @@ use reqwest::{
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 
-use self::call::{CallFailure, CallKind, FailureEvents, SHORT_CALL_TIMEOUT};
+use self::call::{CallKind, FailureEvents, SHORT_CALL_TIMEOUT};
 use crate::routing::Route;
 
 /// How long Edge waits for a recipient check before falling back to its routing cache.
@@ -330,37 +328,6 @@ impl Compute {
         MailboxRead::Found(mailbox)
     }
 
-    /// Reads a stored message; `None` when it is gone or Compute could not answer.
-    pub(crate) async fn read_message(
-        &self,
-        access: &MailAccountAccess,
-        mailbox_id: MailboxId,
-        uid: Uid,
-    ) -> Option<Vec<u8>> {
-        let request = ReadMessageRequest {
-            mail_account: *access,
-            mailbox_id,
-            uid,
-        };
-        let request = self
-            .client
-            .post(self.endpoint(READ_MESSAGE_PATH))
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id().to_string())
-            .json(&request);
-        let response = call::send(request)
-            .await
-            .map_err(|error| log_failed_call(READ_MESSAGE_PATH, &error))
-            .ok()?;
-        match response.bytes().await {
-            Ok(bytes) => Some(bytes.into()),
-            Err(error) => {
-                tracing::warn!(event = "message.read_failed", error = %error.without_url(), "message read failed");
-                None
-            }
-        }
-    }
-
     /// Updates flags on a set of UIDs in a mailbox.
     pub(crate) async fn store_flags(
         &self,
@@ -426,55 +393,6 @@ impl Compute {
         };
         self.call(SHORT_CALL, EXPUNGE_MAILBOX_PATH, &body)
             .await
-            .ok()
-    }
-
-    /// Appends a message to a mailbox.
-    pub(crate) async fn append_message(
-        &self,
-        access: &MailAccountAccess,
-        request: AppendRequest,
-    ) -> Option<AppendOutcome> {
-        let metadata = AppendMessageRequest {
-            mail_account: *access,
-            mailbox_name: request.mailbox_name,
-            received_at: request.received_at,
-            deleted: request.deleted,
-            keywords: request.keywords,
-        };
-        let Ok(header_json) = serde_json::to_vec(&metadata) else {
-            tracing::warn!(
-                event = "append.encode_failed",
-                "cannot encode append metadata"
-            );
-            return None;
-        };
-        self.post_append(&header_json, request.message).await
-    }
-
-    async fn post_append(&self, header_json: &[u8], message: Vec<u8>) -> Option<AppendOutcome> {
-        let request = self
-            .client
-            .post(self.endpoint(APPEND_MESSAGE_PATH))
-            .header(AUTHORIZATION, self.authorization())
-            .header(REQUEST_ID_HEADER, new_request_id().to_string())
-            .header(APPEND_REQUEST_HEADER, STANDARD.encode(header_json))
-            .body(message);
-        let response = call::send(request)
-            .await
-            .map_err(|error| log_failed_call(APPEND_MESSAGE_PATH, &error))
-            .ok()?;
-        response
-            .json::<AppendOutcome>()
-            .await
-            .map_err(|error| {
-                tracing::warn!(
-                    event = "compute.invalid_answer",
-                    error = %error.without_url(),
-                    path = APPEND_MESSAGE_PATH,
-                    "Compute answer is invalid"
-                );
-            })
             .ok()
     }
 
@@ -562,10 +480,6 @@ impl Compute {
     fn authorization(&self) -> String {
         format!("Bearer {}", self.secret.expose_secret())
     }
-}
-
-fn log_failed_call(path: &str, error: &CallFailure) {
-    tracing::warn!(event = "compute.call_failed", %error, path, "Compute call failed");
 }
 
 /// A fresh ID for one request to Compute, so Compute's logs for it can be found.
