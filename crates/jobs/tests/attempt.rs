@@ -31,6 +31,7 @@ use Step::{Delivered, Logged, Saving};
 struct Outcome {
     delivery: usize,
     has_handoff_result: bool,
+    interrupted: bool,
 }
 
 /// A Job whose delivery reaches the handoff, takes a while to answer and reports what happened.
@@ -40,6 +41,7 @@ struct InMemoryJob {
     seconds_before_handoff: u32,
     seconds_after_handoff: u32,
     has_handoff_result: bool,
+    interrupted: bool,
     seconds_to_save: u32,
     /// The answer to each save, then `Saved` to any further one.
     saves: Mutex<VecDeque<SaveResult>>,
@@ -53,6 +55,7 @@ impl Default for InMemoryJob {
             seconds_before_handoff: 1,
             seconds_after_handoff: 1,
             has_handoff_result: true,
+            interrupted: false,
             seconds_to_save: 0,
             saves: Mutex::default(),
             steps: Mutex::default(),
@@ -109,10 +112,14 @@ impl JobAttempt for InMemoryJob {
         let stopped = Outcome {
             delivery,
             has_handoff_result: false,
+            interrupted: self.interrupted,
         };
         tokio::select! {
             () = authority.cancellation().cancelled() => return stopped,
             () = sleep(self.seconds_before_handoff * SECOND) => {}
+        }
+        if self.interrupted {
+            return stopped;
         }
         if !authority.authorize_handoff(async { true }).await {
             return stopped;
@@ -121,6 +128,7 @@ impl JobAttempt for InMemoryJob {
         Outcome {
             delivery,
             has_handoff_result: self.has_handoff_result,
+            interrupted: false,
         }
     }
 
@@ -136,6 +144,10 @@ impl JobAttempt for InMemoryJob {
 
     fn has_handoff_result(&self, outcome: &Outcome) -> bool {
         outcome.has_handoff_result
+    }
+
+    fn is_interrupted(&self, outcome: &Outcome) -> bool {
+        outcome.interrupted
     }
 
     fn stopped_stage(&self, _outcome: &Outcome) -> Cow<'static, str> {
@@ -322,5 +334,23 @@ async fn a_save_that_finds_the_claim_gone_is_reported_and_not_retried() {
         .await;
         assert_eq!(attempted.steps, [Delivered(0), Logged(0), Saving(0)]);
         assert_eq!(attempted.lost_claims, lost);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_delivery_leaves_the_job_to_recovery() {
+    // Delivery can notice an interrupted claim while local authority still looks live, or after
+    // cancellation ends it. Either way nothing is saved and the lost claim is reported once.
+    for (renews, seconds_before_handoff) in [(true, 1), (false, 60)] {
+        let attempted = InMemoryJob {
+            renews,
+            seconds_before_handoff,
+            interrupted: true,
+            ..InMemoryJob::default()
+        }
+        .attempt()
+        .await;
+        assert_eq!(attempted.steps, [Delivered(0)]);
+        assert_eq!(attempted.lost_claims, lost_before_handoff());
     }
 }
