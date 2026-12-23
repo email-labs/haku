@@ -199,6 +199,7 @@ export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks"
   ) {
     return yield* new InvalidComputeResponse({
       message: "Invalid Compute API response for this Domain",
+      lost: false,
     });
   }
   return { records, ownership };

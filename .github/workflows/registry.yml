@@ -64,7 +64,7 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/console.test.ts apps/api/tests/server.test.ts apps/api/tests/haku.test.ts apps/api/tests/sending-diagnostics.test.ts apps/api/tests/dkim.test.ts apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/sign-in-links.test.ts apps/api/tests/emailed-sign-in-links.test.ts apps/api/tests/mailer.test.ts apps/api/tests/github-sign-in.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts apps/api/tests/setup.test.ts
+          bun test apps/api/tests/console.test.ts apps/api/tests/server.test.ts apps/api/tests/haku.test.ts apps/api/tests/sending-diagnostics.test.ts apps/api/tests/dkim.test.ts apps/api/tests/test-send.test.ts apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/sign-in-links.test.ts apps/api/tests/emailed-sign-in-links.test.ts apps/api/tests/mailer.test.ts apps/api/tests/github-sign-in.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts apps/api/tests/setup.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
