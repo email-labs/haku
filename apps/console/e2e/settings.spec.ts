@@ -123,6 +123,95 @@ test("a User renames the Organization and copies the IDs", async ({ page, contex
   });
 });
 
+/** Sets the open domain's limit to bytes that the console, which takes whole gigabytes, cannot. */
+async function setLimit(page: Page, limitBytes: string) {
+  const [, , instanceId] = new URL(page.url()).pathname.split("/");
+  const status = await page.evaluate(
+    async ([path, body]) =>
+      (
+        await fetch(path, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body,
+        })
+      ).status,
+    [`/v1/instances/${instanceId}/storage-quota`, JSON.stringify({ limitBytes })] as const,
+  );
+  expect(status).toBe(200);
+  await page.reload();
+}
+
+test("a User changes the storage limits of a domain", async ({ page }) => {
+  await start(page, "Betty", "Compilers", "cobol.test");
+  await verify(page, "cobol.test");
+  await openPage(page, "Settings");
+  const all = page.getByRole("textbox", { name: "All mail together" });
+  const each = page.getByRole("textbox", { name: "Each mail account" });
+  const unlimited = page.getByRole("switch", { name: "Unlimited All mail together" });
+  const saved = () => expect(button(page, "Save limits")).toBeDisabled();
+
+  await test.step("a limit that is refused is marked beside its field", async () => {
+    await expect(page.getByText("0 GB, no limit")).toBeVisible();
+    await expect(unlimited).toBeChecked();
+    await expect(each).toHaveValue("10");
+    await each.fill("2.5");
+    await each.press("Enter");
+    await expect(each).toHaveAccessibleDescription(/Enter a whole number of gigabytes/);
+    await expect(each).toBeFocused();
+    await expectAccessible(page);
+  });
+
+  await test.step("the domain's limit and the default are changed", async () => {
+    await each.fill("3");
+    await unlimited.click();
+    await all.fill("20");
+    await button(page, "Save limits").click();
+    await expect(page.getByText("0 GB of 20 GB")).toBeVisible();
+    await saved();
+    await page.reload();
+    await expect(all).toHaveValue("20");
+    await expect(each).toHaveValue("3");
+    await expectAccessible(page);
+  });
+
+  await test.step("a Mail Account has the default, or a limit of its own", async () => {
+    await createMailAccount(page, "hopper@cobol.test");
+    await expect(page.getByRole("row", { name: "hopper@cobol.test" })).toContainText(
+      "0 GB of 3 GB",
+    );
+    await button(page, "Create mail account").first().click();
+    const form = page.getByRole("dialog", { name: "Create mail account" });
+    await expect(form.getByText(/The default is 3 GB\. .*cannot be unlimited/)).toBeVisible();
+    await form.getByRole("textbox", { name: "Address" }).fill("sammet");
+    await form.getByRole("switch", { name: "Default Storage limit" }).click();
+    await form.getByRole("textbox", { name: "Storage limit" }).fill("7");
+    await expectAccessible(page);
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("row", { name: "sammet@cobol.test" })).toContainText(
+      "0 GB of 7 GB",
+    );
+  });
+
+  await test.step("every page says that the storage is full, until the limit is raised", async () => {
+    await setLimit(page, "0");
+    const alert = page.getByText("cobol.test has no storage left");
+    await expect(alert).toBeVisible();
+    await expectAccessible(page);
+    await openPage(page, "Domains");
+    await expect(alert).toBeVisible();
+    await page.getByRole("link", { name: "Open Settings" }).click();
+    await expect(title(page, "Settings")).toBeVisible();
+    await expect(alert).toBeVisible();
+    await expect(all).toHaveValue("0");
+    await saved();
+    await all.fill("5");
+    await all.press("Enter");
+    await expect(page.getByText("0 GB of 5 GB")).toBeVisible();
+    await expect(alert).toBeHidden();
+  });
+});
+
 test("a User deletes a Domain, once nothing stands in the way", async ({ page }) => {
   await start(page, "Rosalind", "Crystals", "crystal.test");
   await openPage(page, "Domains");
@@ -265,6 +354,7 @@ test.describe("on a phone", () => {
     const primary = `${"s".repeat(63)}.test`;
     const linked = `${"t".repeat(63)}.test`;
     await start(page, "Emmy", "Rings", primary);
+    await verify(page, primary);
     const domain = page.url();
     const expectFits = async () => {
       await expectNoSidewaysScroll(page);
@@ -295,8 +385,24 @@ test.describe("on a phone", () => {
     await page.getByRole("dialog").getByRole("link", { name: "Settings" }).click();
     await expect(title(page, "Settings")).toBeVisible();
     await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page.getByRole("textbox", { name: "Each mail account" })).toBeVisible();
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
+    // The most that the API takes, and nothing at all, which makes the domain full.
+    await setLimit(page, "9223372036854775807");
+    await expect(page.getByText("0 GB of 9,223,372,036.85 GB")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await setLimit(page, "0");
+    await expect(page.getByText(`${primary} has no storage left`)).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    const settings = page.url();
+    await page.goto(settings.replace("settings", "mail-accounts"));
+    await button(page, "Create mail account").click();
+    const form = page.getByRole("dialog", { name: "Create mail account" });
+    await expect(form.getByText(/The default is 10 GB/)).toBeVisible();
+    expect(await form.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    await page.goto(settings);
     await button(page, "Delete everything").click();
     await expect(confirmation(page).getByRole("textbox")).toBeFocused();
     await expectFits();

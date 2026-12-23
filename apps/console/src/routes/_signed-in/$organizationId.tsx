@@ -15,6 +15,7 @@ import {
 } from "../../queries";
 import { AddDomainProvider } from "../../shell/add-domain";
 import { ConsoleShell } from "../../shell/console-shell";
+import { FullStorageAlert } from "../../shell/full-storage-alert";
 
 export const Route = createFileRoute("/_signed-in/$organizationId")({
   params: {
@@ -84,6 +85,7 @@ function OrganizationLayout() {
       first={instances.data.length === 0}
     >
       <ConsoleShell organization={organization.data} instances={instances.data} chosen={chosen}>
+        {chosen && <FullStorageAlert key={chosen.id} instance={chosen} />}
         {instanceDeleted ? (
           <Navigate to="/$organizationId" params={{ organizationId }} replace />
         ) : domainDeleted && chosen ? (

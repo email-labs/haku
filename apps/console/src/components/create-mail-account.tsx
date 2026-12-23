@@ -1,4 +1,4 @@
-/** Creating a Mail Account: the form that asks for its address. */
+/** Creating a Mail Account: the form that asks for its address and its limit. */
 import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import type { InstanceId } from "@haku/id";
 import { BadRequestError, ConflictError } from "@haku/sdk/errors";
@@ -27,6 +27,7 @@ import { useBlocker } from "@tanstack/react-router";
 import { Schema } from "effect";
 import { type ComponentProps, type SubmitEvent, useId, useRef, useState } from "react";
 
+import { type Limit, bytesOfLimit, limitMistake } from "../gigabytes";
 import {
   type NewMailAccount,
   type NewPassword,
@@ -37,10 +38,17 @@ import {
   mailAccountsQuery,
   useCreateMailAccount,
 } from "../mail-accounts";
+import { storageQuotaQuery } from "../queries";
+import { LimitField, describeDefault } from "./limit-field";
 import { WhatToTry } from "./what-to-try";
 
-/** A mistake in one of the two fields. */
-type Mistake = { readonly field: "localPart" | "domain"; readonly text: string };
+/** What the form asks for: the address in its two parts, and the limit as typed. */
+type Answers = Pick<NewMailAccount, "localPart" | "domain"> & { readonly limit: Limit };
+
+/** A mistake in the address, or in the limit, whose advice follows the default as it is now. */
+type Mistake =
+  | { readonly field: "localPart" | "domain"; readonly text: string }
+  | { readonly field: "limit" };
 
 const isAddress = Schema.is(mailAccountAddress);
 
@@ -61,7 +69,7 @@ const existsUnconfirmed = (address: string): Mistake => ({
  */
 function mistakeBehind(
   error: Error,
-  answers: NewMailAccount,
+  answers: Answers,
   unconfirmed: ReadonlySet<string>,
 ): Mistake | undefined {
   const address = addressOf(answers);
@@ -107,16 +115,20 @@ export function CreateMailAccountDialog({
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
+  const limitInput = useRef<HTMLInputElement>(null);
   const addressField = useRef<HTMLDivElement>(null);
-  const [answers, setNewMailAccount] = useState<NewMailAccount>({
+  const [answers, setAnswers] = useState<Answers>({
     localPart: "",
     domain: initialDomain,
+    limit: { none: true, gigabytes: "" },
   });
   const [pointedOut, setPointedOut] = useState<Mistake>();
   const unconfirmed = useRef(new Set<string>());
   const create = useCreateMailAccount(instanceId, onCreated);
   const { isPending: busy, error } = create;
   const address = addressOf(answers);
+  const { data: storageQuota } = useQuery(storageQuotaQuery(instanceId));
+  const theDefault = describeDefault(storageQuota);
   // Read again after a lost answer, because it can still confirm the Mail Account.
   const { data: found } = useQuery({
     ...mailAccountsQuery(instanceId, { prefix: address, cursor: undefined }),
@@ -128,8 +140,8 @@ export function CreateMailAccountDialog({
   // The password arrives with the answer, so leaving before it would lose it.
   useBlocker({ shouldBlockFn: () => true, disabled: !busy });
 
-  const change = (answer: Partial<NewMailAccount>) => {
-    setNewMailAccount({ ...answers, ...answer });
+  const change = (answer: Partial<Answers>) => {
+    setAnswers({ ...answers, ...answer });
     setPointedOut(undefined);
     create.reset();
   };
@@ -137,6 +149,9 @@ export function CreateMailAccountDialog({
     setPointedOut(next);
     if (next?.field === "localPart") {
       input.current?.focus();
+    }
+    if (next?.field === "limit") {
+      limitInput.current?.focus();
     }
   };
   const submit = () => {
@@ -148,15 +163,25 @@ export function CreateMailAccountDialog({
       pointOut(invalid);
       return;
     }
+    const storageLimitBytes = bytesOfLimit(answers.limit, null);
+    if (storageLimitBytes === undefined) {
+      create.reset();
+      pointOut({ field: "limit" });
+      return;
+    }
     setPointedOut(undefined);
-    create.mutate(answers, {
-      onError: (failure) => {
-        if (failure instanceof UnconfirmedCreationError) {
-          unconfirmed.current.add(address);
-        }
-        pointOut(mistakeBehind(failure, answers, unconfirmed.current));
+    const { localPart, domain } = answers;
+    create.mutate(
+      { localPart, domain, storageLimitBytes },
+      {
+        onError: (failure) => {
+          if (failure instanceof UnconfirmedCreationError) {
+            unconfirmed.current.add(address);
+          }
+          pointOut(mistakeBehind(failure, answers, unconfirmed.current));
+        },
       },
-    });
+    );
   };
 
   const errorId = `${id}-error`;
@@ -173,14 +198,14 @@ export function CreateMailAccountDialog({
         </DialogHeader>
         <form
           noValidate
-          className="flex flex-col gap-4"
+          className="flex min-w-0 flex-col gap-4"
           onSubmit={(event: SubmitEvent) => {
             event.preventDefault();
             submit();
           }}
         >
           <div ref={addressField}>
-            <Field data-invalid={mistake !== undefined}>
+            <Field data-invalid={mistake !== undefined && mistake.field !== "limit"}>
               <FieldLabel htmlFor={id}>Address</FieldLabel>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
@@ -220,9 +245,24 @@ export function CreateMailAccountDialog({
                   </SelectContent>
                 </Select>
               </div>
-              <FieldError id={errorId}>{mistake?.text}</FieldError>
+              <FieldError id={errorId}>
+                {mistake?.field === "limit" ? undefined : mistake?.text}
+              </FieldError>
             </Field>
           </div>
+          <LimitField
+            {...theDefault}
+            ref={limitInput}
+            label="Storage limit"
+            readOnly={busy}
+            error={
+              mistake?.field === "limit"
+                ? limitMistake(answers.limit, theDefault.switchLabel)
+                : undefined
+            }
+            value={answers.limit}
+            onChange={(limit) => change({ limit })}
+          />
           {error !== null && mistake === undefined && <Failure error={error} address={address} />}
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={onCancel}>
