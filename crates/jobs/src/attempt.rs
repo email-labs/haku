@@ -43,6 +43,9 @@ pub trait JobAttempt {
     /// Whether `outcome` says what happened after the handoff.
     fn has_handoff_result(&self, outcome: &Self::Outcome) -> bool;
 
+    /// Whether `outcome` says the delivery was interrupted before it finished.
+    fn is_interrupted(&self, outcome: &Self::Outcome) -> bool;
+
     /// The stage that a delivery stopped before the handoff had reached.
     fn stopped_stage(&self, outcome: &Self::Outcome) -> Cow<'static, str>;
 
@@ -62,7 +65,7 @@ pub async fn run<J: JobAttempt>(job: &J, claiming_at: Instant) {
         .await;
     // Permission alone is not a handoff: the transfer can still stop before the last bytes leave.
     let crossed_handoff = authority.crossed_handoff() && job.has_handoff_result(&outcome);
-    let lost = !authority.has_authority();
+    let lost = !authority.has_authority() || job.is_interrupted(&outcome);
     if lost {
         report_claim_lost(job, &outcome, crossed_handoff);
         if !crossed_handoff {

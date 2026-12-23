@@ -1,6 +1,6 @@
 //! Runs one-shot Test Send Jobs through the candidate Sending Connection.
 
-use std::{path::Path, time::Duration};
+use std::{borrow::Cow, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
@@ -11,6 +11,7 @@ use haku_delivery::{
     relay::{Correlation, RelayClient},
 };
 use haku_jobs::{
+    attempt::{self, JobAttempt, SaveResult},
     authority::ClaimAuthority,
     claims::JobRegistryError,
     test_send::{CredentialFingerprint, RecoveredTest, TestClaim, TestOutcome, TestQueue},
@@ -83,32 +84,14 @@ impl TestSendDelivery {
         );
         async {
             log_claimed(&claim);
-            let authority = ClaimAuthority::new(claiming_at);
-            let outcome = authority
-                .hold(
-                    || renew(queue, &claim),
-                    self.deliver(queue, sending, &claim, &authority),
-                )
-                .await;
-            let crossed_handoff = authority.crossed_handoff() && outcome.has_handoff_result();
-            let lost = !authority.has_authority() || matches!(&outcome, TestOutcome::Interrupted);
-            let stage = lost_stage(crossed_handoff, &outcome);
-            if lost {
-                log_claim_lost(stage, !crossed_handoff);
-                if !crossed_handoff {
-                    return;
-                }
-            }
-            log_attempt(&outcome);
-            let save = checkpoint(queue, &claim, outcome, claiming_at);
-            let saved = if crossed_handoff {
-                save.await
-            } else {
-                authority.checkpoint_while_live(save).await == Some(true)
+            let job = ClaimedTestSend {
+                delivery: self,
+                queue,
+                sending,
+                claim: &claim,
+                claiming_at,
             };
-            if !saved && !lost {
-                log_claim_lost(stage, !crossed_handoff);
-            }
+            attempt::run(&job, claiming_at).await;
         }
         .instrument(span)
         .await;
@@ -238,6 +221,62 @@ impl TestSendDelivery {
     }
 }
 
+/// A claimed Test Send and what delivering it needs.
+struct ClaimedTestSend<'a> {
+    delivery: &'a TestSendDelivery,
+    queue: &'a TestQueue<'a>,
+    sending: &'a SendingConfig,
+    claim: &'a TestClaim,
+    claiming_at: Instant,
+}
+
+impl JobAttempt for ClaimedTestSend<'_> {
+    type Outcome = TestOutcome;
+
+    async fn renew(&self) -> Result<bool, JobRegistryError> {
+        self.queue
+            .renew(self.claim)
+            .await
+            .inspect_err(|error| report_registry_error("job.renewal_failed", error))
+    }
+
+    async fn deliver(&self, authority: &ClaimAuthority) -> Self::Outcome {
+        self.delivery
+            .deliver(self.queue, self.sending, self.claim, authority)
+            .await
+    }
+
+    async fn save(&self, outcome: &Self::Outcome) -> SaveResult {
+        checkpoint(self.queue, self.claim, outcome, self.claiming_at).await
+    }
+
+    fn has_handoff_result(&self, outcome: &Self::Outcome) -> bool {
+        outcome.has_handoff_result()
+    }
+
+    fn is_interrupted(&self, outcome: &Self::Outcome) -> bool {
+        match outcome {
+            TestOutcome::Interrupted => true,
+            TestOutcome::Passed(_)
+            | TestOutcome::DeliveryFailed { .. }
+            | TestOutcome::Failed { .. } => false,
+        }
+    }
+
+    fn stopped_stage(&self, outcome: &Self::Outcome) -> Cow<'static, str> {
+        let stage = match outcome {
+            TestOutcome::DeliveryFailed { failure, .. } => failure.stage,
+            TestOutcome::Failed { stage, .. } => *stage,
+            TestOutcome::Passed(_) | TestOutcome::Interrupted => ReplyStage::Connect,
+        };
+        Cow::Borrowed(stage.as_str())
+    }
+
+    fn log_attempt(&self, outcome: &Self::Outcome) {
+        log_attempt(outcome);
+    }
+}
+
 pub(crate) async fn recover(queue: &TestQueue<'_>) {
     match queue.recover().await {
         Ok(recovered) => recovered.iter().for_each(log_takeover),
@@ -245,39 +284,32 @@ pub(crate) async fn recover(queue: &TestQueue<'_>) {
     }
 }
 
-/// Says false when the claim no longer held the Job, so nothing was saved.
+/// Tries once to save the outcome. A lost checkpoint reply can be retried with the same outcome,
+/// never by redelivering.
 async fn checkpoint(
     queue: &TestQueue<'_>,
     claim: &TestClaim,
-    outcome: TestOutcome,
+    outcome: &TestOutcome,
     claiming_at: Instant,
-) -> bool {
-    // A lost checkpoint reply can be retried with the same outcome, never by redelivering.
-    for _ in 0..2 {
-        match queue.checkpoint(claim, outcome.clone()).await {
-            Ok(true) => {
-                log_checkpointed(claim);
-                tracing::info!(
-                    event = "job.completed",
-                    queue_age_ms = claim.queue_age_ms.saturating_add(
-                        i64::try_from(claiming_at.elapsed().as_millis()).unwrap_or(i64::MAX)
-                    ),
-                    "completed Test Send"
-                );
-                break;
-            }
-            Ok(false) => return false,
-            Err(error) => report_registry_error("sending.test_checkpoint_failed", &error),
+) -> SaveResult {
+    match queue.checkpoint(claim, outcome.clone()).await {
+        Ok(true) => {
+            log_checkpointed(claim);
+            tracing::info!(
+                event = "job.completed",
+                queue_age_ms = claim.queue_age_ms.saturating_add(
+                    i64::try_from(claiming_at.elapsed().as_millis()).unwrap_or(i64::MAX)
+                ),
+                "completed Test Send"
+            );
+            SaveResult::Saved
+        }
+        Ok(false) => SaveResult::ClaimLost,
+        Err(error) => {
+            report_registry_error("sending.test_checkpoint_failed", &error);
+            SaveResult::Failed
         }
     }
-    true
-}
-
-async fn renew(queue: &TestQueue<'_>, claim: &TestClaim) -> Result<bool, JobRegistryError> {
-    queue
-        .renew(claim)
-        .await
-        .inspect_err(|error| report_registry_error("job.renewal_failed", error))
 }
 
 async fn record_handoff(queue: &TestQueue<'_>, claim: &TestClaim, recipients: &[usize]) -> bool {
@@ -288,29 +320,6 @@ async fn record_handoff(queue: &TestQueue<'_>, claim: &TestClaim, recipients: &[
             false
         }
     }
-}
-
-/// Reports a claim that stopped being Worker's, within the Job's span.
-fn log_claim_lost(stage: &str, stopped_before_handoff: bool) {
-    tracing::warn!(
-        event = "job.claim_lost",
-        stage,
-        stopped_before_handoff,
-        "lost the claim on a Job"
-    );
-}
-
-/// Where the exchange stood when authority was lost.
-fn lost_stage(crossed_handoff: bool, outcome: &TestOutcome) -> &'static str {
-    if crossed_handoff {
-        return ReplyStage::FinalReply.as_str();
-    }
-    (match outcome {
-        TestOutcome::DeliveryFailed { failure, .. } => failure.stage,
-        TestOutcome::Failed { stage, .. } => *stage,
-        TestOutcome::Passed(_) | TestOutcome::Interrupted => ReplyStage::Connect,
-    })
-    .as_str()
 }
 
 fn log_attempt(outcome: &TestOutcome) {

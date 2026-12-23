@@ -313,6 +313,10 @@ impl<'a> JobAttempt for ClaimedSubmission<'a> {
         outcome.has_handoff_result()
     }
 
+    fn is_interrupted(&self, _outcome: &Self::Outcome) -> bool {
+        false
+    }
+
     fn stopped_stage(&self, (claim, outcome): &Self::Outcome) -> Cow<'static, str> {
         stopped_stage(claim, outcome).into()
     }
