@@ -6,9 +6,6 @@
 //! against that mail account's instance only.
 
 mod concurrency;
-mod credential_cache;
-
-pub(crate) use credential_cache::{CredentialCache, KEY_LENGTH as CREDENTIAL_CACHE_KEY_LENGTH};
 mod events;
 mod methods;
 
@@ -17,7 +14,6 @@ pub(crate) use events::event_source;
 
 use std::sync::Arc;
 
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -27,8 +23,7 @@ use axum::{
 };
 use base64::Engine;
 use haku_contract::{JMAP_BASIC_CHALLENGE, JMAP_ORIGIN_HEADER, MAIL_AUTHORIZATION_HEADER};
-use haku_core::{email_address::EmailAddress, storage_quota::StorageQuotaScope};
-use haku_id::{InstanceId, MailAccountId};
+use haku_core::storage_quota::StorageQuotaScope;
 use haku_protocol::jmap::{
     Limits,
     email::{part_content, split_blob_id},
@@ -36,23 +31,18 @@ use haku_protocol::jmap::{
     session::Session,
     set::SetError,
 };
-use haku_storage::{MailAccountCredential, MessageObjectKey};
+use haku_storage::MessageObjectKey;
 use http_body_util::LengthLimitError;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
-use crate::{Compute, MAX_MAIL_PASSWORD_LENGTH, internal_error, internal_error_caused_by};
+use crate::{
+    Compute, internal_error, internal_error_caused_by,
+    sign_in::{RecentChecks, SignIn, SignInCaller, SignedIn},
+};
 
 /// The limits Compute enforces and the session advertises.
 pub(crate) const LIMITS: Limits = Limits::DEFAULT;
-
-/// The mail account a request signed in as.
-#[derive(Clone, Debug)]
-pub(crate) struct SignedIn {
-    instance_id: InstanceId,
-    mail_account_id: MailAccountId,
-    address: EmailAddress,
-}
 
 impl FromRequestParts<Arc<Compute>> for SignedIn {
     type Rejection = Response;
@@ -452,89 +442,22 @@ fn unauthorized() -> Response {
 }
 
 /// Signs the client in with the Basic credentials Edge passed along.
+///
+/// JMAP signs in on every request, so a recent check is reused.
 async fn sign_in(compute: &Compute, headers: &HeaderMap) -> Result<SignedIn, Response> {
-    let (address, password) = basic_credentials(headers).ok_or_else(unauthorized)?;
-    if !(1..=MAX_MAIL_PASSWORD_LENGTH).contains(&password.expose_secret().len()) {
-        return Err(unauthorized());
-    }
-    let instance_id = compute
-        .route(address.domain())
+    let (username, password) = basic_credentials(headers).ok_or_else(unauthorized)?;
+    match compute
+        .sign_in(&username, password, SignInCaller::Jmap, RecentChecks::Reuse)
         .await
-        .map_err(IntoResponse::into_response)?;
-    let credential = match instance_id {
-        Some(instance_id) => compute
-            .databases
-            .mail_account_credential(instance_id, &address)
-            .await
-            .map_err(|cause| {
-                internal_error_caused_by("cannot look up a mail account", cause).into_response()
-            })?
-            .map(|credential| (instance_id, credential)),
-        None => None,
-    };
-    let verified = verify_jmap_password(compute, credential.as_ref(), password).await?;
-    match credential {
-        Some((instance_id, credential)) if verified => Ok(SignedIn {
-            instance_id,
-            mail_account_id: credential.id,
-            address,
-        }),
-        Some(_) | None => {
-            tracing::info!(
-                event = "jmap.sign_in_failed",
-                domain = address.domain(),
-                "JMAP sign-in failed"
-            );
-            Err(unauthorized())
-        }
-    }
-}
-
-async fn verify_jmap_password(
-    compute: &Compute,
-    credential: Option<&(InstanceId, MailAccountCredential)>,
-    password: SecretString,
-) -> Result<bool, Response> {
-    let hash = credential.map_or_else(
-        || compute.stand_in_password_hash.clone(),
-        |(_, credential)| credential.password_hash.clone(),
-    );
-    // Re-read the credential on every request: deletion, replacement, and password
-    // changes must take effect even while a successful verification is cached.
-    let fingerprint = credential.map(|(instance_id, credential)| {
-        let mail_account_key = format!("{instance_id}:{}", credential.id);
-        compute
-            .credential_cache
-            .fingerprint(&mail_account_key, &hash, password.expose_secret())
-    });
-    if fingerprint
-        .as_ref()
-        .is_some_and(|fingerprint| compute.credential_cache.contains(fingerprint))
     {
-        return Ok(true);
+        SignIn::SignedIn(signed_in) => Ok(signed_in),
+        SignIn::Refused => Err(unauthorized()),
+        SignIn::NotChecked => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
-    let verified = tokio::task::spawn_blocking(move || verify_password(&password, &hash))
-        .await
-        .map_err(|cause| {
-            internal_error_caused_by("mail credential check failed", cause).into_response()
-        })?;
-    if verified && let Some(fingerprint) = fingerprint {
-        compute.credential_cache.insert(fingerprint);
-    }
-    Ok(verified)
 }
 
-/// Checks a password against a stored Argon2id hash; a malformed hash never matches.
-fn verify_password(password: &SecretString, hash: &str) -> bool {
-    PasswordHash::new(hash).is_ok_and(|hash| {
-        Argon2::default()
-            .verify_password(password.expose_secret().as_bytes(), &hash)
-            .is_ok()
-    })
-}
-
-/// Reads `Basic` credentials (RFC 7617): a mail account address and its password.
-fn basic_credentials(headers: &HeaderMap) -> Option<(EmailAddress, SecretString)> {
+/// Reads `Basic` credentials (RFC 7617): the username as the client sent it, and the password.
+fn basic_credentials(headers: &HeaderMap) -> Option<(String, SecretString)> {
     let value = headers.get(MAIL_AUTHORIZATION_HEADER)?.to_str().ok()?;
     let (scheme, encoded) = value.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
@@ -545,8 +468,7 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(EmailAddress, SecretString)
         .ok()?;
     let decoded = String::from_utf8(decoded).ok()?;
     let (username, password) = decoded.split_once(':')?;
-    let address = username.parse().ok()?;
-    Some((address, SecretString::from(password.to_owned())))
+    Some((username.to_owned(), SecretString::from(password.to_owned())))
 }
 
 fn over_quota(scope: StorageQuotaScope) -> SetError {
@@ -564,35 +486,25 @@ mod tests {
         http::{HeaderMap, HeaderValue, StatusCode, header},
         response::Response,
     };
-    use haku_contract::MAIL_AUTHORIZATION_HEADER;
+    use base64::Engine as _;
+    use haku_contract::{JMAP_ORIGIN_HEADER, MAIL_AUTHORIZATION_HEADER};
     use haku_core::email_address::EmailAddress;
     use haku_id::InstanceId;
     use haku_storage::{InstanceDatabases, MessageStorage};
-    use secrecy::{ExposeSecret, SecretString};
     use serde_json::Value;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{broadcast, mpsc, oneshot};
 
     use super::{
-        ConcurrencyLimits, LIMITS, SignedIn, api_for, attachment_disposition, basic_credentials,
-        upload, verify_password,
+        ConcurrencyLimits, LIMITS, SignedIn, api_for, attachment_disposition, session, upload,
     };
-    use crate::{Compute, MAIL_PASSWORD_SALT_LENGTH, hash_password};
-
-    #[test]
-    fn password_matches_only_its_own_hash() -> anyhow::Result<()> {
-        let hash = hash_password(
-            &SecretString::from("synthetic credential"),
-            &[3; MAIL_PASSWORD_SALT_LENGTH],
-        )?;
-        assert!(verify_password(
-            &SecretString::from("synthetic credential"),
-            &hash
-        ));
-        assert!(!verify_password(&SecretString::from("other"), &hash));
-        assert!(!verify_password(&SecretString::from("x"), "not a hash"));
-        Ok(())
-    }
+    use crate::{
+        Compute,
+        sign_in::tests::{
+            Logs, PASSWORD, add_mail_account, hash, sign_in_compute, unreachable_registry,
+            unrouted_compute,
+        },
+    };
 
     type BodySender = mpsc::Sender<io::Result<Bytes>>;
 
@@ -624,8 +536,8 @@ mod tests {
                 sending_limits: haku_storage::SendingLimits::default(),
                 submission_retention: crate::config::DEFAULT_SUBMISSION_RETENTION,
                 outbox: crate::outbox::OutboxPublisher::default(),
-                credential_cache: crate::jmap::CredentialCache::new(
-                    &[0; crate::jmap::CREDENTIAL_CACHE_KEY_LENGTH],
+                credential_cache: crate::sign_in::CredentialCache::new(
+                    &[0; crate::sign_in::CREDENTIAL_CACHE_KEY_LENGTH],
                 ),
                 routing_revision: tokio::sync::watch::channel(uuid::Uuid::nil()).0,
                 storage_quotas: crate::storage_quotas::StorageQuotaLookup::in_memory(),
@@ -674,12 +586,6 @@ mod tests {
             mail_account_id: credential.id,
             address,
         })
-    }
-
-    fn headers(value: &'static str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(MAIL_AUTHORIZATION_HEADER, HeaderValue::from_static(value));
-        headers
     }
 
     fn json_headers() -> HeaderMap {
@@ -802,16 +708,106 @@ mod tests {
         assert_eq!(body["limit"], expected_limit);
     }
 
-    #[test]
-    fn basic_credentials_split_at_the_first_colon() {
+    /// Asks for the session, with an `Authorization` value unless it is empty.
+    async fn session_response(compute: Compute, authorization: &str) -> anyhow::Result<Response> {
+        let mut headers = HeaderMap::new();
+        if !authorization.is_empty() {
+            headers.insert(MAIL_AUTHORIZATION_HEADER, authorization.parse()?);
+        }
+        headers.insert(
+            JMAP_ORIGIN_HEADER,
+            HeaderValue::from_static("https://mail.example.test"),
+        );
+        Ok(unwrap_response(
+            session(State(Arc::new(compute)), headers).await,
+        ))
+    }
+
+    fn basic(username: &str, password: &str) -> String {
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+        format!("Basic {encoded}")
+    }
+
+    fn assert_challenged(response: &Response) {
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(header::WWW_AUTHENTICATE),
+            Some(&HeaderValue::from_static(
+                r#"Basic realm="Haku", charset="UTF-8""#
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_right_password_opens_the_session() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let response = session_response(compute, &basic("ada@example.test", PASSWORD)).await?;
+        let (status, _, body) = read_json_response(Ok(response)).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["username"], "ada@example.test");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_password_may_contain_a_colon() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        add_mail_account(&compute, "someone@example.test", &hash("pa:ss")?).await?;
         // "someone@example.test:pa:ss"
-        let credentials = basic_credentials(&headers("Basic c29tZW9uZUBleGFtcGxlLnRlc3Q6cGE6c3M="));
-        let (address, password) = credentials.expect("the credentials are well formed");
-        assert_eq!(address.as_str(), "someone@example.test");
-        assert_eq!(password.expose_secret(), "pa:ss");
-        assert!(basic_credentials(&headers("Bearer abc")).is_none());
-        assert!(basic_credentials(&headers("Basic !!!")).is_none());
-        assert!(basic_credentials(&HeaderMap::new()).is_none());
+        let authorization = "Basic c29tZW9uZUBleGFtcGxlLnRlc3Q6cGE6c3M=";
+        let response = session_response(compute, authorization).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_a_challenge_logged_as_a_jmap_sign_in() -> anyhow::Result<()> {
+        let Some((_directory, compute)) = sign_in_compute().await? else {
+            return Ok(());
+        };
+        let logs = Logs::capture()?;
+        let response = session_response(compute, &basic("ada@example.test", "wrong")).await?;
+        assert_challenged(&response);
+        let lines = logs.lines()?;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["event"], "mail_account.sign_in_failed");
+        assert_eq!(lines[0]["caller"], "jmap");
+        assert_eq!(lines[0]["domain"], "example.test");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_a_server_error_without_a_challenge() -> anyhow::Result<()> {
+        let (_directory, mut compute) = unrouted_compute().await?;
+        compute.registry = unreachable_registry()?;
+        let response = session_response(compute, &basic("ada@example.test", PASSWORD)).await?;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_readable_credentials_cost_a_check() -> anyhow::Result<()> {
+        // A stand-in hash that cannot be read turns every check against it into a server error.
+        for (authorization, status) in [
+            (
+                basic("not an address", PASSWORD),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            ("Basic !!!".to_owned(), StatusCode::UNAUTHORIZED),
+            ("Bearer abc".to_owned(), StatusCode::UNAUTHORIZED),
+            (String::new(), StatusCode::UNAUTHORIZED),
+        ] {
+            let (_directory, mut compute) = unrouted_compute().await?;
+            compute.stand_in_password_hash = "not a hash".to_owned();
+            let response = session_response(compute, &authorization).await?;
+            assert_eq!(response.status(), status, "{authorization}");
+        }
+        Ok(())
     }
 
     #[test]
