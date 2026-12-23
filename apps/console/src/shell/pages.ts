@@ -1,5 +1,6 @@
 /** Which pages the sidebar has, and which of them is open. */
-import { useMatchRoute } from "@tanstack/react-router";
+import type { Instance } from "@haku/sdk/management";
+import { useMatchRoute, useNavigate } from "@tanstack/react-router";
 
 /** The pages in the sidebar, in its order. Each shows the resources of the chosen Instance. */
 export const pages = [
@@ -12,4 +13,14 @@ export const pages = [
 export function useOpenPage() {
   const matchRoute = useMatchRoute();
   return pages.find(({ to }) => matchRoute({ to, fuzzy: true }) !== false);
+}
+
+/** Shows another Instance on the page that is open, or on the first one. */
+export function useShowInstance() {
+  const navigate = useNavigate();
+  const { to } = useOpenPage() ?? pages[0];
+  return ({ id, organizationId }: Instance) => {
+    // Not awaited: the router itself shows a page that fails to open.
+    void navigate({ to, params: { organizationId, instanceId: id } });
+  };
 }

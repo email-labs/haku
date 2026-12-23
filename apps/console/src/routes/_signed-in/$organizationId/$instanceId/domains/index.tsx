@@ -22,18 +22,28 @@ import {
   useMakePrimary,
 } from "../../../../../queries";
 import { useAddDomainDialog } from "../../../../../shell/add-domain";
+import { usePageAction } from "../../../../../shell/page-actions";
 
 export const Route = createFileRoute("/_signed-in/$organizationId/$instanceId/domains/")({
   head: () => ({ meta: [{ title: "Domains | Haku console" }] }),
-  component: DomainsPage,
+  component: function DomainsPage() {
+    const { instanceId } = Route.useParams();
+    // Another Instance starts without the dialog and the change of this one.
+    return <Domains key={instanceId} />;
+  },
 });
 
 /** The chosen Instance's Domains, with the linked ones beneath the Primary Domain. */
-function DomainsPage() {
+function Domains() {
   const { instanceId } = Route.useParams();
   const domains = useQuery(domainsQuery(instanceId));
   const addDomain = useAddDomainDialog();
   const primary = domains.data?.find(({ isPrimary }) => isPrimary);
+  const [linking, setLinking] = useState(false);
+  usePageAction("Link domain", {
+    start: primary && (() => setLinking(true)),
+    loading: domains.fetchStatus === "fetching",
+  });
   return (
     <>
       <PageHeading
@@ -42,7 +52,7 @@ function DomainsPage() {
         detail={<Text variant="caption">Each with the DNS records it needs.</Text>}
         actions={
           <>
-            {primary && <LinkDomain key={instanceId} primary={primary} />}
+            {primary && <LinkDomain primary={primary} open={linking} onOpenChange={setLinking} />}
             <Button onClick={addDomain.open}>
               <Glyph name="plus" data-icon="inline-start" />
               Add a domain
@@ -53,8 +63,7 @@ function DomainsPage() {
       {domains.data === undefined ? (
         <QueryState query={domains} />
       ) : (
-        // Another Instance starts with no change of its own.
-        <DomainList key={instanceId} instanceId={instanceId} domains={domains.data} />
+        <DomainList instanceId={instanceId} domains={domains.data} />
       )}
     </>
   );
@@ -95,19 +104,26 @@ function DomainList({
 }
 
 /** Links another Domain to the chosen Instance, which the console names by its Primary Domain. */
-function LinkDomain({ primary }: { readonly primary: Domain }) {
+function LinkDomain({
+  primary,
+  open,
+  onOpenChange,
+}: {
+  readonly primary: Domain;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
   const { organizationId } = Route.useParams();
-  const [open, setOpen] = useState(false);
   const navigate = Route.useNavigate();
   const mutation = useLinkDomain(primary.instanceId);
   return (
     <>
-      <Button variant="outline" onClick={() => setOpen(true)}>
+      <Button variant="outline" onClick={() => onOpenChange(true)}>
         Link domain
       </Button>
       <DomainDialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={onOpenChange}
         title="Link domain"
         description={`It will share storage with ${primary.name}, and the mail accounts of both are managed together. To create a separate environment, add a domain instead.`}
         mutation={mutation}

@@ -23,6 +23,7 @@ import { QueryState, RefreshState } from "../../../../components/query-state";
 import type { NewPassword } from "../../../../mail-accounts";
 import { mailHostnameOf } from "../../../../mail-hostname";
 import { domainsQuery } from "../../../../queries";
+import { usePageAction } from "../../../../shell/page-actions";
 
 export const Route = createFileRoute("/_signed-in/$organizationId/$instanceId/mail-accounts")({
   head: () => ({ meta: [{ title: "Mail accounts | Haku console" }] }),
@@ -53,16 +54,15 @@ function MailAccounts() {
 
   const admitted = domains.data?.filter(({ status }) => status === "admitted") ?? [];
   const initialDomain = admitted.find(({ isPrimary }) => isPrimary) ?? admitted[0];
-  const createButton = initialDomain && (
-    <Button
-      onClick={() => {
-        rowMenu.current = null;
-        setDialog({ kind: "create" });
-      }}
-    >
-      Create mail account
-    </Button>
-  );
+  const openForm = () => {
+    rowMenu.current = null;
+    setDialog({ kind: "create" });
+  };
+  const createButton = initialDomain && <Button onClick={openForm}>Create mail account</Button>;
+  usePageAction("Create mail account", {
+    start: initialDomain && openForm,
+    loading: domains.fetchStatus === "fetching",
+  });
   const showPassword = (title: string, newPassword: NewPassword) =>
     setDialog({ kind: "password", title, newPassword });
   return (

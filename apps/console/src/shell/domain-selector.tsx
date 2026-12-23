@@ -15,17 +15,11 @@ import { useSidebar } from "@haku/ui/components/sidebar";
 import { StatusGlyph } from "@haku/ui/components/status-glyph";
 import { Text } from "@haku/ui/components/text";
 import { cn } from "@haku/ui/lib/utils";
-import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
 import { useAddDomainDialog } from "./add-domain";
-import { pages, useOpenPage } from "./pages";
-
-const nameOf = ({ primaryDomain }: Instance) => primaryDomain.name;
-
-/** What the selector says about an Instance beside its name, if anything needs attention. */
-const attentionOf = ({ primaryDomain }: Instance) =>
-  primaryDomain.status === "pending" ? "Not verified yet" : undefined;
+import { InstanceName, attentionOf, nameOf } from "./instance-name";
+import { useShowInstance } from "./pages";
 
 /**
  * Lists `instances` with `chosen` marked. Another choice opens the same page for that one. It ends
@@ -41,9 +35,8 @@ export function DomainSelector({
   readonly className?: string;
 }) {
   const row = useRef<HTMLButtonElement>(null);
-  const navigate = useNavigate();
+  const showInstance = useShowInstance();
   const { setOpenMobile } = useSidebar();
-  const { to } = useOpenPage() ?? pages[0];
   const attention = attentionOf(chosen);
   const [listed, setListed] = useState(false);
   const addDomain = useAddDomainDialog();
@@ -53,11 +46,7 @@ export function DomainSelector({
       return;
     }
     setOpenMobile(false);
-    // Not awaited: the router itself shows a page that fails to open.
-    void navigate({
-      to,
-      params: { organizationId: instance.organizationId, instanceId: instance.id },
-    });
+    showInstance(instance);
   };
 
   return (
@@ -95,13 +84,7 @@ export function DomainSelector({
         <ComboboxList>
           {(instance: Instance) => (
             <ComboboxItem key={instance.id} value={instance}>
-              <span className="min-w-0 flex-1 truncate">{nameOf(instance)}</span>
-              {attentionOf(instance) !== undefined && (
-                <>
-                  <StatusGlyph state="warning" />
-                  <span className="sr-only">{attentionOf(instance)}</span>
-                </>
-              )}
+              <InstanceName instance={instance} className="min-w-0 flex-1 truncate" />
             </ComboboxItem>
           )}
         </ComboboxList>
