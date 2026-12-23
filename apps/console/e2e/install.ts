@@ -176,25 +176,36 @@ export async function emailsTo(address: string) {
 }
 
 /**
- * Delivers a message to a Mail Account over SMTP and returns it as IMAP gives it back, with the
- * connection settings that the console shows. The password goes over standard input: a failure
- * prints the command.
+ * Runs the mail client in the Compose network and returns what it prints. What it is asked goes over
+ * standard input: a failure prints the command, and there is a password in it.
  */
-export async function receiveMail(mail: {
-  readonly address: string;
-  readonly password: string;
-  readonly subject: string;
-}) {
+async function askMailClient(asked: Record<string, string>) {
   const client = spawn(
     "docker",
     ["compose", "exec", "--no-TTY", "smtp-receiver", "python", "/test-console-mail.py"],
     { cwd: repository, stdio: ["pipe", "pipe", "inherit"] },
   );
-  client.stdin.end(JSON.stringify(mail));
+  client.stdin.end(JSON.stringify(asked));
   const [output, [status]] = await Promise.all([text(client.stdout), once(client, "close")]);
   expect(status, "exit status of the mail client").toBe(0);
   return output;
 }
+
+/**
+ * Delivers a message to a Mail Account over SMTP and returns it as IMAP gives it back, with the
+ * connection settings that the console shows.
+ */
+export const receiveMail = (mail: {
+  readonly address: string;
+  readonly password: string;
+  readonly subject: string;
+}) => askMailClient(mail);
+
+/** Whether IMAP accepts a password for an address. */
+export const signsInToMail = async (login: {
+  readonly address: string;
+  readonly password: string;
+}) => (await askMailClient(login)).trim() === "accepted";
 
 /** The heading of the page the console opens on, beside the sidebar. */
 export const home = (page: Page) => page.getByRole("heading", { name: "Mail accounts", level: 1 });

@@ -11,19 +11,9 @@ import {
 } from "@haku/ui/components/dialog";
 import { Text } from "@haku/ui/components/text";
 import { useBlocker } from "@tanstack/react-router";
-import type { RefObject } from "react";
+import type { ComponentProps } from "react";
 
-/**
- * A generated password with what a mail app needs beside it. Keep it only in the state of the
- * component that opens the dialog. A mutation must not return it, because the mutation cache keeps
- * what a mutation returns.
- */
-export type NewPassword = {
-  readonly address: string;
-  readonly password: string;
-  /** The server's name, which the Domain's MX record has. */
-  readonly hostname: string | undefined;
-};
+import type { NewPassword } from "../mail-accounts";
 
 /** The standard ports, which Haku listens on. */
 const connections = [
@@ -38,13 +28,13 @@ const connections = [
  */
 export function PasswordDialog({
   title,
-  created: { address, password, hostname },
+  newPassword: { address, password, hostname },
   finalFocus,
   onDone,
 }: {
   readonly title: string;
-  readonly created: NewPassword;
-  readonly finalFocus: RefObject<HTMLElement | null>;
+  readonly newPassword: NewPassword;
+  readonly finalFocus: ComponentProps<typeof DialogContent>["finalFocus"];
   readonly onDone: () => void;
 }) {
   // Back would leave the page with the password. Before a reload, the browser asks.

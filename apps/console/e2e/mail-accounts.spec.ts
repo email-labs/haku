@@ -10,6 +10,7 @@ import {
   publish,
   receiveMail,
   signInAs,
+  signsInToMail,
   test,
 } from "./install";
 
@@ -165,6 +166,89 @@ test("a Mail Account is created and receives mail", async ({ page, context }) =>
   await publish({ "_haku.example.test.": [[ownership]], "example.test.": ["mx.example.test."] });
 });
 
+const menu = (page: Page, address: string) =>
+  page.getByRole("button", { name: `Actions: ${address}` });
+const confirmation = (page: Page, name: string) => page.getByRole("alertdialog", { name });
+const searchField = (page: Page) => page.getByRole("searchbox", { name: "Search by address" });
+
+/** Copies the password that a dialog shows, and closes it. */
+async function copyPassword(page: Page, title: string) {
+  const dialog = page.getByRole("dialog", { name: title });
+  await dialog.getByRole("button", { name: "Copy password" }).click();
+  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  const password = await page.evaluate(() => navigator.clipboard.readText());
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
+  return password;
+}
+
+test("a Mail Account is found, gets a new password and is deleted", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const address = "grace@example.test";
+  await signInAs(page, administrator.email);
+  await opener(page).click();
+  await field(page).fill("grace");
+  await submit(page);
+  const first = await copyPassword(page, "Mail account created");
+  expect(await signsInToMail({ address, password: first }), "the first password works").toBe(true);
+
+  await test.step("a search finds it by the start of its address", async () => {
+    await searchField(page).fill("gra");
+    await expect(page.getByRole("row", { name: "@example.test" })).toHaveText([/^grace@/]);
+    await expectAccessible(page);
+    await searchField(page).fill("race");
+    await expect(page.getByText("No address starts with “race”")).toBeVisible();
+    await expect(row(page, address)).toBeHidden();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect(searchField(page)).toBeFocused();
+    await expect(row(page, address)).toBeVisible();
+  });
+
+  await test.step("a reset replaces its password", async () => {
+    await menu(page, address).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Reset password", "Delete mail account"]);
+    await expectAccessible(page);
+    await page.getByRole("menuitem", { name: "Reset password" }).click();
+    const dialog = confirmation(page, "Reset this password?");
+    await expect(dialog).toContainText(address);
+    await expectAccessible(page);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(menu(page, address)).toBeFocused();
+    expect(await signsInToMail({ address, password: first }), "nothing was reset").toBe(true);
+
+    await menu(page, address).click();
+    await page.getByRole("menuitem", { name: "Reset password" }).click();
+    await dialog.getByRole("button", { name: "Reset password" }).click();
+    const shown = page.getByRole("dialog", { name: "Password reset" });
+    await expect(shown.getByRole("textbox", { name: "Address" })).toHaveValue(address);
+    await expect(shown.getByRole("textbox", { name: "Server" })).toHaveValue("mx.example.test");
+    await expectAccessible(page);
+    const second = await copyPassword(page, "Password reset");
+    await expect(menu(page, address)).toBeFocused();
+    expect(await signsInToMail({ address, password: second }), "the new one works").toBe(true);
+    expect(await signsInToMail({ address, password: first }), "the old one works").toBe(false);
+
+    await test.step("and deleting it ends its access", async () => {
+      await menu(page, address).click();
+      await page.getByRole("menuitem", { name: "Delete mail account" }).click();
+      const warning = confirmation(page, "Delete this mail account?");
+      await expect(warning).toContainText(`${address} is deleted with all its mail`);
+      await expectAccessible(page);
+      await warning.getByRole("button", { name: "Delete mail account" }).click();
+      await expect(warning).toBeHidden();
+      await expect(row(page, address)).toBeHidden();
+      await expect(opener(page)).toBeFocused();
+      expect(await signsInToMail({ address, password: second }), "it still works").toBe(false);
+      await page.reload();
+      await expect(home(page)).toBeVisible();
+      await expect(searchField(page)).toBeVisible();
+      await expect(row(page, address)).toBeHidden();
+    });
+  });
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true });
 
@@ -183,6 +267,26 @@ test.describe("on a phone", () => {
     await expectAccessible(page);
     await created(page).getByRole("button", { name: "Done" }).click();
     await expect(row(page, address)).toContainText("0 GB of 10 GB");
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+
+    await menu(page, address).click();
+    await expect(page.getByRole("menuitem", { name: "Reset password" })).toBeInViewport();
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    await page.getByRole("menuitem", { name: "Reset password" }).click();
+    await expect(confirmation(page, "Reset this password?")).toBeInViewport({ ratio: 1 });
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await menu(page, address).click();
+    await page.getByRole("menuitem", { name: "Delete mail account" }).click();
+    await expect(confirmation(page, "Delete this mail account?")).toBeInViewport({ ratio: 1 });
+    await expectNoSidewaysScroll(page);
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await searchField(page).fill(`${address}-is-nobody`);
+    await expect(page.getByText("No address starts with")).toBeVisible();
     await expectNoSidewaysScroll(page);
     await expectAccessible(page);
   });

@@ -1,20 +1,28 @@
 /** The Mail accounts page, which an Instance opens on. */
 import type { Domain, MailAccount } from "@haku/sdk/management";
 import { Button, buttonVariants } from "@haku/ui/components/button";
-import { Ledger, LedgerCell, LedgerHeader, LedgerRow } from "@haku/ui/components/ledger";
-import { ProgressBar } from "@haku/ui/components/progress-bar";
 import { Text } from "@haku/ui/components/text";
 import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { type RefObject, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
+import {
+  DeleteMailAccountDialog,
+  ResetPasswordDialog,
+} from "../../../../components/confirm-mail-account-change";
 import { CreateMailAccountDialog } from "../../../../components/create-mail-account";
 import { EmptyPage } from "../../../../components/empty-page";
+import {
+  MailAccountTable,
+  type RowAction,
+  useMailAccountTable,
+} from "../../../../components/mail-account-table";
 import { PageHeading } from "../../../../components/page-heading";
-import { type NewPassword, PasswordDialog } from "../../../../components/password-dialog";
+import { PasswordDialog } from "../../../../components/password-dialog";
 import { QueryState, RefreshState } from "../../../../components/query-state";
-import { gigabytesText, shareOf } from "../../../../gigabytes";
-import { domainsQuery, mailAccountsQuery } from "../../../../queries";
+import type { NewPassword } from "../../../../mail-accounts";
+import { mailHostnameOf } from "../../../../mail-hostname";
+import { domainsQuery } from "../../../../queries";
 
 export const Route = createFileRoute("/_signed-in/$organizationId/$instanceId/mail-accounts")({
   head: () => ({ meta: [{ title: "Mail accounts | Haku console" }] }),
@@ -25,40 +33,61 @@ export const Route = createFileRoute("/_signed-in/$organizationId/$instanceId/ma
   },
 });
 
-/** Whether the form is open, or the password of the Mail Account it created. */
-type OpenDialog = "form" | NewPassword | undefined;
+type OpenDialog =
+  | { readonly kind: "create" }
+  | { readonly kind: "password"; readonly title: string; readonly newPassword: NewPassword }
+  | { readonly kind: RowAction; readonly mailAccount: MailAccount };
 
-/** The chosen Instance's Mail Accounts, and creating one. */
+/** The chosen Instance's Mail Accounts, with creating them and changing each. */
 function MailAccounts() {
   const { instanceId } = Route.useParams();
   const domains = useQuery(domainsQuery(instanceId));
-  const mailAccounts = useQuery(mailAccountsQuery(instanceId));
+  const table = useMailAccountTable(instanceId);
   const [dialog, setDialog] = useState<OpenDialog>();
-  // The button moves to the header once there is a Mail Account, and has the focus there too.
-  const opener = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const rowMenu = useRef<HTMLElement>(null);
   const close = () => setDialog(undefined);
+  // Without a row to go back to, the first control of the page: the button that creates one. It moves
+  // between the header and the empty page, so it is only looked up once the dialog has closed.
+  const finalFocus = () => (rowMenu.current?.isConnected ? rowMenu.current : content.current);
 
   const admitted = domains.data?.filter(({ status }) => status === "admitted") ?? [];
   const initialDomain = admitted.find(({ isPrimary }) => isPrimary) ?? admitted[0];
   const createButton = initialDomain && (
-    <CreateButton ref={opener} onClick={() => setDialog("form")} />
+    <Button
+      onClick={() => {
+        rowMenu.current = null;
+        setDialog({ kind: "create" });
+      }}
+    >
+      Create mail account
+    </Button>
   );
-  const missing = domains.data === undefined ? domains : mailAccounts;
+  const showPassword = (title: string, newPassword: NewPassword) =>
+    setDialog({ kind: "password", title, newPassword });
   return (
-    <>
+    <div ref={content} className="contents">
       <PageHeading
         icon="mail"
         title="Mail accounts"
         detail={<Text variant="caption">Each with the storage it uses.</Text>}
-        actions={mailAccounts.data?.length ? createButton : undefined}
+        actions={table.isShown ? createButton : undefined}
       />
-      {domains.data !== undefined && mailAccounts.data !== undefined && (
-        <RefreshState queries={[domains, mailAccounts]} />
+      {domains.data !== undefined && (
+        <RefreshState queries={table.page.data === undefined ? [domains] : [domains, table.page]} />
       )}
-      {domains.data === undefined || mailAccounts.data === undefined ? (
-        <QueryState query={missing} />
-      ) : mailAccounts.data.length > 0 ? (
-        <MailAccountList mailAccounts={mailAccounts.data} />
+      {domains.data === undefined ? (
+        <QueryState query={domains} />
+      ) : table.isShown ? (
+        <MailAccountTable
+          table={table}
+          onAction={(kind, mailAccount, menu) => {
+            rowMenu.current = menu;
+            setDialog({ kind, mailAccount });
+          }}
+        />
+      ) : table.page.data === undefined ? (
+        <QueryState query={table.page} />
       ) : createButton ? (
         <EmptyPage
           title="No mail accounts yet"
@@ -68,39 +97,53 @@ function MailAccounts() {
       ) : (
         <VerifyFirst domains={domains.data} />
       )}
-      {dialog === "form" && initialDomain && (
+      {dialog?.kind === "create" && initialDomain && (
         <CreateMailAccountDialog
           instanceId={instanceId}
           domains={admitted}
           initialDomain={initialDomain}
-          finalFocus={opener}
+          finalFocus={finalFocus}
           onCancel={close}
-          onCreated={setDialog}
+          onCreated={(newPassword, created) => {
+            table.keepInSight(created);
+            showPassword("Mail account created", newPassword);
+          }}
         />
       )}
-      {typeof dialog === "object" && (
+      {dialog?.kind === "reset" && (
+        <ResetPasswordDialog
+          mailAccount={dialog.mailAccount}
+          finalFocus={finalFocus}
+          onClose={close}
+          onReset={(password) => {
+            const { address } = dialog.mailAccount;
+            const domain = domains.data?.find(({ name }) => address.endsWith(`@${name}`));
+            const hostname = domain && mailHostnameOf(domain);
+            showPassword("Password reset", { address, password, hostname });
+          }}
+        />
+      )}
+      {dialog?.kind === "delete" && (
+        <DeleteMailAccountDialog
+          mailAccount={dialog.mailAccount}
+          finalFocus={finalFocus}
+          onClose={close}
+          onDeleted={() => {
+            // Its row goes too, now or in a moment.
+            rowMenu.current = null;
+            close();
+          }}
+        />
+      )}
+      {dialog?.kind === "password" && (
         <PasswordDialog
-          title="Mail account created"
-          created={dialog}
-          finalFocus={opener}
+          title={dialog.title}
+          newPassword={dialog.newPassword}
+          finalFocus={finalFocus}
           onDone={close}
         />
       )}
-    </>
-  );
-}
-
-function CreateButton({
-  ref,
-  onClick,
-}: {
-  readonly ref: RefObject<HTMLButtonElement | null>;
-  readonly onClick: () => void;
-}) {
-  return (
-    <Button ref={ref} onClick={onClick}>
-      Create mail account
-    </Button>
+    </div>
   );
 }
 
@@ -124,65 +167,5 @@ function VerifyFirst({ domains }: { readonly domains: readonly Domain[] }) {
         }
       />
     )
-  );
-}
-
-function MailAccountList({ mailAccounts }: { readonly mailAccounts: readonly MailAccount[] }) {
-  return (
-    <Ledger aria-label="Mail accounts" columns="1fr 14rem" narrowColumns="1fr">
-      <LedgerHeader>
-        <span>Address</span>
-        <span>Storage</span>
-      </LedgerHeader>
-      {mailAccounts.map(({ id, address, storageQuota }) => (
-        <LedgerRow key={id}>
-          <LedgerCell className="whitespace-normal">
-            <Text tone="foreground" size="sm" className="wrap-anywhere">
-              {address}
-            </Text>
-            <div className="ledger-narrow-only">
-              <div className="pt-1">
-                <StorageUse storageQuota={storageQuota} />
-              </div>
-            </div>
-          </LedgerCell>
-          <LedgerCell className="ledger-wide-only">
-            <StorageUse storageQuota={storageQuota} />
-          </LedgerCell>
-        </LedgerRow>
-      ))}
-    </Ledger>
-  );
-}
-
-/** How full a Mail Account may be before its bar warns. */
-const nearlyFull = 0.9;
-
-/** The storage that a Mail Account uses against its limit. */
-function StorageUse({ storageQuota }: Pick<MailAccount, "storageQuota">) {
-  const { usageBytes, effectiveLimitBytes: limit } = storageQuota;
-  const used = gigabytesText(usageBytes);
-  if (limit === null) {
-    return (
-      <Text variant="caption" numeric>
-        {used}, no limit
-      </Text>
-    );
-  }
-  const share = shareOf(usageBytes, limit);
-  return (
-    <div className="flex flex-col gap-1">
-      <Text variant="caption" numeric>
-        {used} of {gigabytesText(limit)}
-      </Text>
-      {/* The line above says the same. */}
-      <ProgressBar
-        aria-hidden
-        label="Storage"
-        hideLabel
-        value={share * 100}
-        color={share >= nearlyFull ? "var(--warning)" : "ink"}
-      />
-    </div>
   );
 }
