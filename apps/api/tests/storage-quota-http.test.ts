@@ -19,10 +19,34 @@ import { insertInstance } from "./fixtures";
 const address = "box+test@example.test";
 const busyAddress = "busy@example.test";
 const garbledAddress = "garbled@example.test";
-const computeRequest = Schema.Struct({ address: Schema.optionalKey(Schema.String) });
+const computeRequest = Schema.Struct({
+  instance_id: InstanceId.schema,
+  address: Schema.optionalKey(Schema.String),
+});
+const usagePauses = new Map<InstanceId, () => Promise<void>>();
+
+/** Holds the next usage reads of an Instance in Compute until `resume` is called. */
+function pauseUsageRead(instanceId: InstanceId) {
+  const reached = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
+  usagePauses.set(instanceId, () => {
+    reached.resolve();
+    return resumed.promise;
+  });
+  return {
+    reached: reached.promise,
+    resume: () => {
+      usagePauses.delete(instanceId);
+      resumed.resolve();
+    },
+  };
+}
+
 const compute = startCompute({
-  "/internal/storage-usage": (request) => {
-    const { address: requested } = Schema.decodeUnknownSync(computeRequest)(request);
+  "/internal/storage-usage": async (request) => {
+    const { instance_id: instanceId, address: requested } =
+      Schema.decodeUnknownSync(computeRequest)(request);
+    await usagePauses.get(instanceId)?.();
     switch (requested) {
       case undefined:
       case address:
@@ -99,6 +123,10 @@ async function expectProblem(response: Response, status: number, problem: object
 
 const problemType = (name: string) => `https://haku.example/problems/${name}`;
 const notFound = { type: problemType("not-found"), title: "The resource was not found" };
+const billingManaged = {
+  type: problemType("billing-managed"),
+  title: "The billing plan manages this Instance storage limit",
+};
 const unauthorized = {
   type: problemType("unauthorized"),
   title: "The credentials are missing or were not accepted",
@@ -220,10 +248,7 @@ test("quota operations refuse with the problem that names the reason", async () 
       owner.fullKey,
     ),
     403,
-    {
-      type: problemType("billing-managed"),
-      title: "The billing plan manages this Instance storage limit",
-    },
+    billingManaged,
   );
   await expectProblem(await api.request({ path: mailPath(busyAccount) }, owner.fullKey), 503, {
     type: problemType("unavailable"),
@@ -324,20 +349,44 @@ test("every response has its own Request ID, including the OpenAPI document", as
   expect(new Set(ids).size).toBe(3);
 });
 
+const billingRequest = (payload: object, token = billingSecret) =>
+  api.request(
+    { path: "/v1/billing/storage-quotas", payload },
+    { authorization: `Bearer ${Redacted.value(token)}` },
+  );
+
 test("the billing API refuses with the same problems and keeps its own secret", async () => {
-  const release = (token: Redacted.Redacted<string>) =>
-    api.handler(
-      new Request("http://localhost/v1/billing/storage-quotas", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${Redacted.value(token)}`,
-        },
-        body: JSON.stringify({ action: "releasePlanLimit", instanceId: InstanceId.make() }),
-      }),
+  const release = { action: "releasePlanLimit", instanceId: InstanceId.make() };
+  await expectProblem(await billingRequest(release, deploymentSecret), 401, unauthorized);
+  await expectProblem(await billingRequest(release), 404, notFound);
+});
+
+test("a plan applied while a User update reads usage refuses the whole update", async () => {
+  const owner = await api.createUser();
+  const instanceId = await createInstance(owner);
+  const path = instancePath(instanceId);
+  const usage = pauseUsageRead(instanceId);
+  const update = api.request(
+    { path, method: "PATCH", payload: { limitBytes: "9000", mailAccountDefaultBytes: "1000" } },
+    owner.fullKey,
+  );
+  try {
+    await usage.reached;
+    await expectResponse(
+      await billingRequest({ action: "setPlanLimit", instanceId, limitBytes: "5000" }),
+      200,
+      { updated: true },
     );
-  await expectProblem(await release(deploymentSecret), 401, unauthorized);
-  await expectProblem(await release(billingSecret), 404, notFound);
+  } finally {
+    usage.resume();
+  }
+  await expectProblem(await update, 403, billingManaged);
+  await expectResponse(await api.request({ path }, owner.fullKey), 200, {
+    limitBytes: "5000",
+    mailAccountDefaultBytes: null,
+    usageBytes: "17",
+    billingManaged: true,
+  });
 });
 
 test("the Server Command reads and updates quotas with the management listener down", async () => {
