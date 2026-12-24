@@ -3,11 +3,7 @@
 import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import { NotFound } from "@haku/contract/problems";
 import { managementApi } from "@haku/contract/management-api";
-import {
-  BillingManaged,
-  instanceStorageQuotaUpdate,
-  storageBytes,
-} from "@haku/contract/storage-quotas";
+import { type instanceStorageQuotaUpdate, storageBytes } from "@haku/contract/storage-quotas";
 import type { InstanceId, MailAccountId } from "@haku/id";
 import { and, eq, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -18,6 +14,7 @@ import { ownedByCaller, readInstanceWhere } from "./caller";
 import { askCompute, type ComputeConfig, computeErrors, missingOnCompute } from "./compute";
 import { Registry } from "./database";
 import { operationFailed } from "./failures";
+import { applyUserStorageQuotaChange, checkUserStorageQuotaChange } from "./instance-storage-quota";
 import { instances, mailAccounts, mailAccountStorageLimits } from "./schema";
 
 /** A refusal in the form the `ProblemDetails` middleware gives a request that fails decoding. */
@@ -68,38 +65,12 @@ const updateInstance = Effect.fn("updateInstanceStorageQuota")(function* (
   settings: typeof instanceStorageQuotaUpdate.Type,
   ownership: SQL,
 ) {
-  const registry = yield* Registry;
-  const { limitBytes, mailAccountDefaultBytes } = settings;
-  if (limitBytes === undefined && mailAccountDefaultBytes === undefined) {
+  if (settings.limitBytes === undefined && settings.mailAccountDefaultBytes === undefined) {
     return yield* invalidRequest(["payload"], "Expected limitBytes or mailAccountDefaultBytes");
   }
-  const current = yield* readInstanceWhere(instanceId, ownership);
-  if (limitBytes !== undefined && current.storageLimitBillingManaged) {
-    return yield* new BillingManaged();
-  }
+  yield* checkUserStorageQuotaChange(instanceId, settings, ownership);
   const usageBytes = yield* readStorageUsage(config, instanceId);
-  const owner = and(eq(instances.id, instanceId), ownership);
-  const writable =
-    limitBytes === undefined ? owner : and(owner, eq(instances.storageLimitBillingManaged, false));
-  const [updated] = yield* registry
-    .update(instances)
-    .set({
-      ...(limitBytes === undefined
-        ? {}
-        : { storageLimitBytes: limitBytes === null ? null : BigInt(limitBytes) }),
-      ...(mailAccountDefaultBytes === undefined
-        ? {}
-        : {
-            mailAccountStorageDefaultBytes:
-              mailAccountDefaultBytes === null ? null : BigInt(mailAccountDefaultBytes),
-          }),
-    })
-    .where(writable)
-    .returning();
-  if (updated === undefined) {
-    yield* readInstanceWhere(instanceId, ownership);
-    return yield* new BillingManaged();
-  }
+  const updated = yield* applyUserStorageQuotaChange(instanceId, settings, ownership);
   return instanceQuota(updated, usageBytes);
 });
 
