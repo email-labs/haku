@@ -1,41 +1,25 @@
-/** Lets the billing integration set an Instance limit and its billing-managed marker together. */
+/** Serves the billing endpoint, which sets a plan's Instance limit or releases it to Users. */
 
 import {
   BillingAuthorization,
   billingStorageQuotaApi,
-  billingStorageQuotaRequest,
+  type billingStorageQuotaRequest,
 } from "./billing-storage-quotas-contract";
-import { NotFound } from "@haku/contract/problems";
-import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { bearerCheck } from "./authorization";
-import { Registry } from "./database";
 import { operationFailed } from "./failures";
-import { instances } from "./schema";
+import { releasePlanLimit, setPlanLimit } from "./instance-storage-quota";
 
-type BillingRequest = typeof billingStorageQuotaRequest.Type;
-
-const execute = Effect.fn("executeBillingStorageQuotaRequest")(function* (request: BillingRequest) {
-  const registry = yield* Registry;
-  const updated = yield* registry
-    .update(instances)
-    .set(
-      request.action === "setPlanLimit"
-        ? {
-            storageLimitBytes: request.limitBytes === null ? null : BigInt(request.limitBytes),
-            storageLimitBillingManaged: true,
-          }
-        : { storageLimitBillingManaged: false },
-    )
-    .where(eq(instances.id, request.instanceId))
-    .returning({ id: instances.id });
-  if (updated.length === 0) {
-    return yield* new NotFound();
+const execute = (request: typeof billingStorageQuotaRequest.Type) => {
+  switch (request.action) {
+    case "setPlanLimit":
+      return setPlanLimit(request.instanceId, request.limitBytes);
+    case "releasePlanLimit":
+      return releasePlanLimit(request.instanceId);
   }
-  return { updated: true } as const;
-});
+};
 
 /** Implements the billing endpoint. */
 export const billingStorageQuotaHandlers = HttpApiBuilder.group(
@@ -44,6 +28,7 @@ export const billingStorageQuotaHandlers = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle("manage", ({ payload }) =>
       execute(payload).pipe(
+        Effect.as({ updated: true } as const),
         Effect.catchTags({
           EffectDrizzleQueryError: operationFailed,
         }),
