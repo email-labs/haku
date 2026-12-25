@@ -188,7 +188,7 @@ fi
 
 if [ "$phase" = "sending-lifecycle" ]; then
   docker compose up --no-build --wait api edge worker relay
-  docker compose up --no-build --detach seed
+  docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
   sending_test external-recipient@example.net starttls
@@ -205,7 +205,7 @@ fi
 
 if [ "$phase" = "delivery" ] || [ "$phase" = "outage-retries" ]; then
   docker compose up --no-build --wait api edge worker relay
-  docker compose up --no-build --detach seed
+  docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
   sending_test external-recipient@example.net starttls
@@ -376,7 +376,7 @@ fi
 
 if [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" ]; then
   docker compose up --no-build --wait api edge worker relay
-  docker compose up --no-build --detach seed
+  docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
 fi

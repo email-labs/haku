@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: "1.100.1"
   RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
 

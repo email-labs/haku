@@ -64,13 +64,16 @@ jobs:
             bun run --filter @haku/ui lint
             bun run --filter @haku/ui typecheck
           ) & pids+=($!)
+          (
+            bun run --filter @haku/ui test
+          ) & pids+=($!)
           status=0
           for pid in "${pids[@]}"; do
             wait "$pid" || status=1
           done
           exit "$status"
 
-  unit-tests:
+  console-tests:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -83,17 +86,7 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - name: Run UI and Console unit tests in parallel
-        run: |
-          set -euo pipefail
-          bun run --filter @haku/ui test -- --maxWorkers=2 &
-          p1=$!
-          bun run --filter @haku/console test -- --maxWorkers=2 &
-          p2=$!
-          s=0
-          wait "$p1" || s=1
-          wait "$p2" || s=1
-          exit "$s"
+      - run: bun run --filter @haku/console test
 
   api-tests:
     runs-on: ubuntu-24.04
@@ -134,16 +127,28 @@ jobs:
           set -euo pipefail
           bun run --filter @haku/api db:migrate
           # Discover all API test files except the two live-Compute/Edge storage quota suites
-          # exercised in registry-e2e, and run this runner's slice without DB/CPU contention.
+          # exercised in registry-e2e, and balance shards by file size using snake assignment.
+          mapfile -t all_files < <(
+            for f in apps/api/tests/*.test.ts; do
+              case "$f" in
+                apps/api/tests/storage-quotas.test.ts|apps/api/tests/billing-storage-quotas.test.ts)
+                  continue
+                  ;;
+              esac
+              printf '%s\t%s\n' "$(wc -c < "$f")" "$f"
+            done | sort -rn | cut -f2
+          )
           files=()
           index=0
-          for test_file in apps/api/tests/*.test.ts; do
-            case "$test_file" in
-              apps/api/tests/storage-quotas.test.ts|apps/api/tests/billing-storage-quotas.test.ts)
-                continue
-                ;;
-            esac
-            if [ $((index % SHARD_COUNT + 1)) -eq "$SHARD" ]; then
+          for test_file in "${all_files[@]}"; do
+            block=$((index / SHARD_COUNT))
+            pos=$((index % SHARD_COUNT))
+            if [ $((block % 2)) -eq 1 ]; then
+              target=$((SHARD_COUNT - pos))
+            else
+              target=$((pos + 1))
+            fi
+            if [ "$target" -eq "$SHARD" ]; then
               files+=("$test_file")
             fi
             index=$((index + 1))
@@ -171,6 +176,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: "1.100.1"
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres

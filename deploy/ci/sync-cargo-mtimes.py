@@ -17,7 +17,8 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
 TARGET = ROOT / "target"
-MANIFEST = TARGET / ".cargo-ci-hashes.json"
+CARGO_HOME = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+MANIFEST = CARGO_HOME / "bin" / ".cargo-ci-hashes.json"
 STATIC_FILES = [
     "Cargo.toml",
     "Cargo.lock",
@@ -85,7 +86,7 @@ def main() -> None:
             updated[rel] = {"sha256": digest, "mtime": changed_ts}
             changed += 1
 
-    TARGET.mkdir(parents=True, exist_ok=True)
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
     MANIFEST.write_text(json.dumps(updated), encoding="utf-8")
     print(f"sync-cargo-mtimes: {restored} unchanged, {changed} changed/new", flush=True)
 
