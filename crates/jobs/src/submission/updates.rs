@@ -9,7 +9,7 @@ use haku_contract::{RecipientStatus, SubmissionStatusUpdate};
 use haku_id::{InstanceId, JobId, SubmissionId};
 use sqlx::types::{Json, Text};
 
-use super::{DeliveryQueue, checkpoint::DeliveryState};
+use super::{DeliveryQueue, next_step::DeliveryState};
 use crate::claims::{JobRegistryError, now_sql};
 
 /// The Submission, its Instance, the claim generation and the recipients' state.

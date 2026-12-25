@@ -1,20 +1,15 @@
 //! Takes Jobs back from claims that expired, keeping what the interrupted attempt may have done.
 
 use haku_id::{AttemptId, InstanceId, JobId, SubmissionId};
-use std::time::Duration;
-
-use haku_telemetry::redact::ReplyStage;
 use sqlx::types::{Json, Text};
 
 use super::{
-    AttemptOutcome, Checkpointed, DeliveryQueue,
-    checkpoint::{DeliveryState, PossibleHandoff, Release},
+    Checkpointed, DeliveryQueue,
+    checkpoint::{PossibleHandoff, Release},
     lock_publication,
+    next_step::{DeliveryState, RetryWindow},
 };
-use crate::{
-    claims::{JobRegistryError, now_sql, window_end_sql},
-    progress::{Diagnostic, Observation, RecipientProgress},
-};
+use crate::claims::{JobRegistryError, now_sql, window_end_sql};
 
 /// Limit registry work per pass so recovery cannot monopolize the queue.
 const RECOVERY_BATCH: i64 = 32;
@@ -104,77 +99,26 @@ impl DeliveryQueue<'_> {
         .bind(self.policy.window.as_secs_f64())
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((Json(mut state), possible_handoff, claim_generation, now, window_end)) = row
-        else {
+        let Some((Json(state), possible_handoff, claim_generation, now, window_end)) = row else {
             return Ok(None);
         };
-        state.progress.resize(state.addresses.len(), None);
-        let previous = state.progress.clone();
         let handoff = possible_handoff.map(|Json(handoff)| handoff);
-        let mut unconfirmed_recipients = 0;
-        if let Some(handoff) = &handoff {
-            let eligible = state.eligible();
-            for &position in handoff.recipients.iter().filter(|at| eligible.contains(at)) {
-                let lost = Diagnostic::at(ReplyStage::FinalReply, "claim_lost");
-                state.progress[position] = Some(RecipientProgress::after(
-                    state.progress[position].as_ref(),
-                    Observation::LostReply(lost),
-                ));
-                unconfirmed_recipients += 1;
-            }
-        }
-        let delay = match &handoff {
-            Some(handoff) if handoff.relay_batch || !state.retries.is_empty() => {
-                let positions: Vec<_> = state
-                    .eligible()
-                    .into_iter()
-                    .filter(|position| handoff.recipients.contains(position))
-                    .collect();
-                let interrupted = AttemptOutcome::Failed {
-                    stage: ReplyStage::FinalReply,
-                    reason: "claim_lost",
-                };
-                state.retry_batch(&positions, &interrupted, &self.policy, now);
-                state.next_batch_delay(now)
-            }
-            Some(_) => {
-                state.failed_attempts = state.failed_attempts.saturating_add(1);
-                self.policy.delay_after(state.failed_attempts)
-            }
-            None => Duration::ZERO,
+        let window = RetryWindow {
+            now,
+            end: window_end,
+            policy: self.policy,
         };
-        let attempt_id = handoff.map(|handoff| handoff.attempt_id);
-        let remaining = Duration::from_micros(u64::try_from(window_end - now).unwrap_or(0));
-        if remaining.is_zero() {
-            state.expire();
-        }
-        let update = state.pending_update(&previous);
-        let saved = if state.eligible().is_empty() {
-            Checkpointed::Completed(
-                self.complete(&mut tx, job_id, Release::Takeover, state, update)
-                    .await?,
-            )
-        } else {
-            let delay = delay.min(remaining);
-            Checkpointed::Scheduled(
-                self.schedule(
-                    &mut tx,
-                    (job_id, Release::Takeover),
-                    state,
-                    update,
-                    now,
-                    delay,
-                )
-                .await?,
-            )
-        };
+        let (step, unconfirmed_recipients) = state.after_lost_claim(handoff.as_ref(), &window);
+        let saved = self
+            .save(&mut tx, (job_id, Release::Takeover), step, now)
+            .await?;
         tx.commit().await?;
         Ok(Some(RecoveredJob {
             job_id,
             submission_id,
             instance_id,
             claim_generation,
-            attempt_id,
+            attempt_id: handoff.map(|handoff| handoff.attempt_id),
             unconfirmed_recipients,
             saved,
         }))
