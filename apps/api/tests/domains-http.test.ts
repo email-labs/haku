@@ -2,7 +2,8 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { domain as domainSchema } from "@haku/contract/domains";
-import { instance as instanceSchema } from "@haku/contract/instances";
+import { instance as instanceSchema, instanceDetails } from "@haku/contract/instances";
+import { listOf } from "@haku/contract/lists";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -41,6 +42,7 @@ const compute = startCompute({
       }),
     );
   },
+  "/internal/storage-usage": () => Response.json({ usage_bytes: "0" }),
 });
 
 const api = await startManagementApi({ computeUrl: compute.url });
@@ -387,6 +389,59 @@ test("when two Instances have a Domain pending, only the first to pass is admitt
     type: "https://haku.example/problems/conflict",
   });
   expect(addProblem).not.toHaveProperty("existingId");
+});
+
+test("a Domain two Instances have reads as admitted for the one that holds it and pending for the other", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const shared = newDomain();
+  const holder = await createInstanceFor(owner, org, shared);
+  const other = await createInstanceFor(owner, org, shared);
+  ownershipOutcomes.set(outcomeKey(holder.id, shared), "passes");
+  const checked = await api.request(
+    { path: `/v1/domains/${holder.primaryDomain.id}/record-checks`, method: "POST" },
+    owner.session,
+  );
+  expect(checked.status).toBe(200);
+
+  const requestJson = async (request: Parameters<typeof api.request>[0]): Promise<unknown> => {
+    const response = await api.request(request, owner.session);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const statusesFor = async ({ id, primaryDomain }: typeof instanceSchema.Type) => {
+    const path = `/v1/instances/${id}`;
+    const payload = { primaryDomainId: primaryDomain.id };
+    const listedInstances = Schema.decodeUnknownSync(listOf(instanceSchema))(
+      await requestJson({ path: `/v1/organizations/${org}/instances` }),
+    );
+    return {
+      readDomain: decodeDomain(await requestJson({ path: `/v1/domains/${primaryDomain.id}` })).status,
+      listDomains: (await listDomains(owner, id)).data.map(({ status }) => status),
+      readInstance: Schema.decodeUnknownSync(instanceDetails)(await requestJson({ path })).primaryDomain
+        .status,
+      listInstances: listedInstances.data
+        .filter((listed) => listed.id === id)
+        .map((listed) => listed.primaryDomain.status),
+      updateInstance: decodeInstance(await requestJson({ path, method: "PATCH", payload })).primaryDomain
+        .status,
+    };
+  };
+
+  expect(await statusesFor(holder)).toEqual({
+    readDomain: "admitted",
+    listDomains: ["admitted"],
+    readInstance: "admitted",
+    listInstances: ["admitted"],
+    updateInstance: "admitted",
+  });
+  expect(await statusesFor(other)).toEqual({
+    readDomain: "pending",
+    listDomains: ["pending"],
+    readInstance: "pending",
+    listInstances: ["pending"],
+    updateInstance: "pending",
+  });
 });
 
 test("concurrent record checks on two Instances admit only one and return Conflict to the other", async () => {
