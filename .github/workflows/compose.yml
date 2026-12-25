@@ -49,6 +49,13 @@ jobs:
             target/ci/healthcheck
             target/ci/dkim-verifier
           key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
+      - name: Restore prebuilt Console assets
+        id: console-dist
+        if: matrix.mode == 'compose-sending'
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/console/dist/client
+          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
       - name: Install Rust toolchain
         if: steps.bin-pack.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
@@ -56,20 +63,17 @@ jobs:
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
           tool: mold
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
       - uses: Swatinem/rust-cache@v2
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
+          prefix-key: v2-rust
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"
       - name: Prepare base images, Rust binaries and Bun workspace in parallel
         env:
           HAKU_CI_SKIP_RUST_BUILD: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
+          HAKU_CI_SKIP_CONSOLE_BUILD: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
         run: deploy/ci/prepare-compose.sh ${{ matrix.mode }}
       - name: Check inbound mail, IMAP, sending, DKIM and Relay through Docker Compose
         env:
@@ -119,8 +123,17 @@ jobs:
           path: |
             target/ci/haku-compute
             target/ci/haku-edge
+            target/ci/haku-worker
+            target/ci/haku-relay
             target/ci/healthcheck
+            target/ci/dkim-verifier
           key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
+      - name: Restore prebuilt Console assets
+        id: console-dist
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/console/dist/client
+          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
       - name: Install Rust toolchain
         if: steps.bin-pack.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
@@ -128,24 +141,23 @@ jobs:
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
           tool: mold
-      - name: Cache Bun and Playwright Chromium
+      - name: Cache Playwright Chromium
         id: js-cache
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.bun/install/cache
-            ~/.cache/ms-playwright
-          key: console-js-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/console/package.json') }}
-          restore-keys: console-js-${{ runner.os }}-
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('apps/console/package.json') }}
       - uses: Swatinem/rust-cache@v2
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
+          prefix-key: v2-rust
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"
       - name: Prepare base images, Rust binaries, Console build and Playwright
         env:
           HAKU_CI_SKIP_RUST_BUILD: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
+          HAKU_CI_SKIP_CONSOLE_BUILD: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           deploy/ci/prepare-compose.sh console
@@ -176,7 +188,10 @@ jobs:
           path: |
             target/ci/haku-compute
             target/ci/haku-edge
+            target/ci/haku-worker
+            target/ci/haku-relay
             target/ci/healthcheck
+            target/ci/dkim-verifier
           key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
       - name: Install Rust toolchain
         if: steps.bin-pack.outputs.cache-hit != 'true'
@@ -185,17 +200,15 @@ jobs:
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
           tool: mold
-      - name: Cache Bun and jmap-test-suite
+      - name: Cache jmap-test-suite
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.bun/install/cache
-            ~/.cache/jmap-test-suite
-          key: jmap-js-${{ runner.os }}-${{ hashFiles('bun.lock') }}-0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
-          restore-keys: jmap-js-${{ runner.os }}-
+          path: ~/.cache/jmap-test-suite
+          key: jmap-test-suite-0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
       - uses: Swatinem/rust-cache@v2
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
+          prefix-key: v2-rust
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"

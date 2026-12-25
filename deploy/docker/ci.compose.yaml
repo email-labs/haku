@@ -3,6 +3,7 @@
 # preserving the full Compose network, distroless runtime, and PostgreSQL topology.
 services:
   postgres:
+    image: postgres:18-alpine
     command:
       - postgres
       - -c
@@ -24,6 +25,9 @@ services:
     working_dir: /app/apps/api
     volumes:
       - .:/app:ro
+
+  registry-roles:
+    image: postgres:18-alpine
 
   api:
     image: oven/bun:1.4.5-slim

@@ -28,6 +28,7 @@ jobs:
           tool: mold,nextest,cargo-deny@0.22.3
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v2-rust
           cache-workspace-crates: true
       - name: Sync workspace mtimes for incremental cache hits
         run: python3 deploy/ci/sync-cargo-mtimes.py
@@ -91,6 +92,7 @@ jobs:
           tool: mold
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v2-rust
           shared-key: ci-bins
           cache-workspace-crates: true
       - name: Sync workspace mtimes for incremental cache hits
@@ -122,7 +124,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18-alpine
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -163,6 +165,7 @@ jobs:
           tool: mold,nextest
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v2-rust
           cache-workspace-crates: true
       - name: Sync workspace mtimes for incremental cache hits
         run: python3 deploy/ci/sync-cargo-mtimes.py
