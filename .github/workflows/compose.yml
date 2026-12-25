@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: apps/console/dist/client
-          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
+          key: console-dist-v2-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/**') }}
       - name: Install Rust toolchain
         if: steps.bin-pack.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
@@ -106,7 +106,7 @@ jobs:
           - name: settings
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/settings.spec.ts"
+            args: "e2e/settings.spec.ts e2e/palette.spec.ts"
           - name: other
             fast-setup: "1"
             other-only: "1"
@@ -133,7 +133,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: apps/console/dist/client
-          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
+          key: console-dist-v2-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/**') }}
       - name: Install Rust toolchain
         if: steps.bin-pack.outputs.cache-hit != 'true'
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update

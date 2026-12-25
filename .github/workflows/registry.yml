@@ -28,7 +28,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: apps/console/dist/client
-          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
+          key: console-dist-v2-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/**') }}
       - run: bun install --frozen-lockfile
       - name: Format, lint, typecheck, build and fast unit tests
         run: |
@@ -71,7 +71,7 @@ jobs:
             bun run --filter @haku/ui typecheck
           ) & pids+=($!)
           (
-            bun run --filter @haku/ui test -- --pool=threads --maxWorkers=2 --testTimeout=15000
+            bun run --filter @haku/ui test -- --pool=threads --testTimeout=15000
           ) & pids+=($!)
           status=0
           for pid in "${pids[@]}"; do
@@ -83,7 +83,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: apps/console/dist/client
-          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
+          key: console-dist-v2-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/**') }}
 
   console-tests:
     runs-on: ubuntu-24.04
@@ -135,7 +135,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: apps/console/dist/client
-          key: console-dist-v1-${{ hashFiles('bun.lock', 'apps/console/**', 'packages/**') }}
+          key: console-dist-v2-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/**') }}
       - run: bun install --frozen-lockfile
       - name: Run API tests (shard ${{ matrix.shard }}/2)
         env:
