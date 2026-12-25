@@ -14,6 +14,7 @@ const fixtures = join(root, "test", "lint-fixtures");
 
 interface Diagnostic {
   code: string;
+  filename: string;
   message: string;
 }
 
@@ -23,15 +24,18 @@ function isDiagnostic(value: unknown): value is Diagnostic {
     value !== null &&
     "code" in value &&
     typeof value.code === "string" &&
+    "filename" in value &&
+    typeof value.filename === "string" &&
     "message" in value &&
     typeof value.message === "string"
   );
 }
 
-function lint(file: string): Diagnostic[] {
+/** Lints every fixture in one oxlint run and groups diagnostics by fixture basename. */
+function lintAll(): Map<string, Diagnostic[]> {
   const run = spawnSync(
     join(root, "../../node_modules/.bin/oxlint"),
-    ["--config", ".oxlintrc.json", "--format", "json", join("test", "lint-fixtures", file)],
+    ["--config", ".oxlintrc.json", "--format", "json", join("test", "lint-fixtures")],
     { cwd: root, encoding: "utf8" },
   );
   if (run.error) throw new Error(`oxlint did not run: ${run.error.message}`);
@@ -50,7 +54,20 @@ function lint(file: string): Diagnostic[] {
   ) {
     throw new Error(`Unexpected oxlint report: ${run.stdout}`);
   }
-  return report.diagnostics;
+  const byFile = new Map<string, Diagnostic[]>();
+  for (const diagnostic of report.diagnostics) {
+    const file = diagnostic.filename.split(/[\\/]/).at(-1) ?? diagnostic.filename;
+    const list = byFile.get(file);
+    if (list) list.push(diagnostic);
+    else byFile.set(file, [diagnostic]);
+  }
+  return byFile;
+}
+
+let cachedDiagnostics: Map<string, Diagnostic[]> | undefined;
+function lint(file: string): Diagnostic[] {
+  cachedDiagnostics ??= lintAll();
+  return cachedDiagnostics.get(file) ?? [];
 }
 
 const restricted = "better-tailwindcss(no-restricted-classes)";
