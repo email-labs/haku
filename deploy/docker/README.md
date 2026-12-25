@@ -16,42 +16,16 @@ docker compose up --build --detach
 | `compute` | Mail operations; holds the `compute-data` volume with instance databases and message objects |
 | `worker` | Publishes the Sending Connection catalog, runs Test Sends and mounts Message Storage read-only |
 | `api` | Serves the console, Better Auth and Management API on loopback at `HAKU_CONSOLE_PORT` (8090 by default) |
-| `seed` | Creates the seed instance, its domain and mail account through Compute, then exits |
 | `edge` | Inbound SMTP, published on `HAKU_SMTP_PORT` (25 by default), SMTP Submission with required STARTTLS on `HAKU_SUBMISSION_PORT` (587) and implicit TLS on `HAKU_SUBMISSIONS_PORT` (465), IMAP STARTTLS on `HAKU_IMAP_PORT` (143 by default), implicit TLS IMAP on `HAKU_IMAPS_PORT` (993 by default), and JMAP on loopback at `HAKU_JMAP_PORT` (8080 by default) |
 
 Edge, Compute and Worker build from [`services.Dockerfile`](services.Dockerfile) into
-separate images. `api`, `migrate` and `seed` share the control plane's image, built
+separate images. `api` and `migrate` share the control plane's image, built
 from [`api.Dockerfile`](api.Dockerfile). Set the required environment variables
 in `.env` or the shell before starting Compose. Generate separate values for
 `HAKU_WORKER_REGISTRY_PASSWORD` and `HAKU_WORKER_SECRET` when upgrading an existing deployment.
-Compose waits for Compute and Edge to accept connections before running the
-seed. Health checks verify Compute's HTTP listener and all four Edge listeners.
+Health checks verify Compute's HTTP listener and all four Edge listeners.
 The one-shot services are safe to rerun, so `docker compose up` after an
-upgrade applies new migrations. The seed keeps the first password on reruns.
-
-The seed needs the Instance storage limit and the Mail Account default the first
-time it creates the instance. `docker compose up` has no terminal to ask, so it
-**fails on first startup** unless both are set, rather than creating an unlimited
-Instance. Set `HAKU_SEED_STORAGE_LIMIT` and `HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT`
-in `.env` to a size such as `10GiB` and `1GiB`, or to `unlimited` to set no limit.
-Reruns for an existing instance do not need them. To be asked instead, create the
-instance first with `docker compose run --rm seed`, which suggests 10 GiB and 1 GiB.
-The limits also become the defaults of Instances created later. Flags take
-precedence over the settings, and both apply on reruns too.
-
-**After setup, remove `HAKU_SEED_STORAGE_LIMIT` and
-`HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT` from `.env`.** Otherwise the next
-`docker compose up` runs the seed again, which replaces the default Storage Quotas
-chosen in setup with these.
-
-To pass flags:
-
-```sh
-docker compose run --rm seed bun src/seed.ts --limit 10GiB --mail-account-default 1GiB
-```
-
-Answer or pass `unlimited` to set no limit. Change the limits later with
-[`haku storage-quota set`](../../apps/api/README.md#manage-storage-quotas).
+upgrade applies new migrations.
 
 Set `HAKU_TLS_DIRECTORY` to a directory containing `chain.pem` and `key.pem`
 for SMTP, IMAP, and JMAP TLS. Both files must be readable by the Edge
@@ -158,7 +132,7 @@ docker compose -f compose.yaml -f deploy/docker/prebuilt.compose.yaml up --build
 Set `HAKU_IMAGE_TAG` to a published commit SHA to pin both images. Use the same
 revision of the checkout for the registry migrations and deployment files.
 GitHub requires a registry login when the packages are private. Compose builds
-the Worker image and the Bun image that runs the migrations and seed.
+the Worker image and the Bun image that runs the migrations and `api`.
 
 ## DKIM selectors
 
@@ -223,6 +197,9 @@ upload, and checks delivery and retries after partial acceptance, temporary
 failure and a lost final reply. It also reads `deliveryStatus` over JMAP. It also sends a message through Edge, waits for
 an IMAP IDLE update and reads the message over IMAP. The script removes its
 containers and volumes afterwards. It needs Docker, OpenSSL and Python 3.
+[`seed.compose.yaml`](seed.compose.yaml) adds the
+[seed](../../apps/api/README.md#seed-a-mail-account), which creates the Instance, Domain and
+Mail Account it uses. `jmap-test-suite.sh` uses it too.
 
 ```sh
 deploy/docker/test.sh
@@ -327,7 +304,7 @@ Run a Test Send from an existing Mail Account to a mailbox you can check.
 
 ```sh
 docker compose exec api haku sending test \
-  --domain example.test --from seed-mail@example.test --to recipient@example.net \
+  --domain example.test --from alex@example.test --to recipient@example.net \
   --connection primary
 ```
 
@@ -393,7 +370,7 @@ Run a Test Send to activate the connection.
 
 ```sh
 docker compose exec api haku sending test \
-  --domain example.test --from seed-mail@example.test --to recipient@example.net \
+  --domain example.test --from alex@example.test --to recipient@example.net \
   --connection direct
 ```
 
@@ -418,5 +395,3 @@ families. Call `http://relay:8082/status` from the private network with
 changes. A standalone
 Relay defaults to `127.0.0.1:8082` and accepts a different bind address through
 `HAKU_RELAY_BIND`.
-
-The seed Mail Account uses `HAKU_SEED_MAIL_PASSWORD` for IMAP, JMAP and SMTP Submission.

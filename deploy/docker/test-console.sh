@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts the console on empty volumes with fresh secrets and drives it in a browser. The tests
-# set Haku up themselves, so nothing here creates data and the seed does not run.
+# set Haku up themselves, so nothing here creates data.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -31,9 +31,8 @@ redact() {
 # The receiver is held to what a real server is: a trusted certificate, STARTTLS and a password.
 HAKU_SMTP_URL="smtp://fixture%40example.net:$(cat "$fixtures/password")@smtp-receiver:2587"
 export HAKU_SMTP_URL HAKU_SMTP_FROM='Haku <haku@example.test>'
-# Compose wants a value for the services this does not start.
-export HAKU_EDGE_JMAP_ORIGIN=https://unused.example.test HAKU_SEED_INSTANCE_ID=unused \
-  HAKU_SEED_MAIL_ADDRESS=unused HAKU_SEED_MAIL_PASSWORD=unused
+# Edge requires an origin for JMAP, which these tests do not use.
+export HAKU_EDGE_JMAP_ORIGIN=https://unused.example.test
 
 cleanup() {
   status=$?

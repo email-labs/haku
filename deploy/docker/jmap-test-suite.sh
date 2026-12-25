@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 repo_root=$(pwd)
 project=${COMPOSE_PROJECT_NAME:-haku-compose-test}
 export COMPOSE_PROJECT_NAME=$project
+export COMPOSE_FILE=compose.yaml:deploy/docker/seed.compose.yaml
 export HAKU_AUTH_SECRET HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_CONTROL_PLANE_SECRET \
   HAKU_EDGE_SECRET HAKU_SEED_MAIL_PASSWORD HAKU_WORKER_SECRET HAKU_WORKER_REGISTRY_PASSWORD
 HAKU_AUTH_SECRET=$(openssl rand -hex 32)

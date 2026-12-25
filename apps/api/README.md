@@ -1,5 +1,9 @@
 # Seed a mail account
 
+The seed is a fixture for development and tests. To install Haku, use
+[Docker Compose](../../deploy/docker/README.md) and [set it up](#set-up-a-fresh-install)
+in the console.
+
 Run `bun install` from the repository root. Start a PostgreSQL database and set
 `HAKU_REGISTRY_URL` to its URL with a role that can create tables and views.
 Apply the registry migrations from the repository root.

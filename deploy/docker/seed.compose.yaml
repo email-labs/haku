@@ -1,0 +1,23 @@
+# Test-only overlay for test.sh and jmap-test-suite.sh, never used by deployments. It creates an
+# Instance, its Domain and a Mail Account without going through first-run setup.
+services:
+  seed:
+    image: ${COMPOSE_PROJECT_NAME:-haku}-api
+    command: ["bun", "src/seed.ts"]
+    environment:
+      HAKU_REGISTRY_URL: postgres://haku:${HAKU_POSTGRES_PASSWORD:?set HAKU_POSTGRES_PASSWORD}@postgres:5432/haku
+      HAKU_COMPUTE_URL: http://compute:8081
+      HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}
+      HAKU_SEED_INSTANCE_ID: ${HAKU_SEED_INSTANCE_ID:?set HAKU_SEED_INSTANCE_ID}
+      HAKU_SEED_MAIL_ADDRESS: ${HAKU_SEED_MAIL_ADDRESS:?set HAKU_SEED_MAIL_ADDRESS}
+      HAKU_SEED_MAIL_PASSWORD: ${HAKU_SEED_MAIL_PASSWORD:?set HAKU_SEED_MAIL_PASSWORD}
+      # Compose has no terminal to ask for these.
+      HAKU_SEED_STORAGE_LIMIT: ${HAKU_SEED_STORAGE_LIMIT:?set HAKU_SEED_STORAGE_LIMIT}
+      HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT: ${HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT:?set HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      compute:
+        condition: service_healthy
+      edge:
+        condition: service_healthy

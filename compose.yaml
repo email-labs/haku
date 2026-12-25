@@ -189,28 +189,6 @@ services:
       retries: 30
     restart: unless-stopped
 
-  seed:
-    image: ${COMPOSE_PROJECT_NAME:-haku}-api
-    command: ["bun", "src/seed.ts"]
-    environment:
-      <<: *registry-admin
-      HAKU_COMPUTE_URL: http://compute:8081
-      HAKU_CONTROL_PLANE_SECRET: ${HAKU_CONTROL_PLANE_SECRET:?set HAKU_CONTROL_PLANE_SECRET}
-      HAKU_SEED_INSTANCE_ID: ${HAKU_SEED_INSTANCE_ID:?set HAKU_SEED_INSTANCE_ID}
-      HAKU_SEED_MAIL_ADDRESS: ${HAKU_SEED_MAIL_ADDRESS:?set HAKU_SEED_MAIL_ADDRESS}
-      HAKU_SEED_MAIL_PASSWORD: ${HAKU_SEED_MAIL_PASSWORD:?set HAKU_SEED_MAIL_PASSWORD}
-      # Required the first time the Instance is created, since `docker compose up` has no
-      # terminal to ask. A size such as 10GiB, or unlimited. Reruns do not need them.
-      HAKU_SEED_STORAGE_LIMIT: ${HAKU_SEED_STORAGE_LIMIT:-}
-      HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT: ${HAKU_SEED_MAIL_ACCOUNT_STORAGE_DEFAULT:-}
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      compute:
-        condition: service_healthy
-      edge:
-        condition: service_healthy
-
   edge:
     build:
       context: .
