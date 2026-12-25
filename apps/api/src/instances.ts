@@ -1,5 +1,6 @@
 /** Lists, creates, reads, updates and deletes Instances for a caller. */
 
+import { InstanceDomainsChanged } from "@haku/contract/instances";
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import { Conflict, NotFound } from "@haku/contract/problems";
@@ -289,6 +290,12 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
   );
 });
 
+/** What the caller of a deletion knows about the Instance. */
+type InstanceDeletion = {
+  readonly confirm: string;
+  readonly expectedDomainIds?: readonly DomainId[];
+};
+
 /** Deletes the Instance and every row that refers to it, or nothing. */
 const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
   const registry = yield* Registry;
@@ -305,29 +312,65 @@ const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
 });
 
 /**
+ * Stops an Instance's routing, which starts its deletion, or changes nothing: it fails unless the
+ * Instance has exactly the expected Domains, when any are given, and `confirm` names the primary one.
+ */
+const stopRouting = Effect.fn("stopRouting")(function* (
+  id: InstanceId,
+  { confirm, expectedDomainIds }: InstanceDeletion,
+) {
+  const registry = yield* Registry;
+  const ownership = yield* ownedByCaller(instances.organizationId);
+  yield* registry.transaction((transaction) =>
+    Effect.gen(function* () {
+      // Adding or deleting a Domain, or making one primary, takes this lock too, so what is checked
+      // here holds until the commit. Foreign keys do not wait for it: a Mail Account and a Sending
+      // Activation lock the Instance and the route in opposite orders, and could deadlock with it.
+      const [found] = yield* transaction
+        .select({ primaryDomainId: instances.primaryDomainId })
+        .from(instances)
+        .where(and(eq(instances.id, id), ownership))
+        .for("no key update");
+      if (found === undefined) {
+        return yield* new NotFound();
+      }
+      // The claims, not the routes: they include Pending Domains, and a deletion that failed
+      // halfway leaves them as they were.
+      const current = yield* transaction
+        .select({ id: domainClaims.id, name: domainClaims.domain })
+        .from(domainClaims)
+        .where(eq(domainClaims.instanceId, id));
+      if (expectedDomainIds !== undefined) {
+        const expected = new Set(expectedDomainIds);
+        if (
+          expected.size !== current.length ||
+          !current.every((domain) => expected.has(domain.id))
+        ) {
+          return yield* new InstanceDomainsChanged();
+        }
+      }
+      const primary = current.find((domain) => domain.id === found.primaryDomainId);
+      if (normalizeDomain(confirm) !== primary?.name) {
+        return yield* wrongConfirmation();
+      }
+      yield* transaction.delete(domains).where(eq(domains.instanceId, id));
+    }),
+  );
+});
+
+/**
  * Deletes an Instance with its Domains, Mail Accounts and mail, if `confirm` names its Primary
- * Domain. Routing stops first, so no mail arrives or leaves while Compute deletes the data. The
- * Instance and its Domains stay until Compute is done: a deletion that failed can then be
- * found, confirmed and repeated, and every step can run again.
+ * Domain and `expectedDomainIds`, when given, are all its Domains. Routing stops first, so no mail
+ * arrives or leaves while Compute deletes the data. The Instance and its Domains stay until Compute
+ * is done: a deletion that failed can then be found, confirmed and repeated, and every step can run
+ * again.
  */
 export const deleteInstance = Effect.fn("deleteInstance")(function* (
   config: ComputeConfig,
   id: InstanceId,
-  confirm: string,
+  deletion: InstanceDeletion,
 ) {
-  const registry = yield* Registry;
-  const [found] = yield* registry
-    .select({ primaryDomain: domainClaims.domain })
-    .from(instances)
-    .innerJoin(domainClaims, eq(instances.primaryDomainId, domainClaims.id))
-    .where(and(eq(instances.id, id), yield* ownedByCaller(instances.organizationId)));
-  if (found === undefined) {
-    return yield* new NotFound();
-  }
-  if (normalizeDomain(confirm) !== found.primaryDomain) {
-    return yield* wrongConfirmation();
-  }
-  yield* registry.delete(domains).where(eq(domains.instanceId, id));
+  yield* stopRouting(id, deletion);
   yield* callCompute(config, {
     path: "/internal/instances/delete",
     body: { instance_id: id },
@@ -373,7 +416,7 @@ export function instanceHandlers(config: ComputeConfig) {
         ),
       )
       .handle("delete", ({ params, query }) =>
-        deleteInstance(config, params.instanceId, query.confirm).pipe(
+        deleteInstance(config, params.instanceId, query).pipe(
           Effect.catchTags({
             ComputeUnavailable: computeErrors.ComputeUnavailable,
             ComputeRefused: computeErrors.ComputeRefused,

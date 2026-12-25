@@ -77,8 +77,12 @@ async function askToDelete({ id }: Domain) {
   return { router, dialog: await screen.findByRole("alertdialog") };
 }
 
-/** Opens Settings, asks to delete the Instance and types a name. */
+/**
+ * Opens Settings, asks to delete the Instance and types a name. Unless a test answers otherwise, the
+ * Instance has one Domain.
+ */
 async function askToDeleteEverything(typed = "example.test") {
+  serve({ [readDomains]: () => list(primary), ...answers });
   const router = open(settingsPath);
   fireEvent.click(await screen.findByRole("button", { name: "Delete everything" }));
   const dialog = await screen.findByRole("alertdialog");
@@ -86,6 +90,10 @@ async function askToDeleteEverything(typed = "example.test") {
   fireEvent.change(field, { target: { value: typed } });
   return { router, dialog, field };
 }
+
+/** Waits for the Domains that the dialog says it deletes. */
+const domainsShown = (dialog: HTMLElement) =>
+  within(dialog).findByRole("list", { name: "Domains to delete" });
 
 const expectDomains = (router: ReturnType<typeof open>) =>
   vi.waitFor(() => expect(router.state.location.pathname).toBe(domainsPath));
@@ -224,6 +232,7 @@ test("an Instance is deleted only once its Primary Domain is typed", async () =>
     [deleteFirst]: remove,
   });
   const { router, dialog, field } = await askToDeleteEverything("example.tes");
+  await domainsShown(dialog);
   expect(within(dialog).getByRole("button", { name: "Delete everything" })).toHaveProperty(
     "disabled",
     true,
@@ -242,6 +251,7 @@ test("an Instance is deleted only once its Primary Domain is typed", async () =>
 test("a deletion that failed halfway keeps the domain listed, and is repeated", async () => {
   serve({ [deleteFirst]: () => problem(503, "unavailable") });
   const { router, dialog, field } = await askToDeleteEverything();
+  await domainsShown(dialog);
   press(dialog, "Delete everything");
   await within(dialog).findByText("Haku did not confirm that example.test is deleted");
   expect(screen.getAllByRole("combobox", { hidden: true, name: /example\.test/ })).not.toEqual([]);
@@ -302,17 +312,95 @@ async function askToDeleteLast(more: Record<string, Answer>) {
   return { router, dialog };
 }
 
+/** The refusal of a deletion whose Domains are not the Instance's any more. */
+const domainsChanged = () => problem(409, "instance-domains-changed");
+const expectedDomains = (url: URL | undefined) => url?.searchParams.getAll("expectedDomainIds");
+
 test.each([
   ["is still primary", [primary, linked], "example.test is the primary domain"],
   ["is no longer primary", [noLongerPrimary, nowPrimary], "Delete example.test?"],
 ])("a Domain linked elsewhere is not deleted with one that %s", async (_, domains, applies) => {
-  const remove = vi.fn(done);
+  const remove = vi.fn<Answer>(() => {
+    serveDomains({ [readDomains]: () => list(...domains) });
+    return domainsChanged();
+  });
   const { dialog } = await askToDeleteLast({ [deleteFirst]: remove });
-  serveDomains({ [readDomains]: () => list(...domains), [deleteFirst]: remove });
   press(dialog, "Delete everything");
   await screen.findByText(applies);
-  expect(remove).not.toHaveBeenCalled();
+  expect(screen.queryByText("The domains have changed")).not.toBeNull();
+  // The API was told of the one Domain that the User was shown, so it could refuse.
+  expect(expectedDomains(remove.mock.calls[0]?.[0])).toEqual([primary.id]);
+  expect(remove).toHaveBeenCalledOnce();
 });
+
+test("a Domain linked before an Instance is deleted is shown, to confirm again", async () => {
+  const reread = Promise.withResolvers<Response>();
+  const refuse = vi.fn<Answer>(() => {
+    serve({ ...answers, [readDomains]: () => reread.promise });
+    return domainsChanged();
+  });
+  serveDomains({ [readDomains]: () => list(primary), [deleteFirst]: refuse });
+  const { dialog } = await askToDeleteEverything();
+  await domainsShown(dialog);
+  expect(
+    within(dialog)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(["example.test"]);
+  press(dialog, "Delete everything");
+  await screen.findByText("The domains have changed");
+  expect(expectedDomains(refuse.mock.calls[0]?.[0])).toEqual([primary.id]);
+  // Until they are read again, there is nothing to confirm.
+  const asked = screen.getByRole("alertdialog");
+  expect(within(asked).queryByRole("list")).toBeNull();
+  const button = within(asked).getByRole("button", { name: "Delete everything" });
+  expect(button).toHaveProperty("disabled", true);
+
+  const remove = vi.fn<Answer>(() => {
+    serve({ ...answers, [readInstances]: () => list() });
+    return done();
+  });
+  serve({ ...answers, [deleteFirst]: remove, [readDomains]: () => list(primary, linked) });
+  reread.resolve(list(primary, linked));
+  await within(asked).findByText("linked.test");
+  // The name was typed for the Domains shown before, so it does not confirm these.
+  const field = within(asked).getByRole("textbox");
+  expect(field).toHaveProperty("value", "");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(button).toHaveProperty("disabled", true);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: "example.test" } });
+  press(asked, "Delete everything");
+  await screen.findByRole("heading", { name: "Add your first domain" });
+  expect(expectedDomains(remove.mock.calls[0]?.[0])).toEqual([primary.id, linked.id]);
+});
+
+test("an Instance is not deleted before its Domains are shown", async () => {
+  const remove = vi.fn<Answer>(() => {
+    serve({ ...answers, [readInstances]: () => list() });
+    return done();
+  });
+  serve({ [readDomains]: unreachable, [deleteFirst]: remove });
+  const { dialog, field } = await askToDeleteEverything();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(within(dialog).getByRole("button", { name: "Delete everything" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  const again = await within(dialog).findByRole(
+    "button",
+    { name: "Try again" },
+    // The console reads twice more by itself first.
+    { timeout: 8000 },
+  );
+  serve({ ...answers, [readDomains]: () => list(primary) });
+  fireEvent.click(again);
+  await domainsShown(dialog);
+  expect(remove).not.toHaveBeenCalled();
+  press(dialog, "Delete everything");
+  await screen.findByRole("heading", { name: "Add your first domain" });
+  expect(remove).toHaveBeenCalledOnce();
+}, 15_000);
 
 test("the last Domain asks for its own name, whichever the Instance is listed under", async () => {
   await askToDeleteLast({
@@ -321,34 +409,10 @@ test("the last Domain asks for its own name, whichever the Instance is listed un
   expect(shown).not.toContain("Delete linked.test");
 });
 
-test("nothing is deleted while the Instance's Domains cannot be read", async () => {
-  const remove = vi.fn(done);
-  const { dialog } = await askToDeleteLast({ [deleteFirst]: remove });
-  serve({ ...answers, [readDomains]: unreachable });
-  press(dialog, "Delete everything");
-  await within(dialog).findByText("Haku did not start deleting");
-  expect(remove).not.toHaveBeenCalled();
-  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
-
-  serve({ ...answers, [readDomains]: () => list(primary) });
-  press(dialog, "Delete everything");
-  await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
-});
-
-test("a Domain linked just before the deletion has the API's refusal lead on", async () => {
-  const { dialog } = await askToDeleteLast({
-    [deleteFirst]: () => {
-      serveDomains({ [readDomains]: () => list(noLongerPrimary, nowPrimary) });
-      return badRequest();
-    },
-  });
-  press(dialog, "Delete everything");
-  await screen.findByText("Delete example.test?");
-});
-
 test("a Primary Domain that changed after a failed deletion asks for its new name", async () => {
   serve({ [deleteFirst]: () => problem(503, "unavailable") });
   const { dialog } = await askToDeleteEverything();
+  await domainsShown(dialog);
   press(dialog, "Delete everything");
   await within(dialog).findByText("Haku did not confirm that example.test is deleted");
   serve({
@@ -382,6 +446,7 @@ test.each(["is refused", "waits for a connection"])(
       },
     });
     const { dialog } = await askToDeleteEverything();
+    await domainsShown(dialog);
     press(dialog, "Delete everything");
     await within(dialog).findByText("Haku refused this attempt");
     await within(dialog).findByText("Haku did not answer");

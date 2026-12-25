@@ -298,6 +298,12 @@ const makeDomains = (config: ComputeConfig) =>
         .transaction((transaction) =>
           Effect.gen(function* () {
             if (newClaim) {
+              // Deleting the Instance takes this lock too, so it cannot miss a Domain being added.
+              yield* transaction
+                .select({ id: instances.id })
+                .from(instances)
+                .where(eq(instances.id, target.instanceId))
+                .for("no key update");
               const domainId = yield* Effect.sync(DomainId.make);
               yield* transaction
                 .insert(domainClaims)

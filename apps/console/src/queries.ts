@@ -142,14 +142,12 @@ export const instancesQuery = (organizationId: OrganizationId) =>
       everyPage((query) => management().instances.list({ params: { organizationId }, query })),
   });
 
-const everyDomain = (instanceId: InstanceId) =>
-  everyPage((query) => management().domains.list({ params: { instanceId }, query }));
-
 /** Every Domain of an Instance, oldest first. */
 export const domainsQuery = (instanceId: InstanceId) =>
   queryOptions({
     queryKey: ["domains", instanceId],
-    queryFn: () => everyDomain(instanceId),
+    queryFn: () =>
+      everyPage((query) => management().domains.list({ params: { instanceId }, query })),
   });
 
 /** A Domain with its Required Records and their latest Record Checks. */
@@ -415,11 +413,6 @@ export function useDeleteDomain({ id: domainId, instanceId }: Pick<Domain, "id" 
   return useOneAtATime(instanceChangeKey(instanceId), deletion);
 }
 
-/** A deletion was not sent, because the Domains read right before did not confirm it. */
-export class NotStartedError extends Error {
-  override readonly name = "NotStartedError";
-}
-
 /** The API refused the name that the console had read, at `readAt`, as the Primary Domain's. */
 export class NameRefusedError extends Error {
   override readonly name = "NameRefusedError";
@@ -430,37 +423,34 @@ export class NameRefusedError extends Error {
   }
 }
 
+/** What the User confirmed: the Primary Domain's name, and the Domains they were shown. */
+type ConfirmedDeletion = { readonly name: string; readonly domains: readonly Domain[] };
+
 /**
- * Deletes an Instance with everything in it, given the name of its Primary Domain. One that failed
- * halfway stays listed, and the same call finishes it.
- *
- * `onlyDomain` is the Domain that the User was told is the last one. The API cannot check that, so
- * the Domains are read right before: when it no longer holds, nothing is deleted and
- * `domainsQuery` has what they are now. One linked between that read and the deletion still goes.
+ * Deletes an Instance with everything in it. One that failed halfway stays listed, and the same
+ * call finishes it. When its Domains are no longer the ones that the User was shown, the API
+ * deletes nothing and this fails with `InstanceDomainsChangedError`.
  */
-export function useDeleteInstance(
-  { id: instanceId, organizationId }: Instance,
-  onlyDomain?: DomainId,
-) {
+export function useDeleteInstance({ id: instanceId, organizationId }: Instance) {
   const queryClient = useQueryClient();
-  const { queryKey: namedBy } =
-    onlyDomain === undefined ? instancesQuery(organizationId) : domainsQuery(instanceId);
-  const change = async (confirm: string) => {
-    if (onlyDomain !== undefined) {
-      await expectOnlyDomain(queryClient, instanceId, onlyDomain);
-    }
+  const change = async ({ name, domains }: ConfirmedDeletion) => {
+    const expectedDomainIds = domains.map(({ id }) => id);
     try {
-      await management().instances.delete({ params: { instanceId }, query: { confirm } });
+      await management().instances.delete({
+        params: { instanceId },
+        query: { confirm: name, expectedDomainIds },
+      });
     } catch (error) {
       if (error instanceof BadRequestError) {
-        throw new NameRefusedError(queryClient.getQueryState(namedBy)?.dataUpdatedAt ?? 0, error);
+        const read = queryClient.getQueryState(instancesQuery(organizationId).queryKey);
+        throw new NameRefusedError(read?.dataUpdatedAt ?? 0, error);
       }
       throw error;
     }
   };
   const deletion = useChange({
     mutationKey: instanceDeletionKey(instanceId),
-    change: (confirm: string) => deleted(change(confirm)),
+    change: (confirmed: ConfirmedDeletion) => deleted(change(confirmed)),
     show: (cache) => {
       cache.setQueryData(instancesQuery(organizationId).queryKey, withoutItem(instanceId));
     },
@@ -468,30 +458,6 @@ export function useDeleteInstance(
     refresh: [["instances", organizationId], ["domains", instanceId], ["domain"]],
   });
   return useOneAtATime(instanceChangeKey(instanceId), deletion);
-}
-
-/**
- * Reads an Instance's Domains, and fails unless this one is both the only one and primary. It asks
- * the API itself: a query could share a read that began earlier, or wait for a connection.
- */
-async function expectOnlyDomain(cache: QueryClient, instanceId: InstanceId, domainId: DomainId) {
-  const { queryKey } = domainsQuery(instanceId);
-  // An older read that ends later would hide this one.
-  await cache.cancelQueries({ queryKey });
-  let domains: readonly Domain[];
-  try {
-    domains = await everyDomain(instanceId);
-  } catch (error) {
-    if (error instanceof UnauthorizedError || error instanceof NotFoundError) {
-      throw error;
-    }
-    throw new NotStartedError("Haku could not read the Domains", { cause: error });
-  }
-  cache.setQueryData(queryKey, domains);
-  const [only, ...others] = domains;
-  if (only?.id !== domainId || !only.isPrimary || others.length > 0) {
-    throw new NotStartedError("The Domain is not the only one");
-  }
 }
 
 /**

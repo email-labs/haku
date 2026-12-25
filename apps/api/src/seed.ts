@@ -67,10 +67,12 @@ const registerDomain = Effect.fn("registerDomain")(function* (
   yield* registry
     .transaction((transaction) =>
       Effect.gen(function* () {
+        // Deleting the Instance takes this lock too, so it cannot miss a Domain being added.
         const [existing] = yield* transaction
           .select({ id: instances.id })
           .from(instances)
-          .where(eq(instances.id, instanceId));
+          .where(eq(instances.id, instanceId))
+          .for("no key update");
         const domainId = yield* Effect.sync(DomainId.make);
         const token = yield* random.uuidV4();
         if (existing === undefined) {

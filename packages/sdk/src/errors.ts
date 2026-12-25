@@ -67,6 +67,11 @@ export class DomainIsLastError extends ConflictError {
   override readonly name = "DomainIsLastError";
 }
 
+/** The Instance was not deleted, because its Domains are not the expected ones. Read them again. */
+export class InstanceDomainsChangedError extends ConflictError {
+  override readonly name = "InstanceDomainsChangedError";
+}
+
 /** The request was refused because there were too many like it. Try again later. */
 export class TooManyRequestsError extends Error {
   override readonly name = "TooManyRequestsError";
@@ -94,6 +99,7 @@ export type ClientFailure = {
     | "DomainHasMailAccounts"
     | "DomainIsPrimary"
     | "DomainIsLast"
+    | "InstanceDomainsChanged"
     | "TooManyRequests"
     | "Unavailable"
     | "TimeoutError"
@@ -138,6 +144,10 @@ function rejection(failure: ClientFailure): Error {
     case "DomainIsLast":
       return new DomainIsLastError(
         "The Domain is its Instance's last. Delete the Instance instead",
+      );
+    case "InstanceDomainsChanged":
+      return new InstanceDomainsChangedError(
+        "The Instance's Domains are not the expected ones. Read them again before deleting it",
       );
     case "TooManyRequests":
       return new TooManyRequestsError("There were too many requests. Try again later");
