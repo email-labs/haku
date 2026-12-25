@@ -391,6 +391,77 @@ test("when two Instances have a Domain pending, only the first to pass is admitt
   expect(addProblem).not.toHaveProperty("existingId");
 });
 
+test("creating an Instance with a Domain another Instance holds answers what adding it does, and writes nothing", async () => {
+  const owner = await api.createUser();
+  const org = await api.createOrganization(owner);
+  const holder = await createInstanceFor(owner, org);
+  const other = await createInstanceFor(owner, org);
+  const admit = async ({ id, name }: typeof domainSchema.Type) => {
+    ownershipOutcomes.set(outcomeKey(holder.id, name), "passes");
+    const checked = await api.request(
+      { path: `/v1/domains/${id}/record-checks`, method: "POST" },
+      owner.session,
+    );
+    expect(decodeDomain(await checked.json()).status).toBe("admitted");
+  };
+  const admitDuringNextCheck = (domain: typeof domainSchema.Type) => {
+    beforeCheckReply.set(domain.name, async () => {
+      // Admitting it asks Compute too, which must not wait for itself.
+      beforeCheckReply.delete(domain.name);
+      await admit(domain);
+    });
+  };
+  const create = (domain: string) =>
+    api.request({ path: `/v1/organizations/${org}/instances`, payload: { domain } }, owner.session);
+  const add = (name: string) =>
+    api.request({ path: `/v1/instances/${other.id}/domains`, payload: { name } }, owner.session);
+
+  const heldBefore = await addDomainFor(owner, holder.id);
+  await admit(heldBefore);
+  const heldWhileCreating = await addDomainFor(owner, holder.id);
+  admitDuringNextCheck(heldWhileCreating);
+  const heldWhileAdding = await addDomainFor(owner, holder.id);
+  admitDuringNextCheck(heldWhileAdding);
+
+  for (const response of [
+    await create(heldBefore.name),
+    await add(heldBefore.name),
+    await create(heldWhileCreating.name),
+    await add(heldWhileAdding.name),
+  ]) {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      type: "https://haku.example/problems/conflict",
+      status: 409,
+      title: "The request conflicts with the current state",
+      detail: "This Domain is already admitted to another Instance",
+    });
+  }
+
+  const listed = await api.request({ path: `/v1/organizations/${org}/instances` }, owner.session);
+  const { data } = Schema.decodeUnknownSync(listOf(instanceSchema))(await listed.json());
+  expect(data.map(({ id }) => id)).toEqual([holder.id, other.id]);
+  expect((await listDomains(owner, other.id)).data.map(({ id }) => id)).toEqual([
+    other.primaryDomain.id,
+  ]);
+});
+
+test("creating an Instance leaves its first Domain pending even when the ownership record passes", async () => {
+  const owner = await api.createUser();
+  const name = newDomain();
+  ownershipOutcomes.set(name, "passes");
+  const created = await createInstanceFor(owner, await api.createOrganization(owner), name);
+  expect(created.primaryDomain.status).toBe("pending");
+
+  const { data } = await listDomains(owner, created.id);
+  expect(data).toMatchObject([
+    {
+      status: "pending",
+      requiredRecords: [{ purpose: "ownership", check: { result: "passes" } }, { purpose: "mx" }],
+    },
+  ]);
+});
+
 test("a Domain two Instances have reads as admitted for the one that holds it and pending for the other", async () => {
   const owner = await api.createUser();
   const org = await api.createOrganization(owner);
@@ -416,15 +487,16 @@ test("a Domain two Instances have reads as admitted for the one that holds it an
       await requestJson({ path: `/v1/organizations/${org}/instances` }),
     );
     return {
-      readDomain: decodeDomain(await requestJson({ path: `/v1/domains/${primaryDomain.id}` })).status,
-      listDomains: (await listDomains(owner, id)).data.map(({ status }) => status),
-      readInstance: Schema.decodeUnknownSync(instanceDetails)(await requestJson({ path })).primaryDomain
+      readDomain: decodeDomain(await requestJson({ path: `/v1/domains/${primaryDomain.id}` }))
         .status,
+      listDomains: (await listDomains(owner, id)).data.map(({ status }) => status),
+      readInstance: Schema.decodeUnknownSync(instanceDetails)(await requestJson({ path }))
+        .primaryDomain.status,
       listInstances: listedInstances.data
         .filter((listed) => listed.id === id)
         .map((listed) => listed.primaryDomain.status),
-      updateInstance: decodeInstance(await requestJson({ path, method: "PATCH", payload })).primaryDomain
-        .status,
+      updateInstance: decodeInstance(await requestJson({ path, method: "PATCH", payload }))
+        .primaryDomain.status,
     };
   };
 
