@@ -12,6 +12,10 @@ if [ "${HAKU_CI_SKIP_RUST_BUILD:-0}" != "1" ]; then
 fi
 
 pull_images() {
+  if [ -n "${HAKU_CI_BASE_IMAGES_TAR:-}" ] && [ -f "$HAKU_CI_BASE_IMAGES_TAR" ]; then
+    docker load --quiet -i "$HAKU_CI_BASE_IMAGES_TAR" >/dev/null
+    return 0
+  fi
   local images=(
     postgres:18-alpine
     oven/bun:1.4.5-slim
