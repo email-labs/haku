@@ -79,6 +79,33 @@ uuid = "1"
 [patch.crates-io]
 smtp-proto = { path = "crates/smtp-proto" }
 
+# Optimize crypto primitives during dev and test runs so password hashing and
+# TLS/DKIM operations stay fast without optimizing the whole workspace.
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.dev.package.aws-lc-sys]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+# Fast container builds for CI integration tests: no debuginfo, stripped symbols, and fast crypto.
+[profile.ci]
+inherits = "dev"
+debug = 0
+strip = "symbols"
+incremental = false
+
+[profile.ci.package.argon2]
+opt-level = 2
+
+[profile.ci.package.aws-lc-sys]
+opt-level = 2
+
+[profile.ci.package.sha2]
+opt-level = 2
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

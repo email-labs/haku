@@ -70,6 +70,7 @@ async fn exercise_worker(registry: PgPool, worker_url: String, instance: Instanc
         .env("HAKU_WORKER_SECRET", WORKER_SECRET)
         .env("HAKU_COMPUTE_URL", "http://127.0.0.1:8082")
         .env("HAKU_MESSAGE_DIRECTORY", directory.path())
+        .env("HAKU_WORKER_CLAIM_RENEW_SECONDS", "1")
         .env(
             "HAKU_SENDING_CONFIG",
             directory.path().join("connections.json"),

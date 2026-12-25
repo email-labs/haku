@@ -3,7 +3,8 @@
 use anyhow::{Context, Result};
 use haku_id::WorkerId;
 use haku_jobs::{
-    activation::ActivationVerifier, claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
+    activation::ActivationVerifier, authority::DEFAULT_RENEW_INTERVAL,
+    claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
 };
 use serde_json::json;
 use sqlx::types::{Json, Text};
@@ -58,7 +59,13 @@ async fn an_unsigned_submission_is_deferred_when_its_domain_switches_to_the_rela
         let delivery = SubmissionDelivery::new(storage.path().to_owned(), verifier, None);
 
         delivery
-            .attempt(&queue, &sending, claim, Instant::now())
+            .attempt(
+                &queue,
+                &sending,
+                claim,
+                Instant::now(),
+                DEFAULT_RENEW_INTERVAL,
+            )
             .await;
 
         let (attempt, retained, deferred): (Option<serde_json::Value>, bool, bool) =

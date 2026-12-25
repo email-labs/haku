@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use haku_id::{InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
 use haku_jobs::{
     activation::ActivationVerifier,
+    authority::DEFAULT_RENEW_INTERVAL,
     claims::{CLAIM_SECONDS, DEFAULT_INSTANCE_CLAIM_LIMIT},
     retry::RetryPolicy,
 };
@@ -98,7 +99,7 @@ async fn expire_attempt(url: &str, schema: &str) -> Result<()> {
         .context("the monotonic clock is too young to place the claim in the past")?;
     tokio::time::timeout(
         Duration::from_secs(8),
-        delivery.attempt(&queue, &sending, claim, claiming_at),
+        delivery.attempt(&queue, &sending, claim, claiming_at, DEFAULT_RENEW_INTERVAL),
     )
     .await
     .context("Worker did not stop the attempt at its local deadline")?;

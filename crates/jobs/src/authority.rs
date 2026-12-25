@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::claims::CLAIM_SECONDS;
 
 /// Four renewals fit in one claim, so a few can fail without losing it.
-const RENEW_INTERVAL: Duration = Duration::from_secs(30);
+pub const DEFAULT_RENEW_INTERVAL: Duration = Duration::from_secs(30);
 /// Stops Worker before PostgreSQL does, leaving time for remote I/O to observe the cancellation.
 const SAFETY_MARGIN: Duration = Duration::from_secs(10);
 const LOCAL_CLAIM_DURATION: Duration = Duration::from_secs(CLAIM_SECONDS - SAFETY_MARGIN.as_secs());
@@ -25,6 +25,7 @@ const LOCAL_CLAIM_DURATION: Duration = Duration::from_secs(CLAIM_SECONDS - SAFET
 #[derive(Debug)]
 pub struct ClaimAuthority {
     requested_at: Instant,
+    renew_interval: Duration,
     deadline: Mutex<Instant>,
     cancellation: CancellationToken,
     crossed_handoff: AtomicBool,
@@ -34,8 +35,16 @@ impl ClaimAuthority {
     /// `requested_at` is the monotonic time just before the claim request was sent.
     #[must_use]
     pub fn new(requested_at: Instant) -> Self {
+        Self::with_renew_interval(requested_at, DEFAULT_RENEW_INTERVAL)
+    }
+
+    /// Creates a claim authority that renews on `renew_interval` instead of
+    /// [`DEFAULT_RENEW_INTERVAL`].
+    #[must_use]
+    pub fn with_renew_interval(requested_at: Instant, renew_interval: Duration) -> Self {
         Self {
             requested_at,
+            renew_interval,
             deadline: Mutex::new(requested_at + LOCAL_CLAIM_DURATION),
             cancellation: CancellationToken::new(),
             crossed_handoff: AtomicBool::new(false),
@@ -106,7 +115,7 @@ impl ClaimAuthority {
         R: Future<Output = Result<bool, E>>,
     {
         let mut ticks =
-            tokio::time::interval_at(self.requested_at + RENEW_INTERVAL, RENEW_INTERVAL);
+            tokio::time::interval_at(self.requested_at + self.renew_interval, self.renew_interval);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             let deadline = self.deadline();
@@ -117,7 +126,7 @@ impl ClaimAuthority {
             }
             let sent_at = Instant::now();
             // A request left unanswered must not use up the time for the next one.
-            let give_up_at = deadline.min(sent_at + RENEW_INTERVAL);
+            let give_up_at = deadline.min(sent_at + self.renew_interval);
             let answer = tokio::time::timeout_at(give_up_at, renew()).await;
             if Instant::now() >= deadline {
                 break;

@@ -1,12 +1,15 @@
 //! Runs one delivery attempt of a claimed Job, in the order that prevents double delivery and
 //! lost outcomes.
 
-use std::{borrow::Cow, future::Future};
+use std::{borrow::Cow, future::Future, time::Duration};
 
 use haku_telemetry::redact::ReplyStage;
 use tokio::time::Instant;
 
-use crate::{authority::ClaimAuthority, claims::JobRegistryError};
+use crate::{
+    authority::{ClaimAuthority, DEFAULT_RENEW_INTERVAL},
+    claims::JobRegistryError,
+};
 
 /// A second try covers a brief registry fault or a lost reply, without delivering again.
 const SAVE_TRIES: usize = 2;
@@ -59,7 +62,16 @@ pub trait JobAttempt {
 /// A claim lost before the handoff leaves the Job to recovery, which can deliver it again. After
 /// the handoff the outcome is saved even without the claim, so nobody resends an accepted Message.
 pub async fn run<J: JobAttempt>(job: &J, claiming_at: Instant) {
-    let authority = ClaimAuthority::new(claiming_at);
+    run_with_renew_interval(job, claiming_at, DEFAULT_RENEW_INTERVAL).await;
+}
+
+/// Runs one attempt like [`run`], renewing the claim on `renew_interval`.
+pub async fn run_with_renew_interval<J: JobAttempt>(
+    job: &J,
+    claiming_at: Instant,
+    renew_interval: Duration,
+) {
+    let authority = ClaimAuthority::with_renew_interval(claiming_at, renew_interval);
     let outcome = authority
         .hold(|| job.renew(), job.deliver(&authority))
         .await;

@@ -23,9 +23,6 @@ use tokio::{
 };
 use worker::Worker;
 
-/// How often Worker republishes the Sending Connection catalog and refreshes activation
-/// verification, so a stale Worker shows within a minute.
-const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// How long Worker waits for a registry connection, so an outage fails fast instead of hanging.
 const REGISTRY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -61,18 +58,24 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_registry_error| anyhow::anyhow!("cannot verify the Sending Activations"))?;
 
+    let refresh_interval = config.catalog_refresh;
     let worker = Worker::new(registry.clone(), worker_id, config, verifier)?;
     let wake = Notify::new();
     tokio::select! {
-        () = refresh_registry(&registry, &worker, worker_id) => {}
+        () = refresh_registry(&registry, &worker, worker_id, refresh_interval) => {}
         () = worker.run(&wake) => {}
         () = submission::listen(&registry, &wake) => {}
     }
     Ok(())
 }
 
-async fn refresh_registry(registry: &PgPool, worker: &Worker, worker_id: WorkerId) {
-    let mut refresh = tokio::time::interval_at(Instant::now() + REFRESH_INTERVAL, REFRESH_INTERVAL);
+async fn refresh_registry(
+    registry: &PgPool,
+    worker: &Worker,
+    worker_id: WorkerId,
+    interval: Duration,
+) {
+    let mut refresh = tokio::time::interval_at(Instant::now() + interval, interval);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         refresh.tick().await;

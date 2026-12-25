@@ -12,6 +12,7 @@ use haku_delivery::{
 use haku_id::{InstanceId, WorkerId};
 use haku_jobs::{
     activation::{ActivationVerifier, LoadedConnection},
+    authority::DEFAULT_RENEW_INTERVAL,
     claims::DEFAULT_INSTANCE_CLAIM_LIMIT,
     retry::RetryPolicy,
     submission::{AttemptOutcome, DeliveryClaim, HandoffRecord},
@@ -52,7 +53,13 @@ async fn a_domain_move_before_the_batch_ends_delivery() -> Result<()> {
         move_domain(&registry, InstanceId::generate()).await?;
 
         delivery
-            .attempt(&queue, &sending, claim, Instant::now())
+            .attempt(
+                &queue,
+                &sending,
+                claim,
+                Instant::now(),
+                DEFAULT_RENEW_INTERVAL,
+            )
             .await;
 
         let updates = queue.due_updates().await?;

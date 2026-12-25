@@ -54,9 +54,6 @@ const unreachable = (cause: unknown) =>
 const invalidResponse = (lost: boolean) => (cause: unknown) =>
   new InvalidComputeResponse({ message: "Invalid Compute API response", lost, cause });
 
-/** How long a whole call may take, so an answer that stalls halfway ends too. */
-const callLimit = Duration.seconds(30);
-
 const decodeReason = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
 );
@@ -93,6 +90,7 @@ const request = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient;
+    const callLimit = Duration.seconds(config.timeoutSeconds);
     const [elapsed, response] = yield* client
       .execute(
         HttpClientRequest.post(new URL(path, config.computeUrl)).pipe(

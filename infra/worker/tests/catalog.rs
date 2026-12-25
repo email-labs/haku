@@ -22,6 +22,7 @@ fn worker(directory: &TempDir, registry: &str) -> Command {
         .env("HAKU_WORKER_SECRET", WORKER_SECRET)
         .env("HAKU_COMPUTE_URL", "http://127.0.0.1:8081")
         .env("HAKU_MESSAGE_DIRECTORY", directory.path())
+        .env("HAKU_WORKER_CATALOG_REFRESH_SECONDS", "1")
         .env(
             "HAKU_SENDING_CONFIG",
             directory.path().join("connections.json"),

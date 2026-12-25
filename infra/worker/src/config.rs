@@ -16,7 +16,8 @@ use haku_contract::{
 use haku_delivery::relay::RelayClient;
 use haku_id::InstanceId;
 use haku_jobs::{
-    activation::LoadedConnection, claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
+    activation::LoadedConnection, authority::DEFAULT_RENEW_INTERVAL,
+    claims::DEFAULT_INSTANCE_CLAIM_LIMIT, retry::RetryPolicy,
 };
 use haku_telemetry::logging::Logging;
 use secrecy::{ExposeSecret, SecretString};
@@ -30,6 +31,13 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 const DEFAULT_DIAGNOSTIC_RETENTION_DAYS: u32 = 7;
 /// Largest configurable retention, bounded to avoid unbounded registry growth.
 const MAX_DIAGNOSTIC_RETENTION_DAYS: u32 = 365;
+/// How often Worker republishes the Sending Connection catalog and refreshes activation
+/// verification by default, so a stale Worker shows within a minute.
+const DEFAULT_CATALOG_REFRESH_SECONDS: u32 = 30;
+/// Largest configurable catalog refresh interval, in seconds.
+const MAX_CATALOG_REFRESH_SECONDS: u32 = 300;
+/// Largest configurable claim renewal interval, matching the default four-per-claim cadence.
+const MAX_CLAIM_RENEW_SECONDS: u32 = 30;
 
 pub(crate) struct Config {
     pub(crate) registry: PgConnectOptions,
@@ -38,6 +46,8 @@ pub(crate) struct Config {
     pub(crate) instance_claim_limit: NonZeroU32,
     pub(crate) retry: RetryPolicy,
     pub(crate) diagnostic_retention: Duration,
+    pub(crate) catalog_refresh: Duration,
+    pub(crate) claim_renew_interval: Duration,
     pub(crate) compute_url: reqwest::Url,
     pub(crate) compute_secret: SecretString,
     pub(crate) message_directory: PathBuf,
@@ -86,6 +96,18 @@ impl Config {
         let diagnostic_retention = diagnostic_retention(
             optional_setting("HAKU_JOB_DIAGNOSTIC_RETENTION_DAYS")?.as_deref(),
         )?;
+        let catalog_refresh = seconds_setting(
+            "HAKU_WORKER_CATALOG_REFRESH_SECONDS",
+            optional_setting("HAKU_WORKER_CATALOG_REFRESH_SECONDS")?.as_deref(),
+            Duration::from_secs(u64::from(DEFAULT_CATALOG_REFRESH_SECONDS)),
+            MAX_CATALOG_REFRESH_SECONDS,
+        )?;
+        let claim_renew_interval = seconds_setting(
+            "HAKU_WORKER_CLAIM_RENEW_SECONDS",
+            optional_setting("HAKU_WORKER_CLAIM_RENEW_SECONDS")?.as_deref(),
+            DEFAULT_RENEW_INTERVAL,
+            MAX_CLAIM_RENEW_SECONDS,
+        )?;
         let relay = relay_client()?;
         let logging = Logging::new(
             optional_setting("HAKU_LOG_FORMAT")?.as_deref(),
@@ -99,6 +121,8 @@ impl Config {
                 instance_claim_limit,
                 retry,
                 diagnostic_retention,
+                catalog_refresh,
+                claim_renew_interval,
                 compute_url,
                 compute_secret,
                 message_directory,
@@ -132,6 +156,25 @@ fn diagnostic_retention(value: Option<&str>) -> Result<Duration> {
             .context("HAKU_JOB_DIAGNOSTIC_RETENTION_DAYS must be a whole number from 1 to 365")?,
     };
     Ok(Duration::from_secs(u64::from(days) * SECONDS_PER_DAY))
+}
+
+fn seconds_setting(
+    name: &str,
+    value: Option<&str>,
+    default: Duration,
+    max_seconds: u32,
+) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let seconds = value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse::<u32>().ok())
+        .flatten()
+        .filter(|seconds| (1..=max_seconds).contains(seconds))
+        .with_context(|| format!("{name} must be a whole number from 1 to {max_seconds}"))?;
+    Ok(Duration::from_secs(u64::from(seconds)))
 }
 
 /// Relay uses a dedicated credential and a private HTTP listener.
@@ -444,7 +487,29 @@ mod tests {
 
     use haku_jobs::retry::RetryPolicy;
 
-    use super::{diagnostic_retention, retry_policy};
+    use super::{diagnostic_retention, retry_policy, seconds_setting};
+
+    #[test]
+    fn seconds_setting_accepts_only_values_in_range() -> anyhow::Result<()> {
+        let default = Duration::from_secs(30);
+        assert_eq!(seconds_setting("HAKU_TEST", None, default, 30)?, default);
+        assert_eq!(
+            seconds_setting("HAKU_TEST", Some("1"), default, 30)?,
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            seconds_setting("HAKU_TEST", Some("30"), default, 30)?,
+            Duration::from_secs(30)
+        );
+        for value in ["+1", "-1", "0", "31", "1s", ""] {
+            assert!(
+                seconds_setting("HAKU_TEST", Some(value), default, 30)
+                    .is_err_and(|error| error.to_string().contains("HAKU_TEST")),
+                "{value}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn diagnostic_retention_accepts_only_days_in_range() -> anyhow::Result<()> {

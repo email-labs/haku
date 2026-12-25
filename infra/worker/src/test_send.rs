@@ -72,6 +72,7 @@ impl TestSendDelivery {
         sending: &SendingConfig,
         claim: TestClaim,
         claiming_at: Instant,
+        renew_interval: Duration,
     ) {
         let span = tracing::info_span!(
             "test_send_delivery",
@@ -91,7 +92,7 @@ impl TestSendDelivery {
                 claim: &claim,
                 claiming_at,
             };
-            attempt::run(&job, claiming_at).await;
+            attempt::run_with_renew_interval(&job, claiming_at, renew_interval).await;
         }
         .instrument(span)
         .await;

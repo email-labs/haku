@@ -36,9 +36,12 @@ HAKU_TLS_DIRECTORY=$(mktemp -d)
 WORK_DIR=$(mktemp -d)
 export HAKU_TLS_DIRECTORY
 cleanup() {
+  status=$?
   cd "$repo_root"
-  docker compose logs --no-color >&2 || true
-  docker compose down --volumes || true
+  if [ "$status" -ne 0 ]; then
+    docker compose logs --no-color >&2 || true
+  fi
+  docker compose down --timeout 1 --volumes || true
   rm -rf "$HAKU_TLS_DIRECTORY" "$WORK_DIR"
 }
 trap cleanup EXIT
@@ -47,7 +50,11 @@ source deploy/docker/edge-certificate.sh
 export SSL_CERT_FILE="$HAKU_TLS_DIRECTORY/chain.pem"
 export NODE_EXTRA_CA_CERTS="$HAKU_TLS_DIRECTORY/chain.pem"
 
-docker compose up --build --detach
+if [ "${HAKU_TEST_SKIP_BUILD:-0}" = "1" ]; then
+  docker compose up --no-build --detach seed
+else
+  docker compose up --build --detach seed
+fi
 
 # The seed runs once Compute is up; poll its container state rather than using
 # `docker compose wait`, which errors on Compose v5 if seed has already exited.
@@ -99,16 +106,22 @@ cat >"$WORK_DIR/jmap-config.json" <<JSON
 }
 JSON
 
-# Fetch and build jmap-test-suite at the pinned commit (unlicensed, not vendored).
+# Fetch and build jmap-test-suite at the pinned commit (unlicensed, not vendored),
+# or reuse a prebuilt checkout supplied via JMAP_TEST_SUITE_DIR.
 JMAP_TEST_SUITE_COMMIT=0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
-JMAP_TEST_SUITE_DIR="$WORK_DIR/jmap-test-suite"
-git init --quiet "$JMAP_TEST_SUITE_DIR"
-git -C "$JMAP_TEST_SUITE_DIR" remote add origin https://github.com/jmapio/jmap-test-suite
-git -C "$JMAP_TEST_SUITE_DIR" fetch --quiet --depth 1 origin "$JMAP_TEST_SUITE_COMMIT"
-git -C "$JMAP_TEST_SUITE_DIR" checkout --quiet FETCH_HEAD
+JMAP_TEST_SUITE_DIR="${JMAP_TEST_SUITE_DIR:-$WORK_DIR/jmap-test-suite}"
+if [ ! -f "$JMAP_TEST_SUITE_DIR/dist/cli.js" ]; then
+  git init --quiet "$JMAP_TEST_SUITE_DIR"
+  git -C "$JMAP_TEST_SUITE_DIR" remote add origin https://github.com/jmapio/jmap-test-suite
+  git -C "$JMAP_TEST_SUITE_DIR" fetch --quiet --depth 1 origin "$JMAP_TEST_SUITE_COMMIT"
+  git -C "$JMAP_TEST_SUITE_DIR" checkout --quiet FETCH_HEAD
+  (
+    cd "$JMAP_TEST_SUITE_DIR"
+    npm install --quiet
+    npm run build --quiet
+  )
+fi
 cd "$JMAP_TEST_SUITE_DIR"
-npm install --quiet
-npm run build --quiet
 
 # Exit code 1 means required tests failed (checked below); 2 is a fatal error.
 # --unhandled-rejections=warn prevents eventsource-receives-state-change from

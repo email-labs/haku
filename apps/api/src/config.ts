@@ -65,10 +65,23 @@ const secret = Schema.Redacted(Schema.String.check(Schema.isPattern(/^[a-fA-F0-9
 /** The token Compute accepts for control-plane operations. */
 export const controlPlaneSecretSetting = setting("HAKU_CONTROL_PLANE_SECRET", secret);
 
+/** Default timeout in seconds for a single Compute internal API call. */
+export const DEFAULT_COMPUTE_TIMEOUT_SECONDS = 30;
+
+/** Whole-call timeout for Compute's internal API, so stalled responses end cleanly. */
+const computeTimeoutSeconds = Config.schema(
+  Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 300 })),
+  "HAKU_COMPUTE_TIMEOUT_SECONDS",
+).pipe(
+  Config.withDefault(DEFAULT_COMPUTE_TIMEOUT_SECONDS),
+  Effect.mapError((cause) => invalid("HAKU_COMPUTE_TIMEOUT_SECONDS", cause)),
+);
+
 /** Compute settings shared by deployment commands. */
 export const controlPlaneConfig = Effect.all({
   computeUrl: computeUrlSetting,
   secret: controlPlaneSecretSetting,
+  timeoutSeconds: computeTimeoutSeconds,
 });
 
 /** The key that signs Users' sessions. */

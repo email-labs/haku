@@ -8,9 +8,18 @@ import { deploymentSecret } from "./management";
 const secret = Redacted.value(deploymentSecret);
 
 /** Runs a Server Command to its end and checks that it never prints the control-plane secret. */
-export async function runHaku(args: readonly string[], computeUrl: string) {
+export async function runHaku(
+  args: readonly string[],
+  computeUrl: string,
+  extraEnv: Readonly<Record<string, string>> = {},
+) {
   const command = Bun.spawn([process.execPath, `${import.meta.dir}/../src/haku.ts`, ...args], {
-    env: { ...process.env, HAKU_COMPUTE_URL: computeUrl, HAKU_CONTROL_PLANE_SECRET: secret },
+    env: {
+      ...process.env,
+      HAKU_COMPUTE_URL: computeUrl,
+      HAKU_CONTROL_PLANE_SECRET: secret,
+      ...extraEnv,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });

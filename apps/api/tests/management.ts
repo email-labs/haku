@@ -8,7 +8,7 @@ import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect"
 import { FetchHttpClient } from "effect/http";
 
 import { authLayer, callAuth } from "../src/auth";
-import { registryUrl } from "../src/config";
+import { DEFAULT_COMPUTE_TIMEOUT_SECONDS, registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { managementApi } from "../src/management-api";
 import { createOrganization } from "../src/organizations";
@@ -97,7 +97,11 @@ export async function startManagementApi({
   }).pipe(Layer.provide(FetchHttpClient.layer));
   const runtime = ManagedRuntime.make(Layer.merge(registryLayer(url), auth));
   const app = managementApi({
-    compute: { computeUrl, secret: deploymentSecret },
+    compute: {
+      computeUrl,
+      secret: deploymentSecret,
+      timeoutSeconds: DEFAULT_COMPUTE_TIMEOUT_SECONDS,
+    },
     registry: registryLayer(url),
     auth,
     publicUrl,

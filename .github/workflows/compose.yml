@@ -6,27 +6,79 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  compose:
+  build-images:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Himalaya
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/bake-action@v6
+        with:
+          files: deploy/docker/docker-bake.hcl
+          targets: ci
+          load: true
+          set: |
+            *.args.CARGO_PROFILE=ci
+            api.cache-from=type=gha,scope=docker-ci-api
+            api.cache-to=type=gha,mode=max,scope=docker-ci-api
+            compute.cache-from=type=gha,scope=docker-ci-services
+            compute.cache-to=type=gha,mode=max,scope=docker-ci-services
+            edge.cache-from=type=gha,scope=docker-ci-services
+            worker.cache-from=type=gha,scope=docker-ci-services
+            relay.cache-from=type=gha,scope=docker-ci-services
+            dkim-verifier.cache-from=type=gha,scope=docker-ci-dkim-verifier
+            dkim-verifier.cache-to=type=gha,mode=max,scope=docker-ci-dkim-verifier
+      - name: Pack built images for downstream jobs
         run: |
-          curl --silent --show-error --fail --location --output "$RUNNER_TEMP/himalaya.tgz" \
-            https://github.com/pimalaya/himalaya/releases/download/v3.0.0/himalaya.x86_64-linux.tgz
-          echo "508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b  $RUNNER_TEMP/himalaya.tgz" \
-            | sha256sum --check
-          mkdir "$RUNNER_TEMP/himalaya"
-          tar --extract --gzip --file "$RUNNER_TEMP/himalaya.tgz" --directory "$RUNNER_TEMP/himalaya"
-          find "$RUNNER_TEMP/himalaya" -type f -name himalaya -exec dirname {} \; >>"$GITHUB_PATH"
-      - name: Install Rust toolchain for the DKIM verifier
-        run: rustup toolchain install --no-self-update
-      - name: Check inbound mail, IMAP and Test Send through Docker Compose
+          docker save \
+            haku-ci-api \
+            haku-ci-compute \
+            haku-ci-edge \
+            haku-ci-worker \
+            haku-ci-relay \
+            haku-ci-dkim-verifier \
+            | zstd -T0 -1 -o "$RUNNER_TEMP/haku-ci-images.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haku-ci-images
+          path: ${{ runner.temp }}/haku-ci-images.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  compose:
+    needs: build-images
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [sending, delivery, dkim-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: haku-ci-images
+          path: ${{ runner.temp }}
+      - name: Load prebuilt images
+        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
+      - name: Check inbound mail, IMAP, sending, DKIM and Relay through Docker Compose
+        env:
+          COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_TEST_SKIP_BUILD: "1"
+          HAKU_COMPOSE_PHASE: ${{ matrix.phase }}
+          HAKU_DKIM_VERIFIER_IMAGE: haku-ci-dkim-verifier
         run: deploy/docker/test.sh
 
   console:
+    needs: build-images
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,21 +87,60 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run playwright install --with-deps chromium
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('apps/console/package.json') }}
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bun run playwright install --only-shell chromium
         working-directory: apps/console
+      - uses: actions/download-artifact@v4
+        with:
+          name: haku-ci-images
+          path: ${{ runner.temp }}
+      - name: Load prebuilt images
+        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
       - name: Set Haku up and sign in through a browser
-        run: deploy/docker/test-console.sh
+        env:
+          COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_TEST_SKIP_BUILD: "1"
+        run: deploy/docker/test-console.sh --shard=${{ matrix.shard }}
 
   jmap-test-suite:
+    needs: build-images
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Cache jmap-test-suite build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/jmap-test-suite
+          key: jmap-test-suite-0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
+      - uses: actions/download-artifact@v4
+        with:
+          name: haku-ci-images
+          path: ${{ runner.temp }}
+      - name: Load prebuilt images
+        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
       - name: Block smee.io (used by push subscription tests)
         run: |
           printf '127.0.0.1 smee.io\n::1 smee.io\n' | sudo tee -a /etc/hosts
       - name: Run JMAP conformance test suite through Docker Compose
-        run: deploy/docker/jmap-test-suite.sh
+        env:
+          COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_TEST_SKIP_BUILD: "1"
+        run: |
+          export JMAP_TEST_SUITE_DIR="$HOME/.cache/jmap-test-suite"
+          deploy/docker/jmap-test-suite.sh
