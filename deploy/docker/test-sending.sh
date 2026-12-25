@@ -198,7 +198,7 @@ check_interrupted_test() {
 
   docker compose kill worker
   registry_query "UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE test_id = '$test_id'"
-  docker compose up --no-build --detach worker
+  docker compose up --no-build --no-deps --detach worker
   if wait "$test_pid"; then
     echo "An interrupted Test Send was accepted" >&2
     return 1

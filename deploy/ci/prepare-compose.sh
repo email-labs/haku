@@ -15,7 +15,6 @@ pull_images() {
   local images=(
     postgres:18-alpine
     oven/bun:1.4.5-slim
-    gcr.io/distroless/cc-debian13:nonroot
   )
   if [ "$MODE" != "jmap" ]; then
     images+=(python:3.14-alpine)
@@ -25,24 +24,27 @@ pull_images() {
     docker pull --quiet "$image" &
     pids+=($!)
   done
+  # Pull distroless and immediately build the tiny nonroot ownership base image in parallel
+  # with the larger postgres/bun pulls.
+  (
+    docker pull --quiet gcr.io/distroless/cc-debian13:nonroot
+    # Match services.Dockerfile's nonroot ownership on /var/lib/haku/instances so a
+    # new named compute-data volume initializes with nonroot:nonroot permissions.
+    ctx=$(mktemp -d)
+    mkdir -p "$ctx/instances"
+    cat > "$ctx/Dockerfile" <<'DOCKERFILE'
+FROM gcr.io/distroless/cc-debian13:nonroot
+COPY --chown=nonroot:nonroot instances /var/lib/haku/instances
+DOCKERFILE
+    docker build --quiet -t haku-ci-compute-base "$ctx" >/dev/null
+    rm -rf "$ctx"
+  ) &
+  pids+=($!)
   local status=0
   for pid in "${pids[@]}"; do
     wait "$pid" || status=1
   done
-  if [ "$status" -ne 0 ]; then
-    return "$status"
-  fi
-  # Match services.Dockerfile's nonroot ownership on /var/lib/haku/instances so a
-  # new named compute-data volume initializes with nonroot:nonroot permissions.
-  local ctx
-  ctx=$(mktemp -d)
-  mkdir -p "$ctx/instances"
-  cat > "$ctx/Dockerfile" <<'DOCKERFILE'
-FROM gcr.io/distroless/cc-debian13:nonroot
-COPY --chown=nonroot:nonroot instances /var/lib/haku/instances
-DOCKERFILE
-  docker build --quiet -t haku-ci-compute-base "$ctx" >/dev/null
-  rm -rf "$ctx"
+  return "$status"
 }
 
 build_rust() {
@@ -81,6 +83,7 @@ build_rust() {
 
 build_js() {
   bun install --frozen-lockfile
+  bun build --target=bun apps/api/src/haku.ts --outfile=apps/api/dist/haku.js >/dev/null
   case "$MODE" in
     console|compose-sending)
       if [ "${HAKU_CI_SKIP_CONSOLE_BUILD:-0}" != "1" ]; then
