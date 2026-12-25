@@ -68,8 +68,15 @@ jobs:
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"
+      - name: Restore cached CI Docker base images
+        id: docker-base
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-base-images.tar
+          key: ci-docker-base-v1-pg18-bun145-py314-d13
       - name: Prepare base images, Rust binaries and Bun workspace in parallel
         env:
+          HAKU_CI_BASE_IMAGES_TAR: ${{ steps.docker-base.outputs.cache-hit == 'true' && format('{0}/ci-base-images.tar', runner.temp) || '' }}
           HAKU_CI_SKIP_RUST_BUILD: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
           HAKU_CI_SKIP_CONSOLE_BUILD: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
         run: deploy/ci/prepare-compose.sh ${{ matrix.mode }}
@@ -100,15 +107,15 @@ jobs:
           - name: mail-accounts
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/mail-accounts.spec.ts"
+            args: "e2e/mail-accounts.spec.ts e2e/domains-phone.spec.ts"
           - name: settings
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/settings.spec.ts e2e/palette.spec.ts"
+            args: "e2e/settings.spec.ts"
           - name: auth
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/sign-in.spec.ts e2e/email-sign-in.spec.ts"
+            args: "e2e/sign-in.spec.ts e2e/email-sign-in.spec.ts e2e/palette.spec.ts"
           - name: other
             fast-setup: "1"
             other-only: "1"
@@ -156,8 +163,15 @@ jobs:
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"
+      - name: Restore cached CI Docker base images
+        id: docker-base
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-base-images.tar
+          key: ci-docker-base-v1-pg18-bun145-py314-d13
       - name: Prepare base images, Rust binaries, Console build and Playwright
         env:
+          HAKU_CI_BASE_IMAGES_TAR: ${{ steps.docker-base.outputs.cache-hit == 'true' && format('{0}/ci-base-images.tar', runner.temp) || '' }}
           HAKU_CI_SKIP_RUST_BUILD: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
           HAKU_CI_SKIP_CONSOLE_BUILD: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
@@ -220,8 +234,15 @@ jobs:
           shared-key: ci-bins
           cache-workspace-crates: true
           save-if: "false"
+      - name: Restore cached CI Docker base images
+        id: docker-base
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-base-images.tar
+          key: ci-docker-base-v1-pg18-bun145-py314-d13
       - name: Prepare base images, Rust binaries and Bun workspace in parallel
         env:
+          HAKU_CI_BASE_IMAGES_TAR: ${{ steps.docker-base.outputs.cache-hit == 'true' && format('{0}/ci-base-images.tar', runner.temp) || '' }}
           HAKU_CI_SKIP_RUST_BUILD: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
         run: deploy/ci/prepare-compose.sh jmap
       - name: Block smee.io (used by push subscription tests)

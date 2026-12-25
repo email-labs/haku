@@ -119,6 +119,39 @@ jobs:
             target/ci/healthcheck
             target/ci/dkim-verifier
           key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
+      - name: Check cached CI Docker base images
+        id: docker-base
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-base-images.tar
+          key: ci-docker-base-v1-pg18-bun145-py314-d13
+          lookup-only: true
+      - name: Pack CI Docker base images
+        if: steps.docker-base.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          for image in postgres:18-alpine oven/bun:1.4.5-slim python:3.14-alpine gcr.io/distroless/cc-debian13:nonroot; do
+            docker pull --quiet "$image" &
+          done
+          wait
+          ctx=$(mktemp -d)
+          mkdir -p "$ctx/instances"
+          printf 'FROM gcr.io/distroless/cc-debian13:nonroot\nCOPY --chown=nonroot:nonroot instances /var/lib/haku/instances\n' > "$ctx/Dockerfile"
+          docker build --quiet -t haku-ci-compute-base "$ctx" >/dev/null
+          rm -rf "$ctx"
+          docker save \
+            postgres:18-alpine \
+            oven/bun:1.4.5-slim \
+            python:3.14-alpine \
+            gcr.io/distroless/cc-debian13:nonroot \
+            haku-ci-compute-base \
+            -o "$RUNNER_TEMP/ci-base-images.tar"
+      - name: Save CI Docker base images cache
+        if: steps.docker-base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ci-base-images.tar
+          key: ci-docker-base-v1-pg18-bun145-py314-d13
 
   test-registry:
     runs-on: ubuntu-24.04
