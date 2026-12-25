@@ -13,7 +13,7 @@ fi
 
 pull_images() {
   local images=(
-    postgres:18
+    postgres:18-alpine
     oven/bun:1.4.5-slim
     gcr.io/distroless/cc-debian13:nonroot
   )
@@ -83,7 +83,9 @@ build_js() {
   bun install --frozen-lockfile
   case "$MODE" in
     console|compose-sending)
-      bun run --filter @haku/console build
+      if [ "${HAKU_CI_SKIP_CONSOLE_BUILD:-0}" != "1" ]; then
+        bun run --filter @haku/console build
+      fi
       ;;
   esac
 }
