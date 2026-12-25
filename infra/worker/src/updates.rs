@@ -9,6 +9,7 @@ use haku_jobs::{claims::JobRegistryError, submission::DeliveryQueue};
 use secrecy::{ExposeSecret, SecretString};
 
 /// Compute may have a notice to make durable for every recipient of a Submission.
+#[cfg(test)]
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Worker's side of Compute's status operation.
@@ -19,9 +20,13 @@ pub(crate) struct ComputeUpdates {
 }
 
 impl ComputeUpdates {
-    pub(crate) fn new(compute_url: &reqwest::Url, secret: SecretString) -> Result<Self> {
+    pub(crate) fn new(
+        compute_url: &reqwest::Url,
+        secret: SecretString,
+        timeout: Duration,
+    ) -> Result<Self> {
         let client = reqwest::Client::builder()
-            .timeout(UPDATE_TIMEOUT)
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
@@ -208,8 +213,16 @@ mod tests {
             Ok::<_, std::io::Error>(requests)
         });
         let secret = SecretString::from("a".repeat(64));
-        let down = ComputeUpdates::new(&"http://127.0.0.1:1".parse()?, secret.clone())?;
-        let compute = ComputeUpdates::new(&format!("http://{address}").parse()?, secret)?;
+        let down = ComputeUpdates::new(
+            &"http://127.0.0.1:1".parse()?,
+            secret.clone(),
+            super::UPDATE_TIMEOUT,
+        )?;
+        let compute = ComputeUpdates::new(
+            &format!("http://{address}").parse()?,
+            secret,
+            super::UPDATE_TIMEOUT,
+        )?;
 
         down.send(&queue(0)).await;
         assert!(pending().await?);

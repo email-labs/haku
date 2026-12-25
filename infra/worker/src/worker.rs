@@ -51,7 +51,11 @@ impl Worker {
             verifier,
             config.relay.clone(),
         );
-        let updates = ComputeUpdates::new(&config.compute_url, config.compute_secret.clone())?;
+        let updates = ComputeUpdates::new(
+            &config.compute_url,
+            config.compute_secret.clone(),
+            config.update_timeout,
+        )?;
         Ok(Arc::new(Self {
             registry,
             id,

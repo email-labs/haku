@@ -10,14 +10,27 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   check:
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -25,11 +38,17 @@ jobs:
 
   wasm:
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
+        run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown --no-self-update
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
       - name: Build the portable crates for WebAssembly
         run: |
           cargo build --locked --target wasm32-unknown-unknown -p haku-core -p haku-protocol --all-features
@@ -37,17 +56,59 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: bins
-      - name: Build Edge, Compute, Worker and Relay
-        run: cargo build --locked --bin haku-edge --bin haku-compute --bin haku-worker --bin haku-relay
+          shared-key: ci-bins
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
+      - name: Build Edge, Compute, Worker, Relay, Healthcheck and DKIM verifier
+        run: |
+          cargo build --locked --profile ci --bin haku-edge --bin haku-compute --bin haku-worker --bin haku-relay
+          rustc -O deploy/docker/healthcheck.rs -o target/ci/healthcheck
+          cargo test --locked --profile ci -p haku-auth --test dkim_smtp --no-run
 
-  test:
+  test-crates:
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold,nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
+      - name: Run library, Edge and Relay tests
+        run: |
+          cargo nextest run --locked --all-features \
+            -p haku-core -p haku-id -p haku-protocol -p haku-storage \
+            -p haku-contract -p haku-auth -p haku-delivery \
+            -p smtp-proto -p haku-telemetry -p haku-relay -p haku-edge
+          cargo test --locked --all-features --doc \
+            -p haku-core -p haku-id -p haku-protocol -p haku-storage \
+            -p haku-contract -p haku-auth -p haku-delivery \
+            -p smtp-proto -p haku-telemetry -p haku-relay
+
+  test-compute:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -58,47 +119,158 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 2s
+          --health-interval 1s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 20
     env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
       HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
       HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-      - name: Prepare the Platform Registry
+      - name: Prepare Platform Registry and install Rust toolchain
         run: |
-          bun install --frozen-lockfile
-          bun run --filter @haku/api db:migrate
-          psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
-            --set=compute_password=ci --set=worker_password=ci \
-            --file=deploy/docker/registry-roles.sql
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@v2
+          set -euo pipefail
+          (
+            for f in apps/api/drizzle/*/migration.sql; do
+              psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+            done
+            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+              --set=compute_password=ci --set=worker_password=ci \
+              --file=deploy/docker/registry-roles.sql
+          ) &
+          p1=$!
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
       - uses: taiki-e/install-action@v2
         with:
-          tool: nextest
-      - name: Tests
+          tool: mold,nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
+      - name: Run Compute tests
+        run: cargo nextest run --locked --all-features -p haku-compute
+
+  test-jobs:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+      HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
+      HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
+      HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Platform Registry and install Rust toolchain
         run: |
-          cargo nextest run --locked --workspace --all-features
-          cargo test --locked --workspace --all-features --doc
+          set -euo pipefail
+          (
+            for f in apps/api/drizzle/*/migration.sql; do
+              psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+            done
+            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+              --set=compute_password=ci --set=worker_password=ci \
+              --file=deploy/docker/registry-roles.sql
+          ) &
+          p1=$!
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold,nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
+      - name: Run Jobs tests
+        run: |
+          cargo nextest run --locked --all-features -p haku-jobs
+          cargo test --locked --all-features --doc -p haku-jobs
+
+  test-worker:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+      HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
+      HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
+      HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Platform Registry and install Rust toolchain
+        run: |
+          set -euo pipefail
+          (
+            for f in apps/api/drizzle/*/migration.sql; do
+              psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+            done
+            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+              --set=compute_password=ci --set=worker_password=ci \
+              --file=deploy/docker/registry-roles.sql
+          ) &
+          p1=$!
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold,nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: true
+      - name: Sync workspace mtimes for incremental cache hits
+        run: python3 deploy/ci/sync-cargo-mtimes.py
+      - name: Run Worker tests
+        run: cargo nextest run --locked --all-features -p haku-worker
 
   dependencies:
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3

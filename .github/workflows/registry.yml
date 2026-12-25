@@ -33,10 +33,14 @@ jobs:
             bun run --filter @haku/contract lint
             bun run --filter @haku/contract typecheck
             bun run --filter @haku/contract openapi:check
+          ) & pids+=($!)
+          (
             bun run --filter @haku/id format:check
             bun run --filter @haku/id lint
             bun run --filter @haku/id typecheck
             bun run --filter @haku/id test
+          ) & pids+=($!)
+          (
             bun run --filter @haku/sdk format:check
             bun run --filter @haku/sdk lint
             bun run --filter @haku/sdk typecheck
@@ -81,6 +85,10 @@ jobs:
 
   console-tests:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -92,14 +100,14 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run --filter @haku/console test
+      - run: bun run --filter @haku/console test -- --shard=${{ matrix.shard }}
 
   api-tests:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18
@@ -109,9 +117,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 2s
+          --health-interval 1s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 20
     env:
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
@@ -125,10 +133,10 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - name: Run API tests (shard ${{ matrix.shard }}/3)
+      - name: Run API tests (shard ${{ matrix.shard }}/4)
         env:
           SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: "3"
+          SHARD_COUNT: "4"
         run: |
           set -euo pipefail
           bun run --filter @haku/api db:migrate
@@ -166,10 +174,12 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 2s
+          --health-interval 1s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 20
     env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
@@ -181,12 +191,27 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
-      - run: rustup toolchain install --no-self-update
+      - name: Install Rust toolchain and Bun dependencies in parallel
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile &
+          p1=$!
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: bins
-      - run: cargo build --locked --bin haku-compute --bin haku-edge
+          shared-key: ci-bins
+          cache-workspace-crates: true
+          save-if: "false"
+      - name: Build Compute and Edge
+        run: |
+          python3 deploy/ci/sync-cargo-mtimes.py
+          cargo build --locked --profile ci --bin haku-compute --bin haku-edge
       - name: Provision through Compute, receive through Edge and read over JMAP
         # GitHub rejects a script over 21,000 characters that contains an expression.
         env:
@@ -229,9 +254,9 @@ jobs:
           HAKU_SEED_MAIL_PASSWORD=$(openssl rand -hex 32)
 
           HAKU_REGISTRY_URL=postgres://compute_reader@127.0.0.1:5432/postgres \
-            target/debug/haku-compute &
+            target/ci/haku-compute &
           compute_pid=$!
-          target/debug/haku-edge &
+          target/ci/haku-edge &
           edge_pid=$!
           export HAKU_API_BIND=http://127.0.0.1:8082
           export HAKU_STORAGE_API_URL="$HAKU_API_BIND"

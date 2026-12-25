@@ -10,136 +10,154 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+
 jobs:
-  build-images:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/bake-action@v6
-        with:
-          files: deploy/docker/docker-bake.hcl
-          targets: ci
-          load: true
-          set: |
-            *.args.CARGO_PROFILE=ci
-            api.cache-from=type=gha,scope=docker-ci-api
-            api.cache-to=type=gha,mode=max,scope=docker-ci-api
-            compute.cache-from=type=gha,scope=docker-ci-services
-            compute.cache-to=type=gha,mode=max,scope=docker-ci-services
-            edge.cache-from=type=gha,scope=docker-ci-services
-            worker.cache-from=type=gha,scope=docker-ci-services
-            relay.cache-from=type=gha,scope=docker-ci-services
-            dkim-verifier.cache-from=type=gha,scope=docker-ci-dkim-verifier
-            dkim-verifier.cache-to=type=gha,mode=max,scope=docker-ci-dkim-verifier
-      - name: Pack built images for downstream jobs
-        run: |
-          docker save \
-            haku-ci-api \
-            haku-ci-compute \
-            haku-ci-edge \
-            haku-ci-worker \
-            haku-ci-relay \
-            haku-ci-dkim-verifier \
-            | zstd -T0 -1 -o "$RUNNER_TEMP/haku-ci-images.tar.zst"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: haku-ci-images
-          path: ${{ runner.temp }}/haku-ci-images.tar.zst
-          retention-days: 1
-          compression-level: 0
-
   compose:
-    needs: build-images
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        phase: [sending, delivery, dkim-relay]
+        include:
+          - phase: sending-core
+            mode: compose-sending
+          - phase: sending-lifecycle
+            mode: compose
+          - phase: delivery
+            mode: compose
+          - phase: outage-retries
+            mode: compose
+          - phase: dkim
+            mode: compose-dkim
+          - phase: relay
+            mode: compose-dkim
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: haku-ci-images
-          path: ${{ runner.temp }}
-      - name: Load prebuilt images
-        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
-      - name: Check inbound mail, IMAP, sending, DKIM and Relay through Docker Compose
-        env:
-          COMPOSE_PROJECT_NAME: haku-ci
-          HAKU_TEST_SKIP_BUILD: "1"
-          HAKU_COMPOSE_PHASE: ${{ matrix.phase }}
-          HAKU_DKIM_VERIFIER_IMAGE: haku-ci-dkim-verifier
-        run: deploy/docker/test.sh
-
-  console:
-    needs: build-images
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
-      - name: Cache Playwright Chromium
-        id: playwright-cache
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-bins
+          cache-workspace-crates: true
+          save-if: "false"
+      - name: Prepare base images, Rust binaries and Bun workspace in parallel
+        run: deploy/ci/prepare-compose.sh ${{ matrix.mode }}
+      - name: Check inbound mail, IMAP, sending, DKIM and Relay through Docker Compose
+        env:
+          COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_CI_COMPOSE: "1"
+          HAKU_TEST_SKIP_BUILD: "1"
+          HAKU_COMPOSE_PHASE: ${{ matrix.phase }}
+          HAKU_DKIM_VERIFIER_BIN: ${{ matrix.mode == 'compose-dkim' && 'target/ci/dkim-verifier' || '' }}
+        run: deploy/docker/test.sh
+
+  console:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: setup
+            fast-setup: "0"
+            args: "--project=setup"
+          - name: shard-1
+            fast-setup: "1"
+            args: "--project=console --shard=1/4"
+          - name: shard-2
+            fast-setup: "1"
+            args: "--project=console --shard=2/4"
+          - name: shard-3
+            fast-setup: "1"
+            args: "--project=console --shard=3/4"
+          - name: shard-4
+            fast-setup: "1"
+            args: "--project=console --shard=4/4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
+      - name: Cache Bun and Playwright Chromium
+        id: js-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('apps/console/package.json') }}
-      - name: Install Playwright Chromium
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: bun run playwright install --only-shell chromium
-        working-directory: apps/console
-      - uses: actions/download-artifact@v4
+          path: |
+            ~/.bun/install/cache
+            ~/.cache/ms-playwright
+          key: console-js-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/console/package.json') }}
+          restore-keys: console-js-${{ runner.os }}-
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: haku-ci-images
-          path: ${{ runner.temp }}
-      - name: Load prebuilt images
-        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
+          shared-key: ci-bins
+          cache-workspace-crates: true
+          save-if: "false"
+      - name: Prepare base images, Rust binaries, Console build and Playwright
+        run: |
+          set -euo pipefail
+          deploy/ci/prepare-compose.sh console
+          if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
+            bun run --cwd apps/console playwright install --only-shell chromium
+          fi
       - name: Set Haku up and sign in through a browser
         env:
           COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_CI_COMPOSE: "1"
           HAKU_TEST_SKIP_BUILD: "1"
-        run: deploy/docker/test-console.sh --shard=${{ matrix.shard }}
+          HAKU_E2E_FAST_SETUP: ${{ matrix.fast-setup }}
+        run: deploy/docker/test-console.sh ${{ matrix.args }}
 
   jmap-test-suite:
-    needs: build-images
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: "22"
-      - name: Cache jmap-test-suite build
+          bun-version: "1.4.5"
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
+      - name: Cache Bun and jmap-test-suite
         uses: actions/cache@v4
         with:
-          path: ~/.cache/jmap-test-suite
-          key: jmap-test-suite-0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
-      - uses: actions/download-artifact@v4
+          path: |
+            ~/.bun/install/cache
+            ~/.cache/jmap-test-suite
+          key: jmap-js-${{ runner.os }}-${{ hashFiles('bun.lock') }}-0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
+          restore-keys: jmap-js-${{ runner.os }}-
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: haku-ci-images
-          path: ${{ runner.temp }}
-      - name: Load prebuilt images
-        run: zstd -dc "$RUNNER_TEMP/haku-ci-images.tar.zst" | docker load
+          shared-key: ci-bins
+          cache-workspace-crates: true
+          save-if: "false"
+      - name: Prepare base images, Rust binaries and Bun workspace in parallel
+        run: deploy/ci/prepare-compose.sh jmap
       - name: Block smee.io (used by push subscription tests)
         run: |
           printf '127.0.0.1 smee.io\n::1 smee.io\n' | sudo tee -a /etc/hosts
       - name: Run JMAP conformance test suite through Docker Compose
         env:
           COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_CI_COMPOSE: "1"
           HAKU_TEST_SKIP_BUILD: "1"
         run: |
           export JMAP_TEST_SUITE_DIR="$HOME/.cache/jmap-test-suite"

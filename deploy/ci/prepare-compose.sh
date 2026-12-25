@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Overlaps Docker image pulls, host-native Rust builds, and Bun/Console builds
+# so every Compose CI job boots from t=0 without waiting on a serial build-images job.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+
+MODE=${1:?usage: prepare-compose.sh <console|jmap|compose|compose-dkim|compose-sending>}
+
+python3 deploy/ci/sync-cargo-mtimes.py
+
+pull_images() {
+  local images=(
+    postgres:18
+    oven/bun:1.4.5-slim
+    gcr.io/distroless/cc-debian13:nonroot
+  )
+  if [ "$MODE" != "jmap" ]; then
+    images+=(python:3.14-alpine)
+  fi
+  local pids=()
+  for image in "${images[@]}"; do
+    docker pull --quiet "$image" &
+    pids+=($!)
+  done
+  local status=0
+  for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+  done
+  if [ "$status" -ne 0 ]; then
+    return "$status"
+  fi
+  # Match services.Dockerfile's nonroot ownership on /var/lib/haku/instances so a
+  # new named compute-data volume initializes with nonroot:nonroot permissions.
+  local ctx
+  ctx=$(mktemp -d)
+  mkdir -p "$ctx/instances"
+  cat > "$ctx/Dockerfile" <<'DOCKERFILE'
+FROM gcr.io/distroless/cc-debian13:nonroot
+COPY --chown=nonroot:nonroot instances /var/lib/haku/instances
+DOCKERFILE
+  docker build --quiet -t haku-ci-compute-base "$ctx" >/dev/null
+  rm -rf "$ctx"
+}
+
+build_rust() {
+  local bins=()
+  case "$MODE" in
+    console|jmap)
+      bins=(--bin haku-compute --bin haku-edge)
+      ;;
+    compose|compose-dkim|compose-sending)
+      bins=(--bin haku-compute --bin haku-edge --bin haku-worker --bin haku-relay)
+      ;;
+    *)
+      echo "Unknown MODE: $MODE" >&2
+      return 1
+      ;;
+  esac
+
+  cargo build --locked --profile ci "${bins[@]}"
+
+  if [ ! -x target/ci/healthcheck ] || [ deploy/docker/healthcheck.rs -nt target/ci/healthcheck ]; then
+    rustc -O deploy/docker/healthcheck.rs -o target/ci/healthcheck
+  fi
+
+  if [ "$MODE" = "compose-dkim" ]; then
+    cargo test --locked --profile ci -p haku-auth --test dkim_smtp --no-run
+    local dkim_bin
+    dkim_bin=$(find target/ci/deps -maxdepth 1 -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
+    if [ -z "$dkim_bin" ]; then
+      dkim_bin=$(find target/ci -maxdepth 1 -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
+    fi
+    test -n "$dkim_bin"
+    cp "$dkim_bin" target/ci/dkim-verifier
+  fi
+}
+
+build_js() {
+  bun install --frozen-lockfile
+  case "$MODE" in
+    console|compose-sending)
+      bun run --filter @haku/console build
+      ;;
+  esac
+}
+
+pids=()
+pull_images &
+pids+=($!)
+build_rust &
+pids+=($!)
+build_js &
+pids+=($!)
+
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
+done
+exit "$status"

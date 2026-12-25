@@ -117,11 +117,11 @@ check_redacted_credentials() {
 # Worker verifies each activation when it starts, so a restart with another secret file reports it.
 wait_for_status() {
   local expected=$1
-  for _ in {1..30}; do
+  for _ in {1..150}; do
     if sending_status | grep "$expected" >/dev/null; then
       return 0
     fi
-    sleep 1
+    sleep 0.2
   done
   printf 'Sending status never matched %s\n' "$expected" >&2
   return 1
@@ -155,13 +155,13 @@ check_interrupted_test() {
   sending_test "$recipient" implicit > "$output" 2>&1 &
   test_pid=$!
 
-  for _ in {1..30}; do
+  for _ in {1..150}; do
     test_id=$(registry_query "SELECT test_id FROM jobs
       WHERE completed_at IS NULL AND possible_handoff IS NOT NULL")
     if [[ -n "$test_id" ]]; then
       break
     fi
-    sleep 1
+    sleep 0.2
   done
   [[ "$test_id" =~ ^test_[0-7][0-9a-hjkmnp-tv-z]{25}$ ]] || return 1
   if competing=$(sending_test "$recipient" starttls 2>&1); then
@@ -180,11 +180,11 @@ check_interrupted_test() {
   grep -q '"state":"interrupted".*"deliveryUncertain":true' "$output"
   sending_status | grep "active: starttls.*last test: interrupted $test_id" >/dev/null
 
-  for _ in {1..10}; do
+  for _ in {1..50}; do
     if [[ "$(registry_query 'SELECT count(*) FROM jobs WHERE message_object IS NOT NULL')" == 0 ]]; then
       return 0
     fi
-    sleep 1
+    sleep 0.2
   done
   echo "Completed Test Send objects were not released" >&2
   return 1
@@ -194,13 +194,13 @@ check_interrupted_test() {
 # given outcomes.
 wait_for_outcomes() {
   local submission_id=$1 expected=$2 outcomes
-  for _ in {1..60}; do
+  for _ in {1..300}; do
     outcomes=$(registry_query "SELECT jsonb_path_query_array(recipients, '\$.progress[*].outcome')
       FROM jobs WHERE submission_id = '$submission_id' AND completed_at IS NOT NULL")
     if [[ -n "$outcomes" ]]; then
       break
     fi
-    sleep 1
+    sleep 0.2
   done
   [[ "$outcomes" == "$expected" ]] || {
     printf 'Submission %s ended %s, not %s\n' "$submission_id" "${outcomes:-unfinished}" "$expected" >&2
@@ -289,18 +289,18 @@ EOF_SCRIPT
     WHERE submission_id = '$submission_id'")" == t ]] || return 1
   # An update sent just as Compute went down waits out the Worker's 30 second update timeout
   # before it is logged, so the failure can appear after the Job has ended.
-  for _ in {1..45}; do
+  for _ in {1..200}; do
     docker compose logs --no-color worker | grep -F '"event":"job.compute_update_failed"' |
       grep -F "$submission_id" >/dev/null && logged=1 && break
-    sleep 1
+    sleep 0.2
   done
   [[ -n "$logged" ]] || return 1
   docker compose start compute || return 1
-  for _ in {1..60}; do
+  for _ in {1..300}; do
     pending=$(registry_query "SELECT pending_compute_updates <> '[]' FROM jobs
       WHERE submission_id = '$submission_id'")
     [[ "$pending" == f ]] && break
-    sleep 1
+    sleep 0.2
   done
   [[ "$pending" == f ]] || return 1
   python3 deploy/docker/test-notices.py "${NOTICES[@]}" outage@retry.test:confirmed_failed ||

@@ -8,7 +8,11 @@ export COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-haku-console-test}
 # The first overlay answers Compute's DNS lookups, so no Record Check leaves this machine. The
 # second keeps Edge inside the Compose network.
 export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml:deploy/docker/test-console.compose.yaml
+if [ "${HAKU_CI_COMPOSE:-0}" = "1" ]; then
+  export COMPOSE_FILE="${COMPOSE_FILE}:deploy/docker/ci.compose.yaml:deploy/docker/ci-test.compose.yaml"
+fi
 export HAKU_CONSOLE_PORT=${HAKU_CONSOLE_PORT:-8090}
+export HAKU_COMPUTE_TIMEOUT_SECONDS=${HAKU_COMPUTE_TIMEOUT_SECONDS:-2}
 export HAKU_EDGE_HOSTNAME=mx.example.test
 for secret in HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_WORKER_REGISTRY_PASSWORD \
   HAKU_CONTROL_PLANE_SECRET HAKU_AUTH_SECRET HAKU_WORKER_SECRET HAKU_EDGE_SECRET; do

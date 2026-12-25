@@ -65,28 +65,31 @@ RUN --mount=type=cache,id=cargo-registry-dkim,target=/usr/local/cargo/registry \
     && mkdir -p /out \
     && cp "$bin" /out/dkim-verifier
 
+FROM scratch AS artifacts
+COPY --from=build /out /out
+
 FROM gcr.io/distroless/cc-debian13:nonroot AS dkim-verifier
 COPY --from=dkim-verifier-build /out/dkim-verifier /usr/local/bin/dkim-verifier
 ENTRYPOINT ["/usr/local/bin/dkim-verifier", "--ignored"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS edge
-COPY --from=build /out/healthcheck /usr/local/bin/healthcheck
-COPY --from=build /out/haku-edge /usr/local/bin/haku-edge
+COPY --from=artifacts /out/healthcheck /usr/local/bin/healthcheck
+COPY --from=artifacts /out/haku-edge /usr/local/bin/haku-edge
 ENTRYPOINT ["/usr/local/bin/haku-edge"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS compute
-COPY --from=build /out/healthcheck /usr/local/bin/healthcheck
+COPY --from=artifacts /out/healthcheck /usr/local/bin/healthcheck
 # A new named volume copies this directory and its nonroot owner.
-COPY --from=build --chown=nonroot:nonroot /out/instances /var/lib/haku/instances
-COPY --from=build /out/haku-compute /usr/local/bin/haku-compute
+COPY --from=artifacts --chown=nonroot:nonroot /out/instances /var/lib/haku/instances
+COPY --from=artifacts /out/haku-compute /usr/local/bin/haku-compute
 ENTRYPOINT ["/usr/local/bin/haku-compute"]
 
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS worker
-COPY --from=build /out/haku-worker /usr/local/bin/haku-worker
+COPY --from=artifacts /out/haku-worker /usr/local/bin/haku-worker
 ENTRYPOINT ["/usr/local/bin/haku-worker"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS relay
-COPY --from=build /out/healthcheck /usr/local/bin/healthcheck
-COPY --from=build /out/haku-relay /usr/local/bin/haku-relay
+COPY --from=artifacts /out/healthcheck /usr/local/bin/healthcheck
+COPY --from=artifacts /out/haku-relay /usr/local/bin/haku-relay
 ENTRYPOINT ["/usr/local/bin/haku-relay"]

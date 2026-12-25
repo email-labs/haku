@@ -1,0 +1,88 @@
+# CI-only overlay that mounts host-built Rust binaries and the workspace Bun app into
+# lightweight base images, skipping multi-stage Docker builds on pull requests while
+# preserving the full Compose network, distroless runtime, and PostgreSQL topology.
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    healthcheck:
+      test: ["CMD", "pg_isready", "--username=haku", "--dbname=haku"]
+      interval: 200ms
+      timeout: 2s
+      retries: 50
+      start_period: 5s
+      start_interval: 200ms
+
+  migrate:
+    image: oven/bun:1.4.5-slim
+    working_dir: /app/apps/api
+    volumes:
+      - .:/app:ro
+
+  api:
+    image: oven/bun:1.4.5-slim
+    working_dir: /app/apps/api
+    volumes:
+      - .:/app:ro
+      - ./deploy/docker/ci-haku.sh:/usr/local/bin/haku:ro
+    healthcheck:
+      test: ["CMD", "bun", "-e", "if (!(await fetch('http://127.0.0.1:8090/healthz')).ok) process.exit(1)"]
+      interval: 250ms
+      timeout: 2s
+      retries: 40
+      start_period: 5s
+      start_interval: 250ms
+
+  compute:
+    image: haku-ci-compute-base
+    entrypoint: ["/usr/local/bin/haku-compute"]
+    volumes:
+      - ./target/ci/haku-compute:/usr/local/bin/haku-compute:ro
+      - ./target/ci/healthcheck:/usr/local/bin/healthcheck:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck", "127.0.0.1:8081"]
+      interval: 250ms
+      timeout: 2s
+      retries: 40
+      start_period: 5s
+      start_interval: 250ms
+
+  edge:
+    image: gcr.io/distroless/cc-debian13:nonroot
+    entrypoint: ["/usr/local/bin/haku-edge"]
+    volumes:
+      - ./target/ci/haku-edge:/usr/local/bin/haku-edge:ro
+      - ./target/ci/healthcheck:/usr/local/bin/healthcheck:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck", "127.0.0.1:2525", "127.0.0.1:2587", "127.0.0.1:2465", "127.0.0.1:1143", "127.0.0.1:1993", "127.0.0.1:8080"]
+      interval: 250ms
+      timeout: 2s
+      retries: 40
+      start_period: 5s
+      start_interval: 250ms
+
+  worker:
+    image: gcr.io/distroless/cc-debian13:nonroot
+    entrypoint: ["/usr/local/bin/haku-worker"]
+    volumes:
+      - ./target/ci/haku-worker:/usr/local/bin/haku-worker:ro
+
+  relay:
+    image: gcr.io/distroless/cc-debian13:nonroot
+    entrypoint: ["/usr/local/bin/haku-relay"]
+    volumes:
+      - ./target/ci/haku-relay:/usr/local/bin/haku-relay:ro
+      - ./target/ci/healthcheck:/usr/local/bin/healthcheck:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck", "127.0.0.1:8082"]
+      interval: 250ms
+      timeout: 2s
+      retries: 40
+      start_period: 5s
+      start_interval: 250ms
