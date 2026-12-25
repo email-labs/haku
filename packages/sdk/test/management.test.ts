@@ -21,6 +21,7 @@ import {
   DomainIsLastError,
   DomainIsPrimaryError,
   ForbiddenError,
+  InstanceDomainsChangedError,
   NotFoundError,
   ServerError,
   UnauthorizedError,
@@ -227,6 +228,22 @@ for (const [name, expected] of [
     }
   });
 }
+
+await test("an Instance deletion refused for its Domains rejects with InstanceDomainsChangedError", async () => {
+  const api = await answering(409, problem("instance-domains-changed", 409));
+  try {
+    await assert.rejects(
+      managementClient(api.origin, "key").instances.delete({
+        params: { instanceId: instance },
+        query: { confirm: "example.test", expectedDomainIds: [DomainId.make()] },
+      }),
+      (error: unknown) =>
+        error instanceof InstanceDomainsChangedError && error instanceof ConflictError,
+    );
+  } finally {
+    await api.close();
+  }
+});
 
 await test("an unreadable answer rejects with ServerError", async () => {
   const api = await answering(200, { unexpected: true });

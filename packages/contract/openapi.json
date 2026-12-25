@@ -1841,6 +1841,20 @@
               "maxLength": 253
             },
             "required": true
+          },
+          {
+            "name": "expectedDomainIds",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}(?![\\s\\S])"
+              },
+              "minItems": 1,
+              "description": "The IDs of all the Instance's Domains, pending ones included, as the caller last read them. Repeat the parameter for each."
+            },
+            "required": false
           }
         ],
         "security": [
@@ -1893,11 +1907,18 @@
             }
           },
           "409": {
-            "description": "The request conflicts with the current state",
+            "description": "The request conflicts with the current state | The Instance's Domains are not the expected ones. Read them again before deleting it",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InstanceDomainsChangedEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -1930,7 +1951,7 @@
             }
           }
         },
-        "description": "Deletes an Instance with its Domains, Mail Accounts and mail, and drops its queued outgoing mail. `confirm` must be the name of its Primary Domain. If it fails, repeat it to finish the deletion."
+        "description": "Deletes an Instance with its Domains, Mail Accounts and mail, and drops its queued outgoing mail. `confirm` must be the name of its Primary Domain. With `expectedDomainIds`, it is refused before anything is deleted when the Instance has other Domains than those. If it fails, repeat it to finish the deletion."
       }
     },
     "/v1/instances/{instanceId}/domains": {
@@ -4801,6 +4822,39 @@
             "type": "string",
             "enum": [
               "The Domain has Mail Accounts. Delete them first"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "InstanceDomainsChangedEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/instance-domains-changed"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Instance's Domains are not the expected ones. Read them again before deleting it"
             ]
           }
         },

@@ -30,7 +30,7 @@ import {
   useIsChangingInstance,
   useMakePrimary,
 } from "../queries";
-import { DeleteInstanceDialog } from "./delete-instance";
+import { DeleteInstanceDialog, DomainsChanged } from "./delete-instance";
 import { Deleting } from "./deleting";
 import { WhatToTry } from "./what-to-try";
 
@@ -101,6 +101,9 @@ function DeleteDomainDialog({
   const deletion = useDeleteDomain(domain);
   const makePrimary = useMakePrimary(domain.instanceId);
   const instance = instances?.find(({ id }) => id === domain.instanceId);
+  // Kept here, because the dialog that was refused gives way to the next step.
+  const [refusedAsLast, setRefusedAsLast] = useState(false);
+  const domainsChanged = refusedAsLast && !makePrimary.isSuccess;
 
   const refusal = obstacleBehind(deletion.error);
   // What the API refused holds until the Domains have been read again: then they say so themselves.
@@ -116,6 +119,7 @@ function DeleteDomainDialog({
         instance={instance}
         onlyDomain={domain}
         finalFocus={finalFocus}
+        onDomainsChanged={() => setRefusedAsLast(true)}
         onClose={onClose}
       />
     );
@@ -134,11 +138,12 @@ function DeleteDomainDialog({
             domain={domain}
             others={(domains.data ?? []).filter(({ id }) => id !== domain.id)}
             makePrimary={makePrimary}
+            domainsChanged={domainsChanged}
           />
         ) : obstacle === "mail accounts" ? (
           <MailAccountsFirst domain={domain} organizationId={organizationId} />
         ) : (
-          <Confirm domain={domain} deletion={deletion} />
+          <Confirm domain={domain} deletion={deletion} domainsChanged={domainsChanged} />
         )}
       </AlertDialogContent>
     </AlertDialog>
@@ -148,9 +153,11 @@ function DeleteDomainDialog({
 function Confirm({
   domain: { name, instanceId },
   deletion,
+  domainsChanged,
 }: {
   readonly domain: Domain;
   readonly deletion: ReturnType<typeof useDeleteDomain>;
+  readonly domainsChanged: boolean;
 }) {
   const waiting = useIsChangingInstance(instanceId);
   return (
@@ -161,6 +168,7 @@ function Confirm({
           It stops receiving mail. To use it again, you add it and verify it again.
         </AlertDialogDescription>
       </AlertDialogHeader>
+      {domainsChanged && <DomainsChanged />}
       <Deleting name={name} busy={deletion.isPending} />
       {deletion.isError && (
         <Alert variant="destructive">
@@ -221,10 +229,12 @@ function PrimaryFirst({
   domain,
   others,
   makePrimary,
+  domainsChanged,
 }: {
   readonly domain: Domain;
   readonly others: readonly Domain[];
   readonly makePrimary: ReturnType<typeof useMakePrimary>;
+  readonly domainsChanged: boolean;
 }) {
   const waiting = useIsChangingInstance(domain.instanceId);
   return (
@@ -235,6 +245,7 @@ function PrimaryFirst({
           Make another one primary first. Then you can delete this one.
         </AlertDialogDescription>
       </AlertDialogHeader>
+      {domainsChanged && <DomainsChanged />}
       <ul className="flex max-h-64 flex-col gap-3 overflow-y-auto">
         {others.map(({ id, name }) => {
           const asked = makePrimary.variables === id;

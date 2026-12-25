@@ -13,7 +13,7 @@ import {
 import { Authorization } from "./authorization";
 import { domainName, primaryDomain } from "./domains";
 import { listOf, listQuery } from "./lists";
-import { Conflict, NotFound, ServerError, Unavailable } from "./problems";
+import { Conflict, NotFound, problemType, ServerError, Unavailable } from "./problems";
 import { instanceStorageQuota } from "./storage-quotas";
 
 /** An Instance listed under its Organization, named by its Primary Domain. */
@@ -40,6 +40,16 @@ export const instanceCreate = Schema.Struct({
 export const instanceUpdate = Schema.Struct({
   primaryDomainId: DomainId.schema,
 });
+
+/** Refusal to delete an Instance whose Domains are not the ones the caller expected. */
+export class InstanceDomainsChanged extends HttpApiError.Problem<InstanceDomainsChanged>()(
+  "InstanceDomainsChanged",
+  {
+    type: problemType("instance-domains-changed"),
+    status: 409,
+    title: "The Instance's Domains are not the expected ones. Read them again before deleting it",
+  },
+) {}
 
 /** Lists, creates, reads, updates and deletes Instances in Organizations the caller owns. */
 export const instancesGroup = HttpApiGroup.make("instances")
@@ -75,12 +85,27 @@ export const instancesGroup = HttpApiGroup.make("instances")
     }).annotate(OpenApi.Description, "Makes another of the Instance's Domains its Primary Domain."),
     HttpApiEndpoint.delete("delete", "/v1/instances/:instanceId", {
       params: { instanceId: InstanceId.schema },
-      query: { confirm: domainName },
+      query: {
+        confirm: domainName,
+        expectedDomainIds: Schema.optionalKey(
+          Schema.Array(DomainId.schema).check(Schema.isMinLength(1)).annotate({
+            description:
+              "The IDs of all the Instance's Domains, pending ones included, as the caller last read them. Repeat the parameter for each.",
+          }),
+        ),
+      },
       success: HttpApiSchema.NoContent,
-      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+      error: [
+        HttpApiError.BadRequestProblem,
+        NotFound,
+        Conflict,
+        InstanceDomainsChanged,
+        Unavailable,
+        ServerError,
+      ],
     }).annotate(
       OpenApi.Description,
-      "Deletes an Instance with its Domains, Mail Accounts and mail, and drops its queued outgoing mail. `confirm` must be the name of its Primary Domain. If it fails, repeat it to finish the deletion.",
+      "Deletes an Instance with its Domains, Mail Accounts and mail, and drops its queued outgoing mail. `confirm` must be the name of its Primary Domain. With `expectedDomainIds`, it is refused before anything is deleted when the Instance has other Domains than those. If it fails, repeat it to finish the deletion.",
     ),
   )
   .middleware(Authorization);

@@ -18,6 +18,7 @@ import { StorageUse } from "../../../../components/storage-use";
 import { TextField } from "../../../../components/text-field";
 import { isOrganizationName, organizationNameMistake } from "../../../../organization-name";
 import {
+  domainsQuery,
   instancesQuery,
   organizationQuery,
   storageQuotaQuery,
@@ -151,6 +152,8 @@ function InstanceSettings({ instance }: { readonly instance: Instance }) {
   const [deleting, setDeleting] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const { name } = instance.primaryDomain;
+  // Read with the page, so that the dialog opens on the Domains that it deletes.
+  useQuery(domainsQuery(instance.id));
   return (
     <>
       <Section title="Domain" detail={`${name}, with every domain linked to it.`}>
