@@ -7,8 +7,8 @@ cd "$(dirname "$0")/../.."
 project=${COMPOSE_PROJECT_NAME:-haku-compose-test}
 export COMPOSE_PROJECT_NAME=$project
 export COMPOSE_PROFILES=relay
-# The overlay provides the DKIM DNS fixture and the Test Send SMTP receiver.
-export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml
+# The first overlay provides the DKIM DNS fixture and the Test Send SMTP receiver, the second the seed.
+export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml:deploy/docker/seed.compose.yaml
 export HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_CONTROL_PLANE_SECRET \
   HAKU_EDGE_SECRET HAKU_SEED_MAIL_PASSWORD HAKU_WORKER_SECRET HAKU_WORKER_REGISTRY_PASSWORD \
   HAKU_DKIM_KEY_ENCRYPTION_KEY
