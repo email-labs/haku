@@ -1,86 +1,21 @@
 import { expect, type Page } from "@playwright/test";
 
+import { expectAccessible, expectNoSidewaysScroll, openPage, test, userMenu } from "./install";
 import {
-  addUser,
-  createOrganization,
-  expectAccessible,
-  expectNoSidewaysScroll,
-  home,
-  openPage,
-  publish,
-  signInAs,
-  test,
-  userMenu,
-  withoutCompute,
-} from "./install";
+  add,
+  askToDelete,
+  button,
+  checked,
+  confirmation,
+  createMailAccount,
+  inDialog,
+  start,
+  title,
+  verify,
+} from "./settings-helpers";
 
 // A trace records the answer that has a Mail Account's password.
 test.use({ trace: "off" });
-
-const title = (page: Page, name: string) => page.getByRole("heading", { name, level: 1 });
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const confirmation = (page: Page) => page.getByRole("alertdialog");
-const inDialog = (page: Page, name: string) =>
-  confirmation(page).getByRole("button", { name, exact: true });
-const selector = (page: Page, name: string) =>
-  page.getByRole("combobox", { name: `Domain: ${name}` });
-const checked = (page: Page) => expect(page.getByText("Checking the records")).toBeHidden();
-
-/** Adds or links a domain in the open dialog, which leads to its page. */
-async function add(page: Page, action: "Add a domain" | "Link domain", name: string) {
-  await page.getByRole("button", { name: action }).click();
-  await page.getByRole("dialog").getByRole("textbox", { name: "Domain" }).fill(name);
-  await page.keyboard.press("Enter");
-  await expect(title(page, name)).toBeVisible();
-  await expect(page.getByRole("dialog")).toBeHidden();
-  await checked(page);
-}
-
-/** Opens a Domain's page and asks to delete it. */
-async function askToDelete(page: Page, name: string) {
-  await openPage(page, "Domains");
-  await page.getByRole("link", { name, exact: true }).click();
-  await expect(title(page, name)).toBeVisible();
-  await checked(page);
-  await button(page, "Delete domain").click();
-}
-
-/** Publishes what verifies the Domain whose page is open, beside `others`, and has it checked. */
-async function verify(page: Page, name: string, others: Parameters<typeof publish>[0] = {}) {
-  const ownership = await page
-    .getByRole("listitem", { name: "TXT record" })
-    .getByRole("textbox", { name: "Value" })
-    .inputValue();
-  const records = { ...others, [`_haku.${name}.`]: [[ownership]] };
-  await publish(records);
-  await button(page, "Check now").click();
-  await expect(page.getByText(`${name} is verified`)).toBeVisible();
-  return records;
-}
-
-/** Creates a Mail Account on the open Instance's first verified Domain. */
-async function createMailAccount(page: Page, address: string) {
-  await openPage(page, "Mail accounts");
-  await button(page, "Create mail account").first().click();
-  const form = page.getByRole("dialog", { name: "Create mail account" });
-  await form.getByRole("textbox", { name: "Address" }).fill(address.replace(/@.*/, ""));
-  await page.keyboard.press("Enter");
-  const created = page.getByRole("dialog", { name: "Mail account created" });
-  await expect(created.getByRole("textbox", { name: "Address" })).toHaveValue(address);
-  await created.getByRole("button", { name: "Done" }).click();
-  await expect(page.getByRole("row", { name: address })).toBeVisible();
-}
-
-/** Signs in a new User whose Organization has one domain, and opens that domain's page. */
-async function start(page: Page, user: string, organization: string, domain: string) {
-  await signInAs(page, await addUser(user));
-  await expect(title(page, "No organization")).toBeVisible();
-  const organizationId = await createOrganization(page, organization);
-  await page.goto(`/${organizationId}`);
-  await expect(title(page, "Add your first domain")).toBeVisible();
-  await add(page, "Add a domain", domain);
-  return organizationId;
-}
 
 test("a User renames the Organization and copies the IDs", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -307,82 +242,6 @@ test("a User deletes a Domain, once nothing stands in the way", async ({ page })
     await expectAccessible(page);
     await page.keyboard.press("Escape");
     await expect(confirmation(page)).toBeHidden();
-  });
-});
-
-test("a User deletes a domain with everything in it", async ({ page }) => {
-  await start(page, "Dorothy", "Vitamins", "insulin.test");
-  const insulin = page.url();
-  const addresses = [insulin, insulin.replace(/domains\/.*/, "mail-accounts")];
-  await test.step("it has another Domain and a Mail Account", async () => {
-    const records = await verify(page, "insulin.test");
-    await createMailAccount(page, "crowfoot@insulin.test");
-    await openPage(page, "Domains");
-    await add(page, "Link domain", "cobalamin.test");
-    addresses.push(page.url());
-    await openPage(page, "Domains");
-    await add(page, "Add a domain", "ribosome.test");
-    await verify(page, "ribosome.test", records);
-    await createMailAccount(page, "yonath@ribosome.test");
-  });
-  await selector(page, "ribosome.test").click();
-  await page.getByRole("option", { name: "insulin.test" }).click();
-  await expect(page.getByRole("row", { name: "crowfoot@insulin.test" })).toBeVisible();
-  await openPage(page, "Settings");
-
-  await test.step("a deletion that fails halfway can be repeated", async () => {
-    await button(page, "Delete everything").click();
-    await confirmation(page).getByRole("textbox").fill("insulin.test");
-    await withoutCompute(async () => {
-      await page.keyboard.press("Enter");
-      await expect(confirmation(page)).toContainText(
-        "Haku did not confirm that insulin.test is deleted",
-        { timeout: 40_000 },
-      );
-      await expectAccessible(page);
-      await inDialog(page, "Cancel").click();
-      await expect(selector(page, "insulin.test, Not verified yet")).toBeVisible();
-      await page.reload();
-      await expect(selector(page, "insulin.test, Not verified yet")).toBeVisible();
-    });
-  });
-
-  await test.step("deleting it leads to the domain that is left", async () => {
-    await button(page, "Delete everything").click();
-    await confirmation(page).getByRole("textbox").fill("insulin.test");
-    await inDialog(page, "Delete everything").click();
-    await expect(home(page)).toBeVisible();
-    await expect(confirmation(page)).toBeHidden();
-    await expect(page.getByRole("row", { name: "yonath@ribosome.test" })).toBeVisible();
-    await selector(page, "ribosome.test").click();
-    await expect(page.getByRole("option")).toHaveCount(1);
-    await page.keyboard.press("Escape");
-  });
-
-  await test.step("its Domains and Mail Accounts are gone, and nothing else", async () => {
-    const ribosome = page.url();
-    for (const address of addresses) {
-      await page.goto(address);
-      await expect(title(page, "Page not found")).toBeVisible();
-    }
-    await page.goto(ribosome);
-    await expect(page.getByRole("row", { name: "yonath@ribosome.test" })).toBeVisible();
-    await openPage(page, "Domains");
-    await page.getByRole("link", { name: "ribosome.test", exact: true }).click();
-    await expect(page.getByText("ribosome.test is verified")).toBeVisible();
-  });
-
-  await test.step("deleting the only one asks for a domain", async () => {
-    await askToDelete(page, "ribosome.test");
-    await confirmation(page).getByRole("textbox").fill("ribosome.test");
-    await page.keyboard.press("Enter");
-    await expect(title(page, "Add your first domain")).toBeVisible();
-    await expect(confirmation(page)).toBeHidden();
-    await expectAccessible(page);
-    // Both names are free again.
-    await add(page, "Add a domain", "insulin.test");
-    await openPage(page, "Domains");
-    await add(page, "Link domain", "cobalamin.test");
   });
 });
 

@@ -9,20 +9,30 @@ const settings = {
   HAKU_EDGE_HOSTNAME: "mx.example.test",
 };
 
-function rejects(name: string, changes: Record<string, string>) {
-  const result = Bun.spawnSync([process.execPath, import.meta.dir + "/../src/server.ts"], {
+async function rejects(name: string, changes: Record<string, string>) {
+  const proc = Bun.spawn([process.execPath, import.meta.dir + "/../src/server.ts"], {
     env: { ...settings, ...changes },
-    timeout: 5000,
+    stdout: "pipe",
+    stderr: "pipe",
   });
-  expect(result.exitCode).toBe(1);
-  const output = result.stdout.toString() + result.stderr.toString();
-  expect(output).toContain(`Missing or invalid setting ${name}`);
-  expect(output).not.toContain("sentinel");
+  const timer = setTimeout(() => proc.kill(), 5000);
+  try {
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    expect(exitCode).toBe(1);
+    const output = stdout + stderr;
+    expect(output).toContain(`Missing or invalid setting ${name}`);
+    expect(output).not.toContain("sentinel");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-test("a partial SMTP configuration names the missing sender", () => {
-  rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" });
-});
+test.concurrent("a partial SMTP configuration names the missing sender", () =>
+  rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" }));
 
 // Some mail libraries read options from the URL, among them ones that turn TLS off.
 for (const [flaw, value] of Object.entries({
@@ -32,13 +42,12 @@ for (const [flaw, value] of Object.entries({
   "a password without a user": "smtp://:sentinel@sentinel.test",
   "a password that is not percent-encoded": "smtp://user:sentinel%@sentinel.test",
 })) {
-  test(`rejects an SMTP URL with ${flaw}`, () => {
-    rejects("HAKU_SMTP_URL", { HAKU_SMTP_URL: value, HAKU_SMTP_FROM: "haku@example.test" });
-  });
+  test.concurrent(`rejects an SMTP URL with ${flaw}`, () =>
+    rejects("HAKU_SMTP_URL", { HAKU_SMTP_URL: value, HAKU_SMTP_FROM: "haku@example.test" }));
 }
 
 for (const name of Object.keys(settings)) {
-  test(`requires ${name}`, () => rejects(name, { [name]: "" }));
+  test.concurrent(`requires ${name}`, () => rejects(name, { [name]: "" }));
 }
 
 for (const [name, value] of Object.entries({
@@ -55,14 +64,15 @@ for (const [name, value] of Object.entries({
   HAKU_GITHUB_CLIENT_ID: "sentinel id",
   HAKU_GITHUB_CLIENT_SECRET: "sentinel secret",
 })) {
-  test(`rejects invalid ${name}`, () => rejects(name, { [name]: value }));
+  test.concurrent(`rejects invalid ${name}`, () => rejects(name, { [name]: value }));
 }
 
-test("a sender needs an SMTP server", () => {
-  rejects("HAKU_SMTP_URL", { HAKU_SMTP_FROM: "Haku <sentinel@example.test>" });
-});
+test.concurrent("a sender needs an SMTP server", () =>
+  rejects("HAKU_SMTP_URL", { HAKU_SMTP_FROM: "Haku <sentinel@example.test>" }));
 
-test("GitHub needs both credentials", () => {
-  rejects("HAKU_GITHUB_CLIENT_ID", { HAKU_GITHUB_CLIENT_SECRET: "sentinel" });
-  rejects("HAKU_GITHUB_CLIENT_SECRET", { HAKU_GITHUB_CLIENT_ID: "sentinel" });
+test.concurrent("GitHub needs both credentials", async () => {
+  await Promise.all([
+    rejects("HAKU_GITHUB_CLIENT_ID", { HAKU_GITHUB_CLIENT_SECRET: "sentinel" }),
+    rejects("HAKU_GITHUB_CLIENT_SECRET", { HAKU_GITHUB_CLIENT_ID: "sentinel" }),
+  ]);
 });
