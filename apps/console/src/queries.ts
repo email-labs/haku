@@ -166,17 +166,38 @@ export const storageQuotaQuery = (instanceId: InstanceId) =>
     queryFn: () => management().storageQuotas.readInstance({ params: { instanceId } }),
   });
 
+/** The lists that show a Domain's status: the Domains, and the Instances for their Primary Domain. */
+const domainStatusLists: readonly QueryKey[] = [["domains"], ["instances"]];
+
 /**
- * Runs a Domain's Record Checks, after which `domainQuery` has the results. When the Domain no
- * longer exists, `domainQuery` fails with the same `NotFoundError`.
+ * Writes the results of a Domain's Record Checks into the lists that have it. Only the results: a
+ * change that ended while the checks ran can have made another Domain primary, or deleted this one.
+ */
+function showRecordChecks(cache: QueryClient, { id, instanceId, status, requiredRecords }: Domain) {
+  cache.setQueryData(domainsQuery(instanceId).queryKey, (domains) =>
+    domains?.map((domain) => (domain.id === id ? { ...domain, status, requiredRecords } : domain)),
+  );
+  cache.setQueriesData<readonly Instance[]>({ queryKey: ["instances"] }, (instances) =>
+    instances?.map((instance) =>
+      instance.primaryDomain.id === id
+        ? { ...instance, primaryDomain: { ...instance.primaryDomain, status } }
+        : instance,
+    ),
+  );
+}
+
+/**
+ * Runs a Domain's Record Checks, after which `domainQuery` and the lists have the results. When the
+ * Domain no longer exists, `domainQuery` fails with the same `NotFoundError`.
  */
 export function useRecordChecks(domainId: DomainId) {
   const queryClient = useQueryClient();
   const { queryKey } = domainQuery(domainId);
   /** Reads the lists that show the Domain's status again. They say themselves how that goes. */
   const refreshLists = () => {
-    void queryClient.invalidateQueries({ queryKey: ["domains"] });
-    void queryClient.invalidateQueries({ queryKey: ["instances"] });
+    for (const list of domainStatusLists) {
+      void queryClient.invalidateQueries({ queryKey: list });
+    }
   };
   return useMutation({
     mutationFn: async () => {
@@ -186,8 +207,13 @@ export function useRecordChecks(domainId: DomainId) {
     },
     onSuccess: async (domain) => {
       // So would one that began while they ran, as when the User came back to the tab.
-      await queryClient.cancelQueries({ queryKey });
+      await Promise.all(
+        [queryKey, ...domainStatusLists].map((shown) =>
+          queryClient.cancelQueries({ queryKey: shown }),
+        ),
+      );
       queryClient.setQueryData(queryKey, domain);
+      showRecordChecks(queryClient, domain);
       refreshLists();
     },
     onError: async (error) => {

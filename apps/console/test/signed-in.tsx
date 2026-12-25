@@ -140,6 +140,8 @@ export function serveUntilDropped(
   later: Record<string, Answer>,
 ) {
   let offline = false;
+  // Record Checks are run with a POST too, but create nothing.
+  const creates = change.startsWith("POST") && !change.endsWith("/record-checks");
   serve({
     ...answers,
     [change]: () => {
@@ -158,7 +160,7 @@ export function serveUntilDropped(
       }
       return answer === undefined
         ? new Response(null, { status: 204 })
-        : Response.json(answer, { status: change.startsWith("POST") ? 201 : 200 });
+        : Response.json(answer, { status: creates ? 201 : 200 });
     },
   });
   return async () => {

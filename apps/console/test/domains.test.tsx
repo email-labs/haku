@@ -428,6 +428,76 @@ test.each(drops)("a Domain made primary shows when the connection drops %s", asy
   await screen.findByRole("button", { name: "Make primary: example.test" });
 });
 
+const admitted: Domain = { ...passing, status: "admitted" };
+const admittedInstance = {
+  ...first,
+  primaryDomain: { ...first.primaryDomain, status: "admitted" },
+};
+
+/** Follows the Domains page to the Domain's own, which runs its Record Checks. */
+async function openDomain() {
+  fireEvent.click(await screen.findByRole("link", { name: "example.test" }));
+  await screen.findByText(/example\.test is verified/);
+}
+
+/** Expects the Domains page and the domain selector to say that the Domain is verified. */
+async function expectVerified() {
+  const domains = await screen.findByRole("grid", { name: "Domains" });
+  expect(within(domains).queryAllByText("Not verified yet")).toEqual([]);
+  within(domains).getAllByText("Verified");
+  within(domains).getByText("1 of 1 pass");
+  await screen.findAllByRole("combobox", { name: "Domain: example.test" });
+}
+
+test.each(drops)(
+  "a verified Domain shows in the lists when the connection drops %s",
+  async (drop) => {
+    serve({
+      [`GET ${domainsPath}`]: () => list(domain),
+      [readDomain]: () => Response.json(domain),
+    });
+    const reconnect = serveUntilDropped(drop, checkRecords, admitted, {
+      [`GET ${instancesPath}`]: () => list(admittedInstance),
+      [`GET ${domainsPath}`]: () => list(admitted),
+    });
+    open(`/${organizationId}/${first.id}/domains`);
+    await openDomain();
+    openDomains();
+    await expectVerified();
+    await reconnect();
+    await expectVerified();
+  },
+);
+
+test("a list read that began before the checks does not hide their results", async () => {
+  const checks = Promise.withResolvers<Response>();
+  const stale = later();
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain),
+    [readDomain]: () => Response.json(domain),
+    [checkRecords]: () => checks.promise,
+  });
+  const router = open(`/${organizationId}/${first.id}/domains`);
+  const link = await screen.findByRole("link", { name: "example.test" });
+  serve({ ...answers, [`GET ${domainsPath}`]: stale.asked });
+  lookAtTab();
+  await vi.waitFor(() => expect(stale.asked).toHaveBeenCalled());
+  fireEvent.click(link);
+  await screen.findByText("Checking the records of example.test");
+
+  // A page without the list, where nothing reads it again in place of the earlier read.
+  await router.navigate({
+    to: "/$organizationId/$instanceId/settings",
+    params: { organizationId, instanceId: first.id },
+  });
+  goOffline();
+  checks.resolve(Response.json(admitted));
+  await screen.findAllByRole("combobox", { name: "Domain: example.test" });
+  await stale.answer({ data: [domain], nextCursor: null });
+  openDomains();
+  await expectVerified();
+});
+
 test("a domain missing from a list that waits to be read again is not said to be gone", async () => {
   serve({ [`GET ${domainsPath}`]: () => list(domain) });
   const router = open(`/${organizationId}/${first.id}/domains`);
