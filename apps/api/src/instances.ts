@@ -4,22 +4,15 @@ import { InstanceDomainsChanged } from "@haku/contract/instances";
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import { Conflict, NotFound } from "@haku/contract/problems";
-import { DomainId, InstanceId, type OrganizationId } from "@haku/id";
+import { type DomainId, InstanceId, type OrganizationId } from "@haku/id";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
-import { SecureRandom } from "effect/crypto";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
 import { ownedByCaller } from "./caller";
 import { callCompute, type ComputeConfig, computeErrors } from "./compute";
 import { Registry } from "./database";
-import {
-  domainAlreadyAdmitted,
-  domainStatus,
-  insertRecordChecks,
-  normalizeDomain,
-  requestComputeRecordChecks,
-} from "./domains";
+import { Domains, domainStatus, normalizeDomain } from "./domains";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { readOrganization } from "./organizations";
@@ -77,19 +70,6 @@ const readDefaultStorageQuotas = Effect.fn("readDefaultStorageQuotas")(function*
   };
 });
 
-const ensureDomainNotAdmitted = Effect.fn("ensureDomainNotAdmitted")(function* (
-  registry: Pick<Effect.Success<typeof Registry>, "select">,
-  domain: string,
-) {
-  const [admitted] = yield* registry
-    .select({ name: domains.name })
-    .from(domains)
-    .where(eq(domains.name, domain));
-  if (admitted !== undefined) {
-    return yield* domainAlreadyAdmitted();
-  }
-});
-
 /** Lists an Organization's Instances with each one's Primary Domain, oldest first. */
 export const listInstances = Effect.fn("listInstances")(function* (
   organizationId: OrganizationId,
@@ -139,20 +119,10 @@ export const listInstances = Effect.fn("listInstances")(function* (
  * Has Compute check a new Instance's first Domain, before anything is written. `insertInstance`
  * takes the result.
  */
-export const prepareInstance = Effect.fn("prepareInstance")(function* (
-  config: ComputeConfig,
-  rawDomain: string,
-) {
-  const registry = yield* Registry;
-  const random = yield* SecureRandom.SecureRandom;
-  const domain = normalizeDomain(rawDomain);
-  yield* ensureDomainNotAdmitted(registry, domain);
-
+export const prepareInstance = Effect.fn("prepareInstance")(function* (domain: string) {
+  const service = yield* Domains;
   const id = yield* Effect.sync(InstanceId.make);
-  const domainId = yield* Effect.sync(DomainId.make);
-  const token = yield* random.uuidV4();
-  const { records } = yield* requestComputeRecordChecks(config, { instanceId: id, domain }, token);
-  return { id, domainId, domain, token, records };
+  return { id, firstDomain: yield* service.prepareFirst({ instanceId: id, domain }) };
 });
 
 /**
@@ -161,33 +131,26 @@ export const prepareInstance = Effect.fn("prepareInstance")(function* (
  */
 export const insertInstance = Effect.fn("insertInstance")(function* (
   organizationId: OrganizationId,
-  { id, domainId, domain, token, records }: Effect.Success<ReturnType<typeof prepareInstance>>,
+  { id, firstDomain }: Effect.Success<ReturnType<typeof prepareInstance>>,
 ) {
   const registry = yield* Registry;
   yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
       const defaults = yield* readDefaultStorageQuotas(transaction);
-      yield* ensureDomainNotAdmitted(transaction, domain);
       yield* transaction.insert(instances).values({
         id,
         organizationId,
-        primaryDomainId: domainId,
+        primaryDomainId: firstDomain.id,
         storageLimitBytes: defaults.instanceLimitBytes,
         mailAccountStorageDefaultBytes: defaults.mailAccountDefaultBytes,
       });
-      yield* transaction.insert(domainClaims).values({
-        id: domainId,
-        domain,
-        instanceId: id,
-        token,
-      });
-      yield* insertRecordChecks(transaction, { instanceId: id, domain }, records);
+      yield* firstDomain.insert(transaction);
     }),
   );
   return {
     id,
     organizationId,
-    primaryDomain: { id: domainId, name: domain, status: "pending" as const },
+    primaryDomain: { id: firstDomain.id, name: firstDomain.name, status: "pending" as const },
   };
 });
 
@@ -196,13 +159,12 @@ export const insertInstance = Effect.fn("insertInstance")(function* (
  * Storage Quotas. Creates both or neither.
  */
 export const createInstance = Effect.fn("createInstance")(function* (
-  config: ComputeConfig,
   organizationId: OrganizationId,
   domain: string,
 ) {
   yield* readOrganization(organizationId);
   yield* readDefaultStorageQuotas(yield* Registry);
-  return yield* insertInstance(organizationId, yield* prepareInstance(config, domain));
+  return yield* insertInstance(organizationId, yield* prepareInstance(domain));
 });
 
 /** Reads an Instance, its Primary Domain and its Storage Quota usage and limits. */
@@ -392,11 +354,12 @@ export function instanceHandlers(config: ComputeConfig) {
         ),
       )
       .handle("create", ({ params, payload }) =>
-        createInstance(config, params.organizationId, payload.domain).pipe(
+        createInstance(params.organizationId, payload.domain).pipe(
           Effect.catchTags({
             InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
             ComputeUnavailable: computeErrors.ComputeUnavailable,
             InvalidComputeResponse: computeErrors.InvalidComputeResponse,
+            DomainOperationFailed: operationFailed,
             EffectDrizzleQueryError: operationFailed,
             SqlError: operationFailed,
           }),

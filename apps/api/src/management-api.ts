@@ -150,7 +150,7 @@ export function managementApi<E, AuthE>({
       Layer.provide(
         Layer.mergeAll(
           statusHandlers(signInMethods),
-          setupHandlers(compute, publicUrl),
+          setupHandlers(publicUrl),
           signInLinkHandlers(publicUrl, emailedLinks),
           organizationHandlers,
           instanceHandlers(compute),

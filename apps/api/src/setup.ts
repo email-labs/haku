@@ -7,7 +7,6 @@ import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 
 import { callAuth, withAuthTransaction } from "./auth";
-import type { ComputeConfig } from "./compute";
 import { Registry } from "./database";
 import { insertInstance, prepareInstance } from "./instances";
 import { hashLinkToken, makeLinkToken } from "./link-tokens";
@@ -139,13 +138,12 @@ const createAdministrator = Effect.fn("createAdministrator")(function* ({
  * up and with `NotFound` when the setup link does not authorize it.
  */
 export const setUp = Effect.fn("setUp")(function* (
-  config: ComputeConfig,
   answers: SetupAnswers,
   authorization: SetupAuthorization,
 ) {
   yield* authorization === "shell" ? requireSetupOpen() : requireSetupToken(authorization.token);
   // Compute is asked first, so that no lock is held while it looks up the DNS records.
-  const prepared = yield* prepareInstance(config, answers.domain);
+  const prepared = yield* prepareInstance(answers.domain);
   return yield* withAuthTransaction(
     Effect.gen(function* () {
       yield* claimSetup(answers, authorization);

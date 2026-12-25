@@ -6,13 +6,13 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { signIn } from "./auth";
 import { consoleRequest } from "./caller";
-import { type ComputeConfig, computeErrors } from "./compute";
+import { computeErrors } from "./compute";
 import { operationFailed } from "./failures";
 import { invalidDomain } from "./instances";
 import { requireSetupToken, setUp } from "./setup";
 
 /** Serves the setup group. `publicUrl` is the origin setup may be completed from. */
-export const setupHandlers = (config: ComputeConfig, publicUrl: Option.Option<URL>) =>
+export const setupHandlers = (publicUrl: Option.Option<URL>) =>
   HttpApiBuilder.group(managementApi, "setup", (handlers) =>
     handlers
       .handle("lookUp", ({ payload }) =>
@@ -23,7 +23,7 @@ export const setupHandlers = (config: ComputeConfig, publicUrl: Option.Option<UR
       .handle("complete", ({ payload: { token, ...answers } }) =>
         Effect.gen(function* () {
           const request = yield* consoleRequest(publicUrl);
-          const { administratorId, organization, instance } = yield* setUp(config, answers, {
+          const { administratorId, organization, instance } = yield* setUp(answers, {
             token,
           });
           yield* signIn(request, {
@@ -44,6 +44,7 @@ export const setupHandlers = (config: ComputeConfig, publicUrl: Option.Option<UR
             ComputeUnavailable: computeErrors.ComputeUnavailable,
             InvalidComputeResponse: computeErrors.InvalidComputeResponse,
             AuthFailed: operationFailed,
+            DomainOperationFailed: operationFailed,
             EffectDrizzleQueryError: operationFailed,
             SqlError: operationFailed,
             SchemaError: operationFailed,
