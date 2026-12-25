@@ -38,7 +38,7 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         let address: String = sqlx::query_scalar("SELECT address FROM mail_accounts WHERE id = ?")
             .bind(Text(mail_account_id))
-            .fetch_one(&mut connection)
+            .fetch_one(&mut *connection)
             .await?;
         Ok(address
             .parse()
@@ -60,7 +60,7 @@ impl InstanceDatabases {
             "SELECT address, storage_usage, change_counter FROM mail_accounts WHERE id = ?",
         )
         .bind(Text(mail_account_id))
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(MailAccountStorageSnapshot {
             address: address
@@ -85,7 +85,7 @@ impl InstanceDatabases {
         Ok(
             sqlx::query_scalar("SELECT storage_usage FROM mail_accounts WHERE address = ?")
                 .bind(address.as_str())
-                .fetch_optional(&mut connection)
+                .fetch_optional(&mut *connection)
                 .await?
                 .map(counter_u64)
                 .transpose()?,
@@ -114,7 +114,7 @@ impl InstanceDatabases {
             separated.push_bind(address.as_str());
         }
         separated.push_unseparated(")");
-        let rows: Vec<(String, i64)> = query.build_query_as().fetch_all(&mut connection).await?;
+        let rows: Vec<(String, i64)> = query.build_query_as().fetch_all(&mut *connection).await?;
         let mut usage = BTreeMap::new();
         for (address, bytes) in rows {
             usage.insert(address, counter_u64(bytes)?);
@@ -137,7 +137,7 @@ impl InstanceDatabases {
             "SELECT address, storage_usage FROM mail_accounts WHERE id = ?",
         )
         .bind(Text(mail_account_id))
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?
         .map(|(address, bytes)| {
             let address = address

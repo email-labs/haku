@@ -789,9 +789,19 @@ pub(crate) mod tests {
             envelope,
             body_structure,
         } = haku_protocol::imap::message_metadata(&bob_messages[0].1);
-        assert_eq!(mailbox.messages[0].envelope.as_ref(), Some(&envelope));
+        let metadata = compute
+            .databases
+            .mailbox_message_metadata(
+                instance(),
+                &account_id,
+                mailbox.id,
+                &[mailbox.messages[0].uid],
+            )
+            .await?;
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].metadata.envelope.as_ref(), Some(&envelope));
         assert_eq!(
-            mailbox.messages[0].body_structure.as_ref(),
+            metadata[0].metadata.body_structure.as_ref(),
             Some(&body_structure)
         );
 

@@ -272,7 +272,7 @@ impl InstanceDatabases {
         .bind(limits.instance.is_some())
         .bind(now)
         .bind(address.as_str())
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         let Some((account_used, instance_used)) = usage else {
             return Ok(RecipientStorageEstimate::UnknownMailAccount);

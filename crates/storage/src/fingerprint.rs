@@ -1,6 +1,6 @@
 //! Recognising a message that a sender delivers again after a partial failure.
 
-use sha2::{Digest, Sha256};
+use aws_lc_rs::digest::{Context, SHA256};
 
 /// Header fields that differ between delivery attempts, so they do not identify the message.
 const TRACE_FIELDS: [&[u8]; 3] = [b"received", b"return-path", b"authentication-results"];
@@ -17,7 +17,7 @@ impl DeliveryFingerprint {
     #[must_use]
     pub fn of(message: &[u8]) -> Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut hasher = Sha256::new();
+        let mut hasher = Context::new(&SHA256);
         let mut rest = message;
         let mut skipping = false;
         while let Some(line) = next_line(rest) {
@@ -39,7 +39,8 @@ impl DeliveryFingerprint {
         hasher.update(rest);
         Self(
             hasher
-                .finalize()
+                .finish()
+                .as_ref()
                 .iter()
                 .flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xf)]])
                 .map(char::from)
@@ -114,6 +115,27 @@ mod tests {
         assert_eq!(
             DeliveryFingerprint::of(first),
             DeliveryFingerprint::of(retried)
+        );
+    }
+
+    #[test]
+    fn known_sha256_vectors_match_standard_digests() {
+        // FIPS 180-4 / RFC 6234 empty input vector.
+        assert_eq!(
+            DeliveryFingerprint::of(b"").as_str(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // RFC 5322 message without trace headers hashes all raw bytes.
+        assert_eq!(
+            DeliveryFingerprint::of(MESSAGE).as_str(),
+            "1d440c891446f2f80a1ca4c274d5b47359abf236441b1de8ab891ed8fb584279"
+        );
+        // Same message with prepended folded trace headers produces the identical digest.
+        let retried = b"Return-Path: <a@x>\r\nReceived: from relay\r\n\tby mx; Mon, 1 Jan 2024\r\n\
+                        Subject: hi\r\nMessage-ID: <1@x>\r\n\r\nbody\r\n";
+        assert_eq!(
+            DeliveryFingerprint::of(retried).as_str(),
+            "1d440c891446f2f80a1ca4c274d5b47359abf236441b1de8ab891ed8fb584279"
         );
     }
 }

@@ -224,7 +224,7 @@ impl InstanceDatabases {
         let stored =
             sqlx::query_scalar::<_, String>("SELECT mode FROM dkim_domains WHERE domain = ?")
                 .bind(domain)
-                .fetch_optional(&mut connection)
+                .fetch_optional(&mut *connection)
                 .await?;
         let mode = match stored {
             Some(text) => DkimMode::parse(&text)?,
@@ -253,7 +253,7 @@ impl InstanceDatabases {
              WHERE d.domain = ?",
         )
         .bind(domain)
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         let Some(row) = row else {
             return Ok((DkimMode::ProviderManaged, None));

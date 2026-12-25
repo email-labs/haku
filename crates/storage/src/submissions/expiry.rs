@@ -47,7 +47,7 @@ impl InstanceDatabases {
             .bind(ended_before)
             .bind(accepted_before)
             .bind(1_i64)
-            .fetch_optional(&mut connection)
+            .fetch_optional(&mut *connection)
             .await?;
         if due.is_none() {
             return Ok(ExpiredSubmissions::default());

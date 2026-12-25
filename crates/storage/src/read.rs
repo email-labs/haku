@@ -195,7 +195,8 @@ pub struct EmailSort {
 pub struct EmailQuery {
     /// The condition, or every message when absent.
     pub filter: Option<EmailFilter>,
-    /// The sort, first criterion first; ties are broken by delivery order.
+    /// The sort, first criterion first; when empty, orders newest received first, and ties are
+    /// broken by message ID.
     pub sort: Vec<EmailSort>,
     /// Whether to keep only the first message of each thread.
     pub collapse_threads: bool,
@@ -237,7 +238,7 @@ impl InstanceDatabases {
             "SELECT id, password_hash FROM mail_accounts WHERE address = ?",
         )
         .bind(address.as_str())
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         Ok(row.map(|(Text(id), password_hash)| MailAccountCredential { id, password_hash }))
     }
@@ -352,13 +353,8 @@ impl InstanceDatabases {
             query = query.bind(id);
         }
         let rows = query.fetch_all(&mut *transaction).await?;
-        let mut mailboxes = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT mm.message_id, mm.mailbox_id FROM mailbox_messages mm
-             JOIN mailboxes b ON b.id = mm.mailbox_id
-             WHERE b.mail_account_id = ? AND mm.message_id IN ({list})
-             ORDER BY mm.mailbox_id"
-        )))
-        .bind(Text(mail_account_id));
+        let mut mailboxes = sqlx::query(sqlx::AssertSqlSafe(email_mailboxes_sql(&list)))
+            .bind(Text(mail_account_id));
         for id in &ids {
             mailboxes = mailboxes.bind(id);
         }
@@ -457,22 +453,12 @@ impl InstanceDatabases {
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin().await?;
         let change_counter = change_counter(&mut transaction, mail_account_id).await?;
-        let rows = sqlx::query_as::<_, (i64, String, Option<i64>, bool, bool)>(
-            "SELECT c.change, c.entity_id,
-                    (SELECT min(f.change) FROM changes f
-                     WHERE f.mail_account_id = c.mail_account_id AND f.data_type = c.data_type
-                       AND f.entity_id = c.entity_id AND f.kind = 'created'),
-                    c.kind = 'counts',
-                    c.kind = 'destroyed'
-             FROM changes c
-             WHERE c.mail_account_id = ? AND c.data_type = ? AND c.change > ?
-             ORDER BY c.change, c.entity_id",
-        )
-        .bind(Text(mail_account_id))
-        .bind(data_type.as_str())
-        .bind(since)
-        .fetch_all(&mut *transaction)
-        .await?;
+        let rows = sqlx::query_as::<_, (i64, String, Option<i64>, bool, bool)>(CHANGES_SQL)
+            .bind(Text(mail_account_id))
+            .bind(data_type.as_str())
+            .bind(since)
+            .fetch_all(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         let entries = rows
             .into_iter()
@@ -534,27 +520,7 @@ impl InstanceDatabases {
         mail_account_id: &MailAccountId,
         email_query: &EmailQuery,
     ) -> Result<EmailQueryResult, ReadMailError> {
-        let mut sql =
-            String::from("SELECT m.id, m.thread_id FROM messages m WHERE m.mail_account_id = ?");
-        let mut binds = vec![Bind::Text(mail_account_id.to_string())];
-        if let Some(filter) = &email_query.filter {
-            sql.push_str(" AND ");
-            push_filter(filter, &mut sql, &mut binds);
-        }
-        sql.push_str(" ORDER BY ");
-        for sort in &email_query.sort {
-            sql.push_str(match sort.property {
-                EmailSortProperty::ReceivedAt => "m.received_at",
-                EmailSortProperty::Size => "m.size",
-                EmailSortProperty::Subject => "coalesce(m.subject, '') COLLATE NOCASE",
-            });
-            sql.push_str(if sort.is_ascending {
-                " ASC, "
-            } else {
-                " DESC, "
-            });
-        }
-        sql.push_str("m.rowid");
+        let (sql, binds) = build_email_query(mail_account_id, email_query);
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin().await?;
         let change_counter = change_counter(&mut transaction, mail_account_id).await?;
@@ -600,7 +566,7 @@ impl InstanceDatabases {
         )
         .bind(Text(mail_account_id))
         .bind(key.as_str())
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(exists)
     }
@@ -713,6 +679,271 @@ fn count(value: i64) -> Result<u64, sqlx::Error> {
     u64::try_from(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
 
+/// Reads a data type's change log entries after a change counter, with each entity's creation change.
+const CHANGES_SQL: &str = "SELECT c.change, c.entity_id,
+                    (SELECT min(f.change) FROM changes f
+                     WHERE f.mail_account_id = c.mail_account_id AND f.data_type = c.data_type
+                       AND f.entity_id = c.entity_id AND f.kind = 'created'),
+                    c.kind = 'counts',
+                    c.kind = 'destroyed'
+             FROM changes c
+             WHERE c.mail_account_id = ? AND c.data_type = ? AND c.change > ?
+             ORDER BY c.change, c.entity_id";
+
+fn email_mailboxes_sql(list: &str) -> String {
+    format!(
+        "SELECT mm.message_id, mm.mailbox_id FROM mailbox_messages mm
+         JOIN mailboxes b ON b.id = mm.mailbox_id
+         WHERE b.mail_account_id = ? AND mm.message_id IN ({list})
+         ORDER BY mm.mailbox_id"
+    )
+}
+
+fn build_email_query(
+    mail_account_id: &MailAccountId,
+    email_query: &EmailQuery,
+) -> (String, Vec<Bind>) {
+    let mut sql =
+        String::from("SELECT m.id, m.thread_id FROM messages m WHERE m.mail_account_id = ?");
+    let mut binds = vec![Bind::Text(mail_account_id.to_string())];
+    if let Some(filter) = &email_query.filter {
+        sql.push_str(" AND ");
+        push_filter(filter, &mut sql, &mut binds);
+    }
+    sql.push_str(" ORDER BY ");
+    if email_query.sort.is_empty() {
+        sql.push_str("m.received_at DESC, m.id");
+    } else {
+        for sort in &email_query.sort {
+            sql.push_str(match sort.property {
+                EmailSortProperty::ReceivedAt => "m.received_at",
+                EmailSortProperty::Size => "m.size",
+                EmailSortProperty::Subject => "coalesce(m.subject, '') COLLATE NOCASE",
+            });
+            sql.push_str(if sort.is_ascending {
+                " ASC, "
+            } else {
+                " DESC, "
+            });
+        }
+        sql.push_str("m.id");
+    }
+    (sql, binds)
+}
+
 fn decode_error(error: impl std::error::Error + Send + Sync + 'static) -> sqlx::Error {
     sqlx::Error::Decode(Box::new(error))
+}
+
+#[cfg(test)]
+mod query_plan_tests {
+    use haku_core::{
+        email_address::EmailAddress, message::ImapMetadata, storage_quota::StorageLimits,
+    };
+    use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
+    use sqlx::Row;
+
+    use super::{
+        Bind, CHANGES_SQL, EmailFilter, EmailQuery, EmailSort, EmailSortProperty,
+        build_email_query, email_mailboxes_sql,
+    };
+    use crate::{
+        DeliveryFingerprint, ExistingPassword, InstanceDatabases, MessageDelivery, NewMessage,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn instance(id: u128) -> InstanceId {
+        InstanceId::from_u128(id)
+    }
+
+    async fn explain(
+        databases: &InstanceDatabases,
+        instance_id: InstanceId,
+        sql: &str,
+        binds: &[Bind],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let mut connection = databases.open(instance_id).await?;
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+        for bind in binds {
+            query = match bind {
+                Bind::Text(text) => query.bind(text),
+                Bind::Integer(number) => query.bind(*number),
+            };
+        }
+        let rows = query.fetch_all(&mut *connection).await?;
+        rows.into_iter().map(|row| row.try_get(3)).collect()
+    }
+
+    async fn seeded()
+    -> Result<(tempfile::TempDir, InstanceDatabases, MailAccountId), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let databases = InstanceDatabases::new(directory.path().to_owned());
+        let address: EmailAddress = "mail@example.test".parse()?;
+        let account = databases
+            .provision_mail_account(instance(1), None, &address, "hash", ExistingPassword::Keep)
+            .await?
+            .id;
+        let delivery = MessageDelivery {
+            message: NewMessage {
+                id: MessageId::from_u128(1),
+                message_object: format!("{:064x}", 1u128).parse()?,
+                imap_metadata: ImapMetadata::default(),
+                size: 128,
+                received_at: 1_700_000_000,
+                subject: Some("Seed".to_owned()),
+                header_message_id: Some("1@example.test".to_owned()),
+                references: Vec::new(),
+                headers: Vec::new(),
+                sent_date: None,
+            },
+            fingerprint: DeliveryFingerprint::of(b"seed"),
+        };
+        databases
+            .deliver_message(instance(1), &address, &delivery, StorageLimits::default())
+            .await?;
+        Ok((directory, databases, account))
+    }
+
+    #[tokio::test]
+    async fn changes_and_mailbox_lookup_queries_use_covering_indexes() -> TestResult {
+        let (_directory, databases, account) = seeded().await?;
+
+        let changes_plan = explain(
+            &databases,
+            instance(1),
+            CHANGES_SQL,
+            &[
+                Bind::Text(account.to_string()),
+                Bind::Text("Email".to_owned()),
+                Bind::Integer(0),
+            ],
+        )
+        .await?;
+        assert!(
+            changes_plan.iter().any(|detail| detail.contains(
+                "SEARCH c USING COVERING INDEX changes_by_data_type (mail_account_id=? AND data_type=? AND change>?)"
+            )),
+            "unexpected changes outer plan: {changes_plan:?}"
+        );
+        assert!(
+            changes_plan.iter().any(|detail| detail.contains(
+                "SEARCH f USING COVERING INDEX changes_created_by_entity (mail_account_id=? AND data_type=? AND entity_id=?)"
+            )),
+            "unexpected changes correlated plan: {changes_plan:?}"
+        );
+        assert!(
+            changes_plan
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "changes query scanned or sorted: {changes_plan:?}"
+        );
+
+        let mailbox_sql = email_mailboxes_sql("?");
+        let mailbox_plan = explain(
+            &databases,
+            instance(1),
+            &mailbox_sql,
+            &[
+                Bind::Text(account.to_string()),
+                Bind::Text(MessageId::from_u128(1).to_string()),
+            ],
+        )
+        .await?;
+        assert!(
+            mailbox_plan.iter().any(|detail| detail.contains(
+                "SEARCH mm USING COVERING INDEX mailbox_messages_by_message (message_id=?)"
+            )),
+            "unexpected emails() mailbox lookup plan: {mailbox_plan:?}"
+        );
+        assert!(
+            mailbox_plan
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "emails() mailbox lookup sorted or scanned: {mailbox_plan:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn email_queries_use_received_at_and_mailbox_indexes_without_temp_sort() -> TestResult {
+        let (_directory, databases, account) = seeded().await?;
+
+        let omitted_sort_query = EmailQuery {
+            filter: None,
+            sort: Vec::new(),
+            collapse_threads: false,
+        };
+        let (omitted_sql, omitted_binds) = build_email_query(&account, &omitted_sort_query);
+        let omitted_plan = explain(&databases, instance(1), &omitted_sql, &omitted_binds).await?;
+        assert!(
+            omitted_plan.iter().any(|detail| detail.contains(
+                "SEARCH m USING COVERING INDEX messages_by_received_at (mail_account_id=?)"
+            )),
+            "unexpected omitted-sort query_emails plan: {omitted_plan:?}"
+        );
+        assert!(
+            omitted_plan
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "omitted-sort query_emails must not temp-sort or scan: {omitted_plan:?}"
+        );
+
+        let default_query = EmailQuery {
+            filter: None,
+            sort: vec![EmailSort {
+                property: EmailSortProperty::ReceivedAt,
+                is_ascending: false,
+            }],
+            collapse_threads: false,
+        };
+        let (default_sql, default_binds) = build_email_query(&account, &default_query);
+        let default_plan = explain(&databases, instance(1), &default_sql, &default_binds).await?;
+        assert!(
+            default_plan.iter().any(|detail| detail.contains(
+                "SEARCH m USING COVERING INDEX messages_by_received_at (mail_account_id=?)"
+            )),
+            "unexpected default query_emails plan: {default_plan:?}"
+        );
+        assert!(
+            default_plan
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "default query_emails must not temp-sort or scan: {default_plan:?}"
+        );
+
+        let other_than_query = EmailQuery {
+            filter: Some(EmailFilter::InMailboxOtherThan(vec![
+                MailboxId::from_u128(1).to_string(),
+            ])),
+            sort: vec![EmailSort {
+                property: EmailSortProperty::ReceivedAt,
+                is_ascending: false,
+            }],
+            collapse_threads: false,
+        };
+        let (other_sql, other_binds) = build_email_query(&account, &other_than_query);
+        let other_plan = explain(&databases, instance(1), &other_sql, &other_binds).await?;
+        assert!(
+            other_plan.iter().any(|detail| detail.contains(
+                "SEARCH m USING COVERING INDEX messages_by_received_at (mail_account_id=?)"
+            )),
+            "unexpected InMailboxOtherThan outer plan: {other_plan:?}"
+        );
+        assert!(
+            other_plan.iter().any(|detail| {
+                detail.contains("SEARCH x")
+                    && detail.contains("COVERING INDEX mailbox_messages_by_message (message_id=?)")
+            }),
+            "unexpected InMailboxOtherThan plan: {other_plan:?}"
+        );
+        assert!(
+            other_plan
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "InMailboxOtherThan query temp-sorted or scanned: {other_plan:?}"
+        );
+        Ok(())
+    }
 }

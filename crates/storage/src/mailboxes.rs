@@ -1,9 +1,12 @@
 //! Reading a mail account's credential, mailboxes and their messages.
 
-use std::{collections::HashMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU32,
+};
 
 use haku_core::{
-    imap::{MailboxContents, MailboxMessage},
+    imap::{CachedImapMetadata, MailboxContents, MailboxMessage, MessageImapMetadata},
     message::Uid,
 };
 use haku_id::{InstanceId, MailAccountId, MailboxId};
@@ -13,6 +16,10 @@ use crate::{
     InstanceDatabases, MessageObjectKey,
     mailbox_tree::{MailboxPath, MailboxTree},
 };
+
+/// Maximum UIDs bound in one SQLite `IN (...)` query, staying below SQLite's
+/// default `SQLITE_MAX_VARIABLE_NUMBER` limit (999 on older builds, 32766 on newer builds).
+const UID_QUERY_BATCH_SIZE: usize = 500;
 
 /// A mailbox could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +58,7 @@ impl InstanceDatabases {
         path: &str,
     ) -> Result<Option<MailboxContents>, ReadMailboxError> {
         let mut connection = self.open(instance_id).await?;
-        let mut transaction = sqlx::Connection::begin(&mut connection).await?;
+        let mut transaction = sqlx::Connection::begin(&mut *connection).await?;
         let change_counter =
             sqlx::query_scalar::<_, i64>("SELECT change_counter FROM mail_accounts WHERE id = ?")
                 .bind(Text(mail_account_id))
@@ -70,8 +77,8 @@ impl InstanceDatabases {
         let id = mailbox.id;
         let uid_validity = decode_nonzero(mailbox.uid_validity)?.into();
         let uid_next = decode_nonzero(mailbox.uid_next)?.into();
-        let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool, Option<Vec<u8>>, Option<Vec<u8>>)>(
-            "SELECT mm.message_id, mm.uid, m.size, m.received_at, mm.deleted != 0, m.imap_envelope, m.imap_body_structure
+        let rows = sqlx::query_as::<_, (String, i64, i64, i64, bool)>(
+            "SELECT mm.message_id, mm.uid, m.size, m.received_at, mm.deleted != 0
              FROM mailbox_messages mm JOIN messages m ON m.id = mm.message_id
              WHERE mm.mailbox_id = ? ORDER BY mm.uid",
         )
@@ -98,19 +105,15 @@ impl InstanceDatabases {
         }
         let messages = rows
             .into_iter()
-            .map(
-                |(message_id, uid, size, received_at, deleted, envelope, body_structure)| {
-                    Ok(MailboxMessage {
-                        uid: Uid::from(decode_nonzero(uid)?),
-                        size: u64::try_from(size).map_err(|_size_error| invalid())?,
-                        received_at,
-                        deleted,
-                        envelope,
-                        body_structure,
-                        keywords: keywords_by_message.remove(&message_id).unwrap_or_default(),
-                    })
-                },
-            )
+            .map(|(message_id, uid, size, received_at, deleted)| {
+                Ok(MailboxMessage {
+                    uid: Uid::from(decode_nonzero(uid)?),
+                    size: u64::try_from(size).map_err(|_size_error| invalid())?,
+                    received_at,
+                    deleted,
+                    keywords: keywords_by_message.remove(&message_id).unwrap_or_default(),
+                })
+            })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
         Ok(Some(MailboxContents {
             id,
@@ -119,6 +122,69 @@ impl InstanceDatabases {
             change_counter: u64::try_from(change_counter).map_err(|_invalid| invalid())?,
             messages,
         }))
+    }
+
+    /// Returns cached IMAP envelope and body structure metadata for the given UIDs in one of the
+    /// mail account's mailboxes, in ascending UID order.
+    ///
+    /// UIDs that do not exist in the mailbox or belong to another mail account are omitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened, migrated or read.
+    pub async fn mailbox_message_metadata(
+        &self,
+        instance_id: InstanceId,
+        mail_account_id: &MailAccountId,
+        mailbox_id: MailboxId,
+        uids: &[Uid],
+    ) -> Result<Vec<MessageImapMetadata>, ReadMailboxError> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sorted_uids: Vec<u32> = uids
+            .iter()
+            .map(|uid| uid.get())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut connection = self.open(instance_id).await?;
+        let mut transaction = sqlx::Connection::begin(&mut *connection).await?;
+        let mut metadata = Vec::with_capacity(sorted_uids.len());
+        for chunk in sorted_uids.chunks(UID_QUERY_BATCH_SIZE) {
+            let placeholders = placeholders(chunk.len());
+            let mut query = sqlx::query_as::<_, (i64, Option<Vec<u8>>, Option<Vec<u8>>)>(
+                sqlx::AssertSqlSafe(format!(
+                    "SELECT mm.uid, m.imap_envelope, m.imap_body_structure
+                     FROM mailbox_messages mm
+                     JOIN mailboxes b ON b.id = mm.mailbox_id
+                     JOIN messages m ON m.id = mm.message_id
+                     WHERE b.mail_account_id = ?
+                       AND m.mail_account_id = ?
+                       AND mm.mailbox_id = ?
+                       AND mm.uid IN ({placeholders})
+                     ORDER BY mm.uid"
+                )),
+            )
+            .bind(Text(mail_account_id))
+            .bind(Text(mail_account_id))
+            .bind(Text(mailbox_id));
+            for &uid in chunk {
+                query = query.bind(i64::from(uid));
+            }
+            let rows = query.fetch_all(&mut *transaction).await?;
+            for (uid, envelope, body_structure) in rows {
+                metadata.push(MessageImapMetadata {
+                    uid: Uid::from(decode_nonzero(uid)?),
+                    metadata: CachedImapMetadata {
+                        envelope,
+                        body_structure,
+                    },
+                });
+            }
+        }
+        transaction.commit().await?;
+        Ok(metadata)
     }
 
     /// Returns the message object stored under this UID in one of the mail account's mailboxes.
@@ -144,11 +210,15 @@ impl InstanceDatabases {
         .bind(Text(mail_account_id))
         .bind(Text(mailbox_id))
         .bind(i64::from(uid.get()))
-        .fetch_optional(&mut connection)
+        .fetch_optional(&mut *connection)
         .await?;
         key.map(|key| key.parse().map_err(|_key_error| invalid().into()))
             .transpose()
     }
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
 }
 
 fn invalid() -> sqlx::Error {

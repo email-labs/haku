@@ -2,11 +2,18 @@
 
 use std::sync::Arc;
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
+    routing::post,
+};
 use haku_contract::{
-    AuthenticateMailAccountRequest, AuthenticateMailAccountResponse, ListMailboxesRequest,
-    ListMailboxesResponse, MAIL_CHANGE_WAIT, MailAccountAccess, ReadMailboxRequest,
-    ReadMailboxResponse, ReadMessageRequest,
+    AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest,
+    AuthenticateMailAccountResponse, LIST_MAILBOXES_PATH, ListMailboxesRequest,
+    ListMailboxesResponse, MAIL_CHANGE_WAIT, MailAccountAccess, READ_MAILBOX_PATH,
+    READ_MESSAGE_METADATA_PATH, READ_MESSAGE_PATH, ReadMailboxRequest, ReadMailboxResponse,
+    ReadMessageMetadataRequest, ReadMessageMetadataResponse, ReadMessageRequest,
 };
 
 use crate::{
@@ -16,6 +23,33 @@ use crate::{
 
 /// Allows a mail account reference, a mailbox name or a credential encoded as JSON.
 pub(crate) const ACCESS_BODY_LIMIT: usize = 16 * 1024;
+
+/// Allows large UID lists encoded as JSON when fetching cached IMAP message metadata.
+const METADATA_BODY_LIMIT: usize = 1024 * 1024;
+
+pub(crate) fn routes() -> Router<Arc<Compute>> {
+    Router::new()
+        .route(
+            AUTHENTICATE_MAIL_ACCOUNT_PATH,
+            post(authenticate).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
+        )
+        .route(
+            LIST_MAILBOXES_PATH,
+            post(list_mailboxes).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
+        )
+        .route(
+            READ_MAILBOX_PATH,
+            post(read_mailbox).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
+        )
+        .route(
+            READ_MESSAGE_PATH,
+            post(read_message).layer(DefaultBodyLimit::max(ACCESS_BODY_LIMIT)),
+        )
+        .route(
+            READ_MESSAGE_METADATA_PATH,
+            post(read_message_metadata).layer(DefaultBodyLimit::max(METADATA_BODY_LIMIT)),
+        )
+}
 
 type JsonRequest<T> = Result<Json<T>, axum::extract::rejection::JsonRejection>;
 
@@ -99,6 +133,29 @@ pub(crate) async fn read_mailbox(
         .await
         .map_err(|cause| internal_error_caused_by("cannot read a mailbox", cause))?;
     Ok(Json(ReadMailboxResponse { mailbox: contents }))
+}
+
+/// Returns cached IMAP envelope and body structure metadata for a batch of UIDs in one mailbox.
+pub(crate) async fn read_message_metadata(
+    State(compute): State<Arc<Compute>>,
+    request: JsonRequest<ReadMessageMetadataRequest>,
+) -> Result<Json<ReadMessageMetadataResponse>, StatusCode> {
+    let Json(request) = request.map_err(|rejection| rejection.status())?;
+    let MailAccountAccess {
+        instance_id,
+        mail_account_id,
+    } = request.mail_account;
+    let messages = compute
+        .databases
+        .mailbox_message_metadata(
+            instance_id,
+            &mail_account_id,
+            request.mailbox_id,
+            &request.uids,
+        )
+        .await
+        .map_err(|cause| internal_error_caused_by("cannot read message metadata", cause))?;
+    Ok(Json(ReadMessageMetadataResponse { messages }))
 }
 
 /// Returns the stored message as the response body.
@@ -188,6 +245,174 @@ mod tests {
             response.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
             "{response}"
         );
+        Ok(())
+    }
+
+    struct SeededAccess {
+        _directory: tempfile::TempDir,
+        compute: Arc<Compute>,
+        instance_a: haku_id::InstanceId,
+        instance_b: haku_id::InstanceId,
+        owner_id: haku_id::MailAccountId,
+        peer_id: haku_id::MailAccountId,
+        expected_meta: haku_core::message::ImapMetadata,
+    }
+
+    async fn seed_access() -> anyhow::Result<SeededAccess> {
+        use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
+        use haku_id::{InstanceId, MessageId};
+        use haku_storage::{DeliveryFingerprint, ExistingPassword, MessageDelivery, NewMessage};
+
+        let (directory, compute) = crate::delivery::tests::test_compute(4096).await?;
+        let instance_a = InstanceId::from_u128(10);
+        let instance_b = InstanceId::from_u128(20);
+        let owner_addr: EmailAddress = "owner@example.test".parse()?;
+        let peer_addr: EmailAddress = "peer@example.test".parse()?;
+        let owner_id = compute
+            .databases
+            .provision_mail_account(
+                instance_a,
+                None,
+                &owner_addr,
+                "hash",
+                ExistingPassword::Keep,
+            )
+            .await?
+            .id;
+        let peer_id = compute
+            .databases
+            .provision_mail_account(instance_a, None, &peer_addr, "hash", ExistingPassword::Keep)
+            .await?
+            .id;
+        compute
+            .databases
+            .provision_mail_account(
+                instance_b,
+                None,
+                &owner_addr,
+                "hash",
+                ExistingPassword::Keep,
+            )
+            .await?;
+
+        let raw = b"From: Ana <ana@outside.test>\r\nSubject: Lazy\r\n\r\nHello\r\n";
+        let expected_meta = haku_protocol::imap::message_metadata(raw);
+        let object_key = compute.message_storage.put(instance_a, raw).await?;
+        compute
+            .databases
+            .deliver_message(
+                instance_a,
+                &owner_addr,
+                &MessageDelivery {
+                    message: NewMessage {
+                        id: MessageId::from_u128(1),
+                        message_object: object_key,
+                        imap_metadata: expected_meta.clone(),
+                        size: u64::try_from(raw.len())?,
+                        received_at: 1_700_000_001,
+                        subject: Some("Lazy".to_owned()),
+                        header_message_id: None,
+                        references: Vec::new(),
+                        headers: Vec::new(),
+                        sent_date: None,
+                    },
+                    fingerprint: DeliveryFingerprint::of(raw),
+                },
+                StorageLimits::default(),
+            )
+            .await?;
+        Ok(SeededAccess {
+            _directory: directory,
+            compute,
+            instance_a,
+            instance_b,
+            owner_id,
+            peer_id,
+            expected_meta,
+        })
+    }
+
+    #[tokio::test]
+    async fn read_mailbox_omits_imap_metadata_and_metadata_endpoint_enforces_isolation()
+    -> anyhow::Result<()> {
+        use axum::{Json, extract::State};
+        use haku_contract::{MailAccountAccess, ReadMailboxRequest, ReadMessageMetadataRequest};
+        use haku_core::{
+            imap::{CachedImapMetadata, MessageImapMetadata},
+            message::Uid,
+        };
+
+        use super::{read_mailbox, read_message_metadata};
+
+        let seeded = seed_access().await?;
+        let owner_access = MailAccountAccess {
+            instance_id: seeded.instance_a,
+            mail_account_id: seeded.owner_id,
+        };
+
+        // SELECT / NOOP / IDLE read_mailbox JSON carries no envelope or body_structure blobs.
+        let Json(mailbox_response) = read_mailbox(
+            State(Arc::clone(&seeded.compute)),
+            Ok(Json(ReadMailboxRequest {
+                mail_account: owner_access,
+                name: "INBOX".to_owned(),
+                after_change: None,
+            })),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("read_mailbox failed: {status}"))?;
+        let serialized = serde_json::to_value(&mailbox_response)?;
+        let message_json = &serialized["mailbox"]["messages"][0];
+        assert!(message_json.get("envelope").is_none(), "{serialized}");
+        assert!(message_json.get("body_structure").is_none(), "{serialized}");
+        let mailbox = mailbox_response
+            .mailbox
+            .ok_or_else(|| anyhow::anyhow!("INBOX exists"))?;
+        let uid = mailbox.messages[0].uid;
+
+        let Json(meta_response) = read_message_metadata(
+            State(Arc::clone(&seeded.compute)),
+            Ok(Json(ReadMessageMetadataRequest {
+                mail_account: owner_access,
+                mailbox_id: mailbox.id,
+                uids: vec![uid, Uid::new(99).expect("nonzero")],
+            })),
+        )
+        .await
+        .map_err(|status| anyhow::anyhow!("read_message_metadata failed: {status}"))?;
+        assert_eq!(
+            meta_response.messages,
+            vec![MessageImapMetadata {
+                uid,
+                metadata: CachedImapMetadata {
+                    envelope: Some(seeded.expected_meta.envelope),
+                    body_structure: Some(seeded.expected_meta.body_structure),
+                },
+            }]
+        );
+
+        for denied in [
+            MailAccountAccess {
+                instance_id: seeded.instance_a,
+                mail_account_id: seeded.peer_id,
+            },
+            MailAccountAccess {
+                instance_id: seeded.instance_b,
+                mail_account_id: seeded.owner_id,
+            },
+        ] {
+            let Json(response) = read_message_metadata(
+                State(Arc::clone(&seeded.compute)),
+                Ok(Json(ReadMessageMetadataRequest {
+                    mail_account: denied,
+                    mailbox_id: mailbox.id,
+                    uids: vec![uid],
+                })),
+            )
+            .await
+            .map_err(|status| anyhow::anyhow!("isolation metadata read failed: {status}"))?;
+            assert_eq!(response.messages, Vec::new());
+        }
         Ok(())
     }
 }

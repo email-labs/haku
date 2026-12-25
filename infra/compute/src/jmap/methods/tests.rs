@@ -647,12 +647,22 @@ async fn email_import_indexes_headers_and_sent_date_for_imap_search() -> Result<
         .await?
         .context("archive exists")?;
     let expected = haku_protocol::imap::message_metadata(raw);
+    let metadata = fixture
+        .databases
+        .mailbox_message_metadata(
+            instance(),
+            &fixture.mail_account_id,
+            mailbox.id,
+            &[mailbox.messages[0].uid],
+        )
+        .await?;
+    assert_eq!(metadata.len(), 1);
     assert_eq!(
-        mailbox.messages[0].envelope.as_ref(),
+        metadata[0].metadata.envelope.as_ref(),
         Some(&expected.envelope)
     );
     assert_eq!(
-        mailbox.messages[0].body_structure.as_ref(),
+        metadata[0].metadata.body_structure.as_ref(),
         Some(&expected.body_structure)
     );
     Ok(())
@@ -853,30 +863,58 @@ async fn assert_shared_message_metadata(
         ]))
         .await?;
     assert_eq!(imported[0][1]["created"]["same"]["blobId"], blob.as_str());
-    let jmap = fixture
-        .databases
-        .mailbox_contents(instance(), &fixture.mail_account_id, "INBOX")
-        .await?
-        .context("JMAP INBOX")?;
+    let (jmap, jmap_meta) =
+        read_inbox_with_metadata(&fixture.databases, instance(), &fixture.mail_account_id).await?;
+    let (inbox, inbox_meta) = append_and_deliver(raw).await?;
     assert_eq!(jmap.messages.len(), 2);
-
-    let inbox = append_and_deliver(raw).await?;
     assert_eq!(inbox.messages.len(), 2);
-    let draft = &jmap.messages[0];
-    for entry in [&jmap.messages[1], &inbox.messages[0], &inbox.messages[1]] {
-        assert_eq!(entry.envelope, draft.envelope);
-        assert_eq!(entry.body_structure, draft.body_structure);
-    }
-    assert!(draft.envelope.is_some());
-    assert!(draft.body_structure.is_some());
+    assert_matching_metadata(&jmap_meta, &inbox_meta);
     assert_eq!(inbox.messages[0].received_at, 1);
     // SMTP adds trace headers and takes the server's receipt time.
-    assert!(inbox.messages[1].size > draft.size);
+    assert!(inbox.messages[1].size > jmap.messages[0].size);
     assert!(inbox.messages[1].received_at > inbox.messages[0].received_at);
     Ok(())
 }
 
-async fn append_and_deliver(raw: Vec<u8>) -> Result<haku_core::imap::MailboxContents> {
+fn assert_matching_metadata(
+    jmap_meta: &[haku_core::imap::MessageImapMetadata],
+    inbox_meta: &[haku_core::imap::MessageImapMetadata],
+) {
+    assert_eq!(jmap_meta.len(), 2);
+    assert_eq!(inbox_meta.len(), 2);
+    let draft_meta = &jmap_meta[0];
+    for entry in [&jmap_meta[1], &inbox_meta[0], &inbox_meta[1]] {
+        assert_eq!(entry.metadata, draft_meta.metadata);
+    }
+    assert!(draft_meta.metadata.envelope.is_some());
+    assert!(draft_meta.metadata.body_structure.is_some());
+}
+
+async fn read_inbox_with_metadata(
+    databases: &haku_storage::InstanceDatabases,
+    instance_id: haku_id::InstanceId,
+    mail_account_id: &haku_id::MailAccountId,
+) -> Result<(
+    haku_core::imap::MailboxContents,
+    Vec<haku_core::imap::MessageImapMetadata>,
+)> {
+    let mailbox = databases
+        .mailbox_contents(instance_id, mail_account_id, "INBOX")
+        .await?
+        .context("INBOX")?;
+    let uids: Vec<_> = mailbox.messages.iter().map(|entry| entry.uid).collect();
+    let metadata = databases
+        .mailbox_message_metadata(instance_id, mail_account_id, mailbox.id, &uids)
+        .await?;
+    Ok((mailbox, metadata))
+}
+
+async fn append_and_deliver(
+    raw: Vec<u8>,
+) -> Result<(
+    haku_core::imap::MailboxContents,
+    Vec<haku_core::imap::MessageImapMetadata>,
+)> {
     use axum::{
         body::Body,
         extract::State,
@@ -922,11 +960,12 @@ async fn append_and_deliver(raw: Vec<u8>) -> Result<haku_core::imap::MailboxCont
             .await
             .map_err(|error| anyhow::anyhow!("SMTP failed: {error:?}"))?;
     assert_eq!(delivered, StatusCode::NO_CONTENT);
-    compute
-        .databases
-        .mailbox_contents(access.instance_id, &access.mail_account_id, "INBOX")
-        .await?
-        .context("SMTP and IMAP INBOX")
+    read_inbox_with_metadata(
+        &compute.databases,
+        access.instance_id,
+        &access.mail_account_id,
+    )
+    .await
 }
 
 #[tokio::test]

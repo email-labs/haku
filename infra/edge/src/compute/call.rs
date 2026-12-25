@@ -147,6 +147,25 @@ pub(super) async fn exchange<R: DeserializeOwned>(
         .map_err(|failure| failure.log(events, path, request_id))
 }
 
+/// Sends a request whose endpoint may be absent on an older Compute, returning `Ok(None)` on
+/// `404 Not Found` without logging a call failure.
+pub(super) async fn exchange_optional<R: DeserializeOwned>(
+    kind: CallKind,
+    path: &str,
+    events: FailureEvents,
+    request: ComputeRequest,
+) -> Result<Option<R>, ()> {
+    let request_id = request.id();
+    match read_answer(request, kind).await {
+        Ok(answer) => Ok(Some(answer)),
+        Err(CallFailure::Refused(StatusCode::NOT_FOUND)) => Ok(None),
+        Err(failure) => {
+            failure.log(events, path, request_id);
+            Err(())
+        }
+    }
+}
+
 async fn read_answer<R: DeserializeOwned>(
     request: ComputeRequest,
     kind: CallKind,

@@ -1,9 +1,12 @@
 //! IMAP connections, driven by the portable session.
 
-use std::{net::IpAddr, time::Duration};
+use std::{collections::HashMap, net::IpAddr, time::Duration};
 
 use haku_contract::MailAccountAccess;
-use haku_core::imap::FlagUpdateMode;
+use haku_core::{
+    imap::{CachedImapMetadata, FlagUpdateMode},
+    message::Uid,
+};
 use haku_protocol::imap::{
     Authentication, Credentials, Event, FetchRequest, MailboxRead, SearchResult, Session,
     StoreRequest,
@@ -15,7 +18,10 @@ use tokio::{
 
 use tokio_rustls::TlsAcceptor;
 
-use crate::{compute::Compute, sign_in::SignInLimits};
+use crate::{
+    compute::{Compute, MessageMetadataRead},
+    sign_in::SignInLimits,
+};
 
 /// How long Edge waits for the client; RFC 3501 section 5.4 asks for at least 30 minutes.
 const READ_TIMEOUT: Duration = Duration::from_mins(30);
@@ -345,6 +351,45 @@ async fn sign_in(
     }
 }
 
+/// Maximum UIDs requested per metadata batch from Compute.
+///
+/// Matches storage's per-query SQLite parameter batch size and keeps JSON request bodies
+/// well within Compute's 1 MiB metadata request limit even on `FETCH 1:* ENVELOPE`.
+const MAX_METADATA_BATCH_UIDS: usize = 500;
+
+/// Loads cached IMAP metadata for a `FETCH` command in bounded batches when any target needs it.
+async fn load_fetch_metadata<S>(
+    request: &FetchRequest,
+    stream: &mut S,
+    access: &MailAccountAccess,
+    compute: &Compute,
+) -> std::io::Result<Option<HashMap<Uid, CachedImapMetadata>>>
+where
+    S: AsyncWrite + Unpin,
+{
+    if !request.requirements.needs_metadata() {
+        return Ok(Some(HashMap::new()));
+    }
+    stream.flush().await?;
+    let uids: Vec<Uid> = request
+        .messages
+        .iter()
+        .map(|target| target.message.uid)
+        .collect();
+    let mut metadata_by_uid = HashMap::with_capacity(uids.len());
+    for batch in uids.chunks(MAX_METADATA_BATCH_UIDS) {
+        match compute
+            .read_message_metadata(access, request.mailbox_id, batch)
+            .await
+        {
+            MessageMetadataRead::Found(chunk) => metadata_by_uid.extend(chunk),
+            MessageMetadataRead::Unsupported => return Ok(Some(HashMap::new())),
+            MessageMetadataRead::Unavailable => return Ok(None),
+        }
+    }
+    Ok(Some(metadata_by_uid))
+}
+
 /// Writes one response per message, holding at most one message in memory.
 ///
 /// Returns `None` when a message could not be read or `\Seen` flags could not be stored,
@@ -359,8 +404,12 @@ async fn fetch<S>(
 where
     S: AsyncWrite + Unpin,
 {
+    let Some(metadata_by_uid) = load_fetch_metadata(request, stream, access, compute).await? else {
+        return Ok(None);
+    };
     for target in &request.messages {
-        let content = if target.needs_content {
+        let metadata = metadata_by_uid.get(&target.message.uid);
+        let content = if request.requirements.needs_content_with(metadata) {
             stream.flush().await?;
             let Some(content) = compute
                 .read_message(access, request.mailbox_id, target.message.uid)
@@ -372,7 +421,7 @@ where
         } else {
             None
         };
-        let response = session.fetch_response(target, content.as_deref());
+        let response = session.fetch_response(target, metadata, content.as_deref());
         for chunk in &response.chunks {
             stream.write_all(chunk.as_bytes()).await?;
         }
@@ -395,6 +444,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use axum::{
         Json, Router,
         body::to_bytes,
@@ -411,14 +462,16 @@ mod tests {
         LIST_SUBSCRIBED_MAILBOXES_PATH, ListMailboxesRequest, ListMailboxesResponse,
         ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MOVE_MESSAGES_PATH,
         MailAccountAccess, MailAccountStorageQuotaRequest, MailAccountStorageQuotaResponse,
-        MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_PATH, RENAME_MAILBOX_PATH,
-        ReadMailboxRequest, ReadMailboxResponse, ReadMessageRequest, RenameMailboxRequest,
-        SEARCH_MAILBOX_PATH, STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest,
-        SearchMailboxResponse, StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
+        MailboxMutationResponse, READ_MAILBOX_PATH, READ_MESSAGE_METADATA_PATH, READ_MESSAGE_PATH,
+        RENAME_MAILBOX_PATH, ReadMailboxRequest, ReadMailboxResponse, ReadMessageMetadataRequest,
+        ReadMessageMetadataResponse, ReadMessageRequest, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+        STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
+        StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
     };
     use haku_core::imap::{
-        AppendOutcome, ExpungeOutcome, MailboxContents, MailboxMessage, MailboxMutationOutcome,
-        StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
+        AppendOutcome, CachedImapMetadata, ExpungeOutcome, MailboxContents, MailboxMessage,
+        MailboxMutationOutcome, MessageImapMetadata, StoreFlagsOutcome, StoredMessageFlags,
+        SubscribedMailbox, TransferOutcome,
     };
     use haku_core::message::{Uid, UidValidity};
     use haku_id::{InstanceId, MailAccountId, MailboxId};
@@ -489,8 +542,6 @@ mod tests {
                             uid_next: Uid::new(2).expect("fixture UID field is non-zero"),
                             change_counter: 1,
                             messages: vec![MailboxMessage {
-                                envelope: None,
-                                body_structure: None,
                                 uid: haku_core::message::Uid::new(1).expect("nonzero UID"),
                                 size: MESSAGE.len() as u64,
                                 received_at: 0,
@@ -712,8 +763,6 @@ mod tests {
                 change_counter: last_uid.into(),
                 messages: (1..=last_uid)
                     .map(|uid| MailboxMessage {
-                        envelope: None,
-                        body_structure: None,
                         uid: test_uid(uid),
                         size: MESSAGE.len() as u64,
                         received_at: 0,
@@ -894,8 +943,6 @@ mod tests {
                                 .expect("fixture UID field is non-zero"),
                             change_counter: 1,
                             messages: vec![MailboxMessage {
-                                envelope: None,
-                                body_structure: None,
                                 uid: haku_core::message::Uid::new(1).expect("nonzero UID"),
                                 size: MESSAGE.len() as u64,
                                 received_at: 0,
@@ -1035,7 +1082,7 @@ mod tests {
                         received_at: meta.received_at.unwrap_or(100),
                         deleted: meta.deleted,
                         keywords: meta.keywords,
-                        imap_metadata: haku_protocol::imap::message_metadata(&bytes),
+                        imap_metadata: haku_core::message::ImapMetadata::default(),
                     })
                 }),
             )
@@ -1097,6 +1144,380 @@ mod tests {
         assert!(output.contains("m OK CLOSE completed\r\n"), "{output}");
         assert!(output.contains("n OK RENAME completed\r\n"), "{output}");
         assert!(output.contains("o OK DELETE completed\r\n"), "{output}");
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordedCalls {
+        metadata_batches: Vec<Vec<haku_core::message::Uid>>,
+        read_message_uids: Vec<haku_core::message::Uid>,
+        read_mailbox_count: usize,
+    }
+
+    const SECOND_MESSAGE: &[u8] = b"From: Ana <ana@outside.test>\r\n\
+        Subject: Legacy\r\nDate: Fri, 4 Dec 2026 10:00:00 +0000\r\n\r\nBody\r\n";
+
+    fn tracked_mailbox_response() -> ReadMailboxResponse {
+        ReadMailboxResponse {
+            mailbox: Some(MailboxContents {
+                id: INBOX_ID,
+                uid_validity: UidValidity::new(7).expect("fixture UID field is non-zero"),
+                uid_next: test_uid(3),
+                change_counter: 1,
+                messages: vec![
+                    MailboxMessage {
+                        uid: test_uid(1),
+                        size: MESSAGE.len() as u64,
+                        received_at: 0,
+                        deleted: false,
+                        keywords: Vec::new(),
+                    },
+                    MailboxMessage {
+                        uid: test_uid(2),
+                        size: SECOND_MESSAGE.len() as u64,
+                        received_at: 0,
+                        deleted: false,
+                        keywords: Vec::new(),
+                    },
+                ],
+            }),
+        }
+    }
+
+    fn tracked_metadata_response(
+        uids: Vec<haku_core::message::Uid>,
+        first_meta: &haku_core::message::ImapMetadata,
+    ) -> ReadMessageMetadataResponse {
+        let mut messages = Vec::new();
+        for uid in uids {
+            if uid == test_uid(1) {
+                messages.push(MessageImapMetadata {
+                    uid,
+                    metadata: CachedImapMetadata {
+                        envelope: Some(first_meta.envelope.clone()),
+                        body_structure: Some(first_meta.body_structure.clone()),
+                    },
+                });
+            } else if uid == test_uid(2) {
+                // Simulate a legacy message with missing cached metadata.
+                messages.push(MessageImapMetadata {
+                    uid,
+                    metadata: CachedImapMetadata {
+                        envelope: None,
+                        body_structure: None,
+                    },
+                });
+            }
+        }
+        ReadMessageMetadataResponse { messages }
+    }
+
+    async fn tracked_compute(
+        metadata_error: Option<StatusCode>,
+    ) -> anyhow::Result<(Compute, Arc<Mutex<RecordedCalls>>)> {
+        let calls = Arc::new(Mutex::new(RecordedCalls::default()));
+        let first_meta = haku_protocol::imap::message_metadata(MESSAGE);
+        let calls_mailbox = Arc::clone(&calls);
+        let calls_meta = Arc::clone(&calls);
+        let calls_msg = Arc::clone(&calls);
+        let router = Router::new()
+            .route(
+                AUTHENTICATE_MAIL_ACCOUNT_PATH,
+                post(
+                    |Json(request): Json<AuthenticateMailAccountRequest>| async move {
+                        let valid = request.username == "mail@example.test"
+                            && request.password.expose_secret() == "secret";
+                        Json(AuthenticateMailAccountResponse {
+                            mail_account: valid.then(access),
+                        })
+                    },
+                ),
+            )
+            .route(
+                READ_MAILBOX_PATH,
+                post(move |Json(_request): Json<ReadMailboxRequest>| {
+                    let calls = Arc::clone(&calls_mailbox);
+                    async move {
+                        calls
+                            .lock()
+                            .expect("test call recorder mutex is never poisoned")
+                            .read_mailbox_count += 1;
+                        Json(tracked_mailbox_response())
+                    }
+                }),
+            )
+            .route(
+                READ_MESSAGE_METADATA_PATH,
+                post(move |Json(request): Json<ReadMessageMetadataRequest>| {
+                    let calls = Arc::clone(&calls_meta);
+                    let first_meta = first_meta.clone();
+                    async move {
+                        calls
+                            .lock()
+                            .expect("test call recorder mutex is never poisoned")
+                            .metadata_batches
+                            .push(request.uids.clone());
+                        if let Some(status) = metadata_error {
+                            return Err(status);
+                        }
+                        Ok(Json(tracked_metadata_response(request.uids, &first_meta)))
+                    }
+                }),
+            )
+            .route(
+                READ_MESSAGE_PATH,
+                post(move |Json(request): Json<ReadMessageRequest>| {
+                    let calls = Arc::clone(&calls_msg);
+                    async move {
+                        calls
+                            .lock()
+                            .expect("test call recorder mutex is never poisoned")
+                            .read_message_uids
+                            .push(request.uid);
+                        match request.uid.get() {
+                            1 => Ok(MESSAGE.to_vec()),
+                            2 => Ok(SECOND_MESSAGE.to_vec()),
+                            _ => Err(StatusCode::NOT_FOUND),
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Ok((
+            Compute::new(url, SecretString::from("0".repeat(64)))?,
+            calls,
+        ))
+    }
+
+    #[tokio::test]
+    async fn lightweight_select_noop_and_fetch_make_zero_metadata_calls() -> anyhow::Result<()> {
+        let (compute, calls) = tracked_compute(None).await?;
+        let output = converse(
+            compute,
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT INBOX\r\n\
+             c NOOP\r\n\
+             d FETCH 1:2 (UID FLAGS RFC822.SIZE INTERNALDATE)\r\n\
+             e IDLE\r\n\
+             DONE\r\n\
+             f LOGOUT\r\n",
+        )
+        .await?;
+        assert!(
+            output.contains("b OK [READ-WRITE] SELECT completed\r\n"),
+            "{output}"
+        );
+        assert!(output.contains("c OK Completed\r\n"), "{output}");
+        assert!(output.contains("d OK FETCH completed\r\n"), "{output}");
+        assert!(output.contains("e OK IDLE completed\r\n"), "{output}");
+        let recorded = calls
+            .lock()
+            .expect("test call recorder mutex is never poisoned");
+        assert!(recorded.read_mailbox_count >= 2);
+        assert_eq!(recorded.metadata_batches, Vec::<Vec<_>>::new());
+        assert_eq!(recorded.read_message_uids, Vec::new());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn envelope_and_bodystructure_fetch_batches_metadata_and_falls_back_for_legacy_rows()
+    -> anyhow::Result<()> {
+        let (compute, calls) = tracked_compute(None).await?;
+        let output = converse(
+            compute,
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT INBOX\r\n\
+             c FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n\
+             d FETCH 1 (ENVELOPE BODY.PEEK[])\r\n\
+             e LOGOUT\r\n",
+        )
+        .await?;
+        let expected_first = haku_protocol::imap::message_metadata(MESSAGE);
+        let expected_second = haku_protocol::imap::message_metadata(SECOND_MESSAGE);
+        let expected_line_1 = format!(
+            "* 1 FETCH ({} {})\r\n",
+            String::from_utf8_lossy(&expected_first.envelope),
+            String::from_utf8_lossy(&expected_first.body_structure),
+        );
+        let expected_line_2 = format!(
+            "* 2 FETCH ({} {})\r\n",
+            String::from_utf8_lossy(&expected_second.envelope),
+            String::from_utf8_lossy(&expected_second.body_structure),
+        );
+        assert!(output.contains(&expected_line_1), "{output}");
+        assert!(output.contains(&expected_line_2), "{output}");
+        assert!(output.contains("c OK FETCH completed\r\n"), "{output}");
+        assert!(
+            output.contains(
+                "BODY[] {25}\r\nSubject: Hello\r\n\r\nHello\r\n)\r\nd OK FETCH completed\r\n"
+            ),
+            "{output}"
+        );
+
+        let recorded = calls
+            .lock()
+            .expect("test call recorder mutex is never poisoned");
+        // Only the metadata-only FETCH calls READ_MESSAGE_METADATA_PATH, in a single batch;
+        // FETCH 1 (ENVELOPE BODY.PEEK[]) already loads raw content so it skips metadata.
+        assert_eq!(
+            recorded.metadata_batches,
+            vec![vec![test_uid(1), test_uid(2)]]
+        );
+        // UID 2 fell back to read_message during FETCH c; UID 1 was read only for FETCH d.
+        assert_eq!(recorded.read_message_uids, vec![test_uid(2), test_uid(1)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_endpoint_not_found_falls_back_to_raw_messages_for_rolling_upgrades()
+    -> anyhow::Result<()> {
+        let (compute, calls) = tracked_compute(Some(StatusCode::NOT_FOUND)).await?;
+        let output = converse(
+            compute,
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT INBOX\r\n\
+             c FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n\
+             d LOGOUT\r\n",
+        )
+        .await?;
+        let expected_first = haku_protocol::imap::message_metadata(MESSAGE);
+        let expected_second = haku_protocol::imap::message_metadata(SECOND_MESSAGE);
+        let expected_line_1 = format!(
+            "* 1 FETCH ({} {})\r\n",
+            String::from_utf8_lossy(&expected_first.envelope),
+            String::from_utf8_lossy(&expected_first.body_structure),
+        );
+        let expected_line_2 = format!(
+            "* 2 FETCH ({} {})\r\n",
+            String::from_utf8_lossy(&expected_second.envelope),
+            String::from_utf8_lossy(&expected_second.body_structure),
+        );
+        assert!(output.contains(&expected_line_1), "{output}");
+        assert!(output.contains(&expected_line_2), "{output}");
+        assert!(output.contains("c OK FETCH completed\r\n"), "{output}");
+
+        let recorded = calls
+            .lock()
+            .expect("test call recorder mutex is never poisoned");
+        assert_eq!(
+            recorded.metadata_batches,
+            vec![vec![test_uid(1), test_uid(2)]]
+        );
+        assert_eq!(recorded.read_message_uids, vec![test_uid(1), test_uid(2)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_endpoint_failure_returns_unavailable() -> anyhow::Result<()> {
+        let (compute, calls) = tracked_compute(Some(StatusCode::INTERNAL_SERVER_ERROR)).await?;
+        let output = converse(
+            compute,
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT INBOX\r\n\
+             c FETCH 1:2 (ENVELOPE)\r\n\
+             d LOGOUT\r\n",
+        )
+        .await?;
+        assert!(output.contains("c NO [UNAVAILABLE]"), "{output}");
+        let recorded = calls
+            .lock()
+            .expect("test call recorder mutex is never poisoned");
+        assert_eq!(
+            recorded.metadata_batches,
+            vec![vec![test_uid(1), test_uid(2)]]
+        );
+        assert_eq!(recorded.read_message_uids, Vec::new());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn large_metadata_fetch_chunks_requests_into_bounded_batches() -> anyhow::Result<()> {
+        let total = u32::try_from(super::MAX_METADATA_BATCH_UIDS + 5)?;
+        let meta = haku_protocol::imap::message_metadata(MESSAGE);
+        let batches: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let batches_meta = Arc::clone(&batches);
+        let router = Router::new()
+            .route(
+                AUTHENTICATE_MAIL_ACCOUNT_PATH,
+                post(
+                    |Json(_request): Json<AuthenticateMailAccountRequest>| async {
+                        Json(AuthenticateMailAccountResponse {
+                            mail_account: Some(access()),
+                        })
+                    },
+                ),
+            )
+            .route(
+                READ_MAILBOX_PATH,
+                post(move |Json(_request): Json<ReadMailboxRequest>| async move {
+                    let messages = (1..=total)
+                        .map(|uid| MailboxMessage {
+                            uid: test_uid(uid),
+                            size: MESSAGE.len() as u64,
+                            received_at: 1_764_928_800,
+                            deleted: false,
+                            keywords: Vec::new(),
+                        })
+                        .collect();
+                    Json(ReadMailboxResponse {
+                        mailbox: Some(MailboxContents {
+                            id: INBOX_ID,
+                            uid_validity: UidValidity::new(1)
+                                .expect("fixture UID field is non-zero"),
+                            uid_next: test_uid(total + 1),
+                            change_counter: 1,
+                            messages,
+                        }),
+                    })
+                }),
+            )
+            .route(
+                READ_MESSAGE_METADATA_PATH,
+                post(move |Json(request): Json<ReadMessageMetadataRequest>| {
+                    let batches = Arc::clone(&batches_meta);
+                    let meta = meta.clone();
+                    async move {
+                        batches
+                            .lock()
+                            .expect("test batch recorder mutex is never poisoned")
+                            .push(request.uids.len());
+                        let messages = request
+                            .uids
+                            .into_iter()
+                            .map(|uid| MessageImapMetadata {
+                                uid,
+                                metadata: CachedImapMetadata {
+                                    envelope: Some(meta.envelope.clone()),
+                                    body_structure: Some(meta.body_structure.clone()),
+                                },
+                            })
+                            .collect();
+                        Json(ReadMessageMetadataResponse { messages })
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?).parse()?;
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let compute = Compute::new(url, SecretString::from("0".repeat(64)))?;
+
+        let output = converse(
+            compute,
+            "a LOGIN mail@example.test secret\r\n\
+             b SELECT INBOX\r\n\
+             c FETCH 1:* (ENVELOPE)\r\n\
+             d LOGOUT\r\n",
+        )
+        .await?;
+        assert!(output.contains("c OK FETCH completed\r\n"), "{output}");
+        assert_eq!(
+            *batches
+                .lock()
+                .expect("test batch recorder mutex is never poisoned"),
+            vec![super::MAX_METADATA_BATCH_UIDS, 5]
+        );
         Ok(())
     }
 }

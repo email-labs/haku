@@ -19,6 +19,7 @@ mod structure;
 
 use std::{collections::VecDeque, fmt, mem, num::NonZeroU32};
 
+pub use haku_core::imap::CachedImapMetadata;
 use haku_core::{
     imap::{
         AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMessage,
@@ -115,11 +116,47 @@ pub enum Authentication {
     Unavailable,
 }
 
+/// What a [`FetchRequest`] needs from storage or cached metadata to render every target.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FetchRequirements {
+    /// Whether [`Session::fetch_response`] unconditionally needs each message's raw content.
+    pub needs_content: bool,
+    /// Whether [`Session::fetch_response`] can use cached IMAP `ENVELOPE` metadata.
+    pub needs_envelope: bool,
+    /// Whether [`Session::fetch_response`] can use cached IMAP `BODYSTRUCTURE` metadata.
+    pub needs_body_structure: bool,
+}
+
+impl FetchRequirements {
+    /// Whether this fetch can avoid loading raw message content by fetching cached IMAP metadata.
+    #[must_use]
+    pub const fn needs_metadata(&self) -> bool {
+        !self.needs_content && (self.needs_envelope || self.needs_body_structure)
+    }
+
+    /// Whether [`Session::fetch_response`] needs raw message content given `metadata`.
+    #[must_use]
+    pub fn needs_content_with(&self, metadata: Option<&CachedImapMetadata>) -> bool {
+        if self.needs_content {
+            return true;
+        }
+        let has_envelope = metadata
+            .and_then(CachedImapMetadata::envelope_bytes)
+            .is_some();
+        let has_body_structure = metadata
+            .and_then(CachedImapMetadata::body_structure_bytes)
+            .is_some();
+        (self.needs_envelope && !has_envelope) || (self.needs_body_structure && !has_body_structure)
+    }
+}
+
 /// A fetch the host performs one message at a time.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchRequest {
     /// The opaque mailbox ID from the selected [`MailboxContents`].
     pub mailbox_id: MailboxId,
+    /// What stored content or cached metadata this fetch needs.
+    pub requirements: FetchRequirements,
     /// The messages to answer, in response order.
     pub messages: Vec<FetchTarget>,
     /// UIDs of unseen messages that must be marked `\Seen` because of a non-`.PEEK` fetch.
@@ -129,8 +166,6 @@ pub struct FetchRequest {
 /// One message of a [`FetchRequest`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchTarget {
-    /// Whether [`Session::fetch_response`] needs this message's content.
-    pub needs_content: bool,
     /// The message sequence number in the selected mailbox.
     pub sequence: NonZeroU32,
     /// What the snapshot knows about the message.
@@ -931,7 +966,7 @@ impl Session {
                 received_at,
                 deleted,
                 keywords,
-                imap_metadata,
+                imap_metadata: _,
             }) => {
                 let exists_line = if let Some(selected) = &mut self.selected
                     && selected.name == mailbox_name
@@ -945,8 +980,6 @@ impl Session {
                         received_at,
                         deleted,
                         keywords,
-                        envelope: Some(imap_metadata.envelope),
-                        body_structure: Some(imap_metadata.body_structure),
                     });
                     Some(format!("* {} EXISTS", selected.snapshot.messages.len()))
                 } else {
@@ -1068,14 +1101,16 @@ impl Session {
 
     /// Renders one message of the pending [`Event::Fetch`].
     ///
-    /// `content` is the message as stored, required when the request
-    /// [needs content](FetchTarget::needs_content). Message sections are
+    /// `metadata` carries cached `ENVELOPE` and `BODYSTRUCTURE` data when loaded for the request.
+    /// `content` is the message as stored, required when
+    /// [`FetchRequirements::needs_content_with`] returns `true`. Message sections are
     /// borrowed from `content` rather than copied, so a response holds
     /// little more memory than the message it answers.
     #[must_use]
     pub fn fetch_response<'m>(
         &self,
         target: &FetchTarget,
+        metadata: Option<&CachedImapMetadata>,
         content: Option<&'m [u8]>,
     ) -> FetchResponse<'m> {
         let read_only = self
@@ -1083,7 +1118,9 @@ impl Session {
             .as_ref()
             .is_none_or(|selected| selected.read_only);
         match &self.state {
-            State::AwaitingFetch { items, .. } => items.render(target, content, read_only),
+            State::AwaitingFetch { items, .. } => {
+                items.render(target, metadata, content, read_only)
+            }
             State::Command
             | State::AuthenticatePlain(_)
             | State::AwaitingAuthentication(_)
@@ -1991,14 +2028,16 @@ impl Session {
             self.reply(format!("{tag} BAD Unsupported FETCH item"));
             return;
         };
-        let mut messages = mailbox::resolve(&selected.snapshot, sequence_set, uid);
-        for target in &mut messages {
-            target.needs_content = items.needs_content(target);
-        }
+        let messages = mailbox::resolve(&selected.snapshot, sequence_set, uid);
         if messages.is_empty() {
             self.reply(format!("{tag} OK FETCH completed"));
             return;
         }
+        let requirements = FetchRequirements {
+            needs_content: items.needs_content(),
+            needs_envelope: items.needs_envelope(),
+            needs_body_structure: items.needs_body_structure(),
+        };
         let mark_seen_uids = if !selected.read_only && items.marks_seen() {
             messages
                 .iter()
@@ -2010,6 +2049,7 @@ impl Session {
         };
         let request = FetchRequest {
             mailbox_id: selected.snapshot.id,
+            requirements,
             messages,
             mark_seen_uids: mark_seen_uids.clone(),
         };

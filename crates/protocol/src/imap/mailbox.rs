@@ -42,7 +42,6 @@ pub(super) fn resolve(
         .filter_map(|(message, sequence)| {
             NonZeroU32::new(sequence).map(|sequence| FetchTarget {
                 sequence,
-                needs_content: false,
                 message: message.clone(),
             })
         });
