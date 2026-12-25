@@ -1,0 +1,14 @@
+# CI-only overlay for test.compose.yaml: reuses python:3.14-alpine and speeds up fixture healthchecks.
+services:
+  dns-fixture:
+    image: python:3.14-alpine
+    command: ["python", "-I", "/dns_fixture.py"]
+
+  smtp-receiver:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 2465)).close(); socket.create_connection(('127.0.0.1', 2587)).close()"]
+      interval: 200ms
+      timeout: 2s
+      retries: 40
+      start_period: 5s
+      start_interval: 200ms

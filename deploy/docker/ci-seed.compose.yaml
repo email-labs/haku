@@ -1,0 +1,7 @@
+# CI-only overlay for seed.compose.yaml: runs the seed command directly from the mounted workspace.
+services:
+  seed:
+    image: oven/bun:1.4.5-slim
+    working_dir: /app/apps/api
+    volumes:
+      - .:/app:ro

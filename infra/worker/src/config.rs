@@ -38,6 +38,10 @@ const DEFAULT_CATALOG_REFRESH_SECONDS: u32 = 30;
 const MAX_CATALOG_REFRESH_SECONDS: u32 = 300;
 /// Largest configurable claim renewal interval, matching the default four-per-claim cadence.
 const MAX_CLAIM_RENEW_SECONDS: u32 = 30;
+/// Default timeout for posting a Mail Account status update to Compute, in seconds.
+const DEFAULT_UPDATE_TIMEOUT_SECONDS: u32 = 30;
+/// Largest configurable status update timeout, in seconds.
+const MAX_UPDATE_TIMEOUT_SECONDS: u32 = 30;
 
 pub(crate) struct Config {
     pub(crate) registry: PgConnectOptions,
@@ -48,6 +52,7 @@ pub(crate) struct Config {
     pub(crate) diagnostic_retention: Duration,
     pub(crate) catalog_refresh: Duration,
     pub(crate) claim_renew_interval: Duration,
+    pub(crate) update_timeout: Duration,
     pub(crate) compute_url: reqwest::Url,
     pub(crate) compute_secret: SecretString,
     pub(crate) message_directory: PathBuf,
@@ -108,6 +113,12 @@ impl Config {
             DEFAULT_RENEW_INTERVAL,
             MAX_CLAIM_RENEW_SECONDS,
         )?;
+        let update_timeout = seconds_setting(
+            "HAKU_WORKER_UPDATE_TIMEOUT_SECONDS",
+            optional_setting("HAKU_WORKER_UPDATE_TIMEOUT_SECONDS")?.as_deref(),
+            Duration::from_secs(u64::from(DEFAULT_UPDATE_TIMEOUT_SECONDS)),
+            MAX_UPDATE_TIMEOUT_SECONDS,
+        )?;
         let relay = relay_client()?;
         let logging = Logging::new(
             optional_setting("HAKU_LOG_FORMAT")?.as_deref(),
@@ -123,6 +134,7 @@ impl Config {
                 diagnostic_retention,
                 catalog_refresh,
                 claim_renew_interval,
+                update_timeout,
                 compute_url,
                 compute_secret,
                 message_directory,

@@ -9,6 +9,10 @@ export COMPOSE_PROJECT_NAME=$project
 export COMPOSE_PROFILES=relay
 # The first overlay provides the DKIM DNS fixture and the Test Send SMTP receiver, the second the seed.
 export COMPOSE_FILE=compose.yaml:deploy/docker/test.compose.yaml:deploy/docker/seed.compose.yaml
+if [ "${HAKU_CI_COMPOSE:-0}" = "1" ]; then
+  export COMPOSE_FILE="${COMPOSE_FILE}:deploy/docker/ci.compose.yaml:deploy/docker/ci-test.compose.yaml:deploy/docker/ci-seed.compose.yaml"
+  export HAKU_TEST_PYTHON_IMAGE=${HAKU_TEST_PYTHON_IMAGE:-python:3.14-alpine}
+fi
 export HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_CONTROL_PLANE_SECRET \
   HAKU_EDGE_SECRET HAKU_SEED_MAIL_PASSWORD HAKU_WORKER_SECRET HAKU_WORKER_REGISTRY_PASSWORD \
   HAKU_DKIM_KEY_ENCRYPTION_KEY
@@ -43,6 +47,7 @@ export HAKU_EDGE_JMAP_ORIGIN=https://127.0.0.1:$HAKU_JMAP_PORT
 export HAKU_RETRY_FIRST_DELAY_SECONDS=1
 export HAKU_RETRY_MAX_DELAY_SECONDS=1
 export HAKU_RETRY_SATURATION_DELAY_SECONDS=1
+export HAKU_WORKER_UPDATE_TIMEOUT_SECONDS=2
 export HAKU_RELAY_SECRET
 HAKU_RELAY_SECRET=$(openssl rand -hex 32)
 export HAKU_RELAY_GLOBAL_CONCURRENCY=1
@@ -106,8 +111,8 @@ cat > "$HAKU_SENDING_DIRECTORY/connections.json" <<EOF
 EOF
 phase=${HAKU_COMPOSE_PHASE:-all}
 case "$phase" in
-  all|sending|delivery|dkim-relay) ;;
-  *) echo "Unknown HAKU_COMPOSE_PHASE: $phase (expected all, sending, delivery, or dkim-relay)" >&2; exit 1 ;;
+  all|sending|sending-core|sending-lifecycle|delivery|outage-retries|dkim-relay|dkim|relay) ;;
+  *) echo "Unknown HAKU_COMPOSE_PHASE: $phase" >&2; exit 1 ;;
 esac
 
 if [ "${HAKU_TEST_SKIP_BUILD:-0}" != "1" ]; then
@@ -123,18 +128,22 @@ wait_for_seed() {
 }
 
 wait_for_catalog() {
-  for attempt in {1..30}; do
+  for _ in {1..150}; do
     if test "$(docker compose exec -T postgres psql --username=haku --dbname=haku \
       --no-psqlrc --tuples-only --no-align --command='SELECT count(*) FROM sending_catalog')" = 1; then
       return 0
     fi
-    sleep 1
+    sleep 0.2
   done
   echo "Worker did not publish sending_catalog in time" >&2
   return 1
 }
 
-if [ "$phase" = "all" ] || [ "$phase" = "sending" ]; then
+sending_status() {
+  docker compose exec -T api haku sending status
+}
+
+if [ "$phase" = "all" ] || [ "$phase" = "sending" ] || [ "$phase" = "sending-core" ]; then
 docker compose up --no-build --wait api
 # Check the shell and its built assets before Compute starts.
 python3 - <<'PYTHON'
@@ -160,10 +169,6 @@ docker compose up --no-build --detach seed
 wait_for_seed
 python3 deploy/docker/test-submission.py before-activation
 
-sending_status() {
-  docker compose exec -T api haku sending status
-}
-
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: unknown (worker not reporting)  readiness: not_ready (no_activation)'
 if outcome=$(sending_test external-recipient@example.net implicit 2>&1); then
   echo "Test Send was accepted before Worker published the catalog" >&2
@@ -174,15 +179,29 @@ docker compose up --no-build --wait worker relay
 wait_for_catalog
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: implicit (pending_test)  readiness: not_ready (no_activation)'
 check_sending
-check_interrupted_test
-check_secret_rotation
-echo "Compose setup activated external SMTP over implicit TLS and STARTTLS"
-if [ "$phase" = "sending" ]; then
+if [ "$phase" = "sending-core" ]; then
   python3 deploy/docker/test-diagnostics.py logs
 fi
 fi
 
-if [ "$phase" = "delivery" ]; then
+if [ "$phase" = "sending-lifecycle" ]; then
+  docker compose up --no-build --wait api edge worker relay
+  docker compose up --no-build --detach seed
+  wait_for_seed
+  wait_for_catalog
+  sending_test external-recipient@example.net starttls
+fi
+
+if [ "$phase" = "all" ] || [ "$phase" = "sending" ] || [ "$phase" = "sending-lifecycle" ]; then
+check_interrupted_test
+check_secret_rotation
+echo "Compose setup activated external SMTP over implicit TLS and STARTTLS"
+if [ "$phase" = "sending" ] || [ "$phase" = "sending-lifecycle" ]; then
+  python3 deploy/docker/test-diagnostics.py logs
+fi
+fi
+
+if [ "$phase" = "delivery" ] || [ "$phase" = "outage-retries" ]; then
   docker compose up --no-build --wait api edge worker relay
   docker compose up --no-build --detach seed
   wait_for_seed
@@ -280,17 +299,20 @@ PYTHON
 
 python3 deploy/docker/test-submission.py after-activation
 # The two SMTP replies acknowledge acceptance before delivery may have happened.
-for ((waited = 0; waited < 30; waited++)); do
+for ((waited = 0; waited < 150; waited++)); do
   completed=$(registry_query "SELECT count(*) FROM completed_jobs c JOIN jobs j USING (job_id)
     WHERE j.message_object IS NULL AND jsonb_path_query_array(j.recipients, '\$.progress[*].outcome')
       = '[\"accepted_by_remote\", \"accepted_by_remote\"]'")
   if [ "$completed" = 2 ]; then
     break
   fi
-  sleep 1
+  sleep 0.2
 done
 test "$completed" = 2
 echo "Compose setup accepted SMTP Submission on 465 and 587, delivered both, and saved a client Sent copy"
+fi
+
+if [ "$phase" = "all" ] || [ "$phase" = "outage-retries" ]; then
 check_retries
 echo "Compose setup retried only the remaining recipients after a temporary failure and a lost reply"
 python3 deploy/docker/test-notices.py "${NOTICES[@]}"
@@ -298,13 +320,18 @@ echo "Compose setup left a notice after a permanent rejection and after an uncon
 check_compute_outage
 python3 deploy/docker/test-diagnostics.py
 echo "Compose setup delivered through a Compute outage and added the notice afterwards"
+if [ "$phase" = "outage-retries" ]; then
+  python3 deploy/docker/test-diagnostics.py logs
+fi
+fi
 
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
 python3 deploy/docker/test-jmap-submission.py
 
 # Read Compute's volume from a throwaway container: the service image has no shell.
 docker run --rm -i --volume "${project}_compute-data:/data:ro" \
   --volume "$HAKU_SMTP_FIXTURES:/fixtures:ro" \
-  --env HAKU_SEED_INSTANCE_ID python:3.13-slim python3 - <<'PYTHON'
+  --env HAKU_SEED_INSTANCE_ID "${HAKU_TEST_PYTHON_IMAGE:-python:3.13-slim}" python3 - <<'PYTHON'
 import base64
 import collections
 import json
@@ -345,17 +372,17 @@ PYTHON
 echo "Compose setup received a message"
 fi
 
-if [ "$phase" = "dkim-relay" ]; then
+if [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" ]; then
   docker compose up --no-build --wait api edge worker relay
   docker compose up --no-build --detach seed
   wait_for_seed
   wait_for_catalog
 fi
 
-if [ "$phase" = "all" ] || [ "$phase" = "dkim-relay" ]; then
+if [ "$phase" = "all" ] || [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" ]; then
 # DKIM selectors, through the control plane's dkim command against Compute. The DNS fixture
 # answers from records.json, which the driver rewrites before each check.
-python3 - <<'PYTHON'
+HAKU_COMPOSE_PHASE="$phase" python3 - <<'PYTHON'
 import base64
 import json
 import os
@@ -363,6 +390,7 @@ import re
 import subprocess
 from pathlib import Path
 
+phase = os.environ.get("HAKU_COMPOSE_PHASE", "all")
 records = Path(os.environ["HAKU_DNS_FIXTURE_DIRECTORY"]) / "records.json"
 instance = os.environ["HAKU_SEED_INSTANCE_ID"]
 domain = "example.test"
@@ -412,126 +440,154 @@ def in_domain(action, *args):
 
 
 publish({})
-status = dkim_ok(*in_domain("status"))
-assert status["key_encryption_key"] == "ready", status
-assert status["mode"] == "provider_managed" and status["selectors"] == [], status
 
-# The command accepts only its own mode names, not every property of the object that lists them.
-dkim_refused("mode needs --mode", *in_domain("mode", "--mode", "toString"))
-# An internationalized domain is a valid argument: Compute answers that it is not routed here.
-dkim_refused("domain_not_owned", "status", "--instance", instance, "--domain", "xn--e1afmkfd.xn--p1ai")
-
-# Only the instance the domain is routed to may manage its selectors.
-dkim_refused("domain_not_owned", "status", "--instance", "inst_01hzy0f2m8e9rb6w4t7kq3xv5n", "--domain", domain)
-
-subprocess.run(["python3", "deploy/docker/test-relay.py", "test-no-selector"], check=True)
-
-staged = dkim_ok(*in_domain("stage"))
-[pending] = [item for item in staged["selectors"] if item["state"] == "pending"]
-name = pending["name"]
-assert re.fullmatch(r"haku-\d{8}-[0-9a-f]{6}", name), name
-assert pending["dns_name"] == record_name(name).rstrip("."), pending
-value = pending["txt_value"]
-assert value.startswith("v=DKIM1; k=rsa; p="), value
-
-# A pending selector cannot be staged over, and activation needs its record in DNS.
-dkim_refused("pending_selector_exists", *in_domain("stage"))
-dkim_refused("dns_missing", *in_domain("activate", "--selector", name))
-publish({record_name(name): [split(value)]})
-active = dkim_ok(*in_domain("activate", "--selector", name))
-assert selector(active, name)["state"] == "active", active
-a_record = {record_name(name): [split(value)]}
-
-# An administrator-chosen name, with each kind of bad record: the active selector stays in place.
-second = dkim_ok(*in_domain("stage", "--selector", "mail-2026"))
-second_value = selector(second, "mail-2026")["txt_value"]
-other_key = base64.b64encode(b"a different public key").decode("ascii")
-bad_records = {
-    "dns_missing": {},
-    "dns_conflicting": {record_name("mail-2026"): [split(second_value), split(second_value)]},
-    "dns_malformed": {record_name("mail-2026"): [split(second_value.replace("DKIM1", "DKIM2"))]},
-    "dns_key_mismatch": {record_name("mail-2026"): [split(f"v=DKIM1; k=rsa; p={other_key}")]},
-    "dns_testing_flag": {record_name("mail-2026"): [split(second_value + "; t=y")]},
-}
-for reason, table in bad_records.items():
-    publish({**a_record, **table})
-    dkim_refused(reason, *in_domain("activate", "--selector", "mail-2026"))
-    kept = dkim_ok(*in_domain("status"))
-    assert selector(kept, name)["state"] == "active", (reason, kept)
-    assert selector(kept, name)["private_key_present"], (reason, kept)
-    assert selector(kept, "mail-2026")["state"] == "pending", (reason, kept)
-
-# The correct record cuts over: the new selector signs, the old one is retiring with its key deleted.
-publish({**a_record, record_name("mail-2026"): [split(second_value)]})
-cut = dkim_ok(*in_domain("activate", "--selector", "mail-2026"))
-assert selector(cut, "mail-2026")["state"] == "active", cut
-retired = selector(cut, name)
-assert retired["state"] == "retiring" and not retired["private_key_present"], retired
-assert retired["disposition"] == "keep_published" and retired["remove_dns_after"], retired
-
-# The retired record must leave DNS before it can be marked removed.
-dkim_refused("dns_record_present", *in_domain("mark-removed", "--selector", name))
-publish({record_name("mail-2026"): [split(second_value)]})
-removed = dkim_ok(*in_domain("mark-removed", "--selector", name))
-assert selector(removed, name)["state"] == "removed", removed
-
-# Haku-managed signing needs the active selector; switching back retires it.
-enabled = dkim_ok(*in_domain("mode", "--mode", "haku"))
-assert enabled["mode"] == "haku_managed", enabled
-fixtures = Path(os.environ["HAKU_SMTP_FIXTURES"])
-(fixtures / "implicit.json").write_text("{}", encoding="utf-8")
-capture = fixtures / "implicit.eml"
-capture.unlink(missing_ok=True)
-signed = subprocess.run(
-    ["docker", "compose", "exec", "-T", "api", "haku", "sending",
-     "test", "--domain", domain, "--from", os.environ["HAKU_SEED_MAIL_ADDRESS"],
-     "--to", "external-recipient@example.net", "--connection", "implicit"],
-    capture_output=True,
-    text=True,
-)
-assert signed.returncode == 0, signed.stdout + signed.stderr
-assert '"state":"passed"' in signed.stdout and '"activated":true' in signed.stdout, signed.stdout
-dns_address = subprocess.check_output(
-    ["docker", "compose", "port", "--protocol", "udp", "dns-fixture", "53"], text=True
-).strip()
-verifier_image = os.environ.get("HAKU_DKIM_VERIFIER_IMAGE")
-if verifier_image:
-    if (capture.stat().st_mode & 0o004) == 0:
-        os.chmod(capture, 0o644)
-    dns_network = f"{os.environ['COMPOSE_PROJECT_NAME']}_dkim-dns"
-    container_dns_address = f"{os.environ.get('HAKU_TEST_DNS_ADDRESS', '172.31.53.53')}:53"
-    subprocess.run(
-        [
-            "docker", "run", "--rm", "--network", dns_network,
-            "--volume", f"{capture}:/capture.eml:ro",
-            "--env", "HAKU_DKIM_TEST_MESSAGE=/capture.eml",
-            "--env", f"HAKU_DKIM_TEST_DNS_ADDRESS={container_dns_address}",
-            verifier_image,
-        ],
-        check=True,
-    )
+if phase == "relay":
+    subprocess.run(["python3", "deploy/docker/test-relay.py", "test-no-selector"], check=True)
+    staged = dkim_ok(*in_domain("stage", "--selector", "mail-2026"))
+    value = selector(staged, "mail-2026")["txt_value"]
+    publish({record_name("mail-2026"): [split(value)]})
+    active = dkim_ok(*in_domain("activate", "--selector", "mail-2026"))
+    assert selector(active, "mail-2026")["state"] == "active", active
+    enabled = dkim_ok(*in_domain("mode", "--mode", "haku"))
+    assert enabled["mode"] == "haku_managed", enabled
+    dns_address = subprocess.check_output(
+        ["docker", "compose", "port", "--protocol", "udp", "dns-fixture", "53"], text=True
+    ).strip()
+    subprocess.run(["python3", "deploy/docker/test-relay.py", "deliver", dns_address], check=True)
+    switched = dkim_ok(*in_domain("mode", "--mode", "provider"))
+    assert switched["mode"] == "provider_managed", switched
+    subprocess.run(["python3", "deploy/docker/test-relay.py", "submission-no-selector"], check=True)
 else:
-    subprocess.run(
-        ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
-        env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(capture), "HAKU_DKIM_TEST_DNS_ADDRESS": dns_address},
-        check=True,
+    status = dkim_ok(*in_domain("status"))
+    assert status["key_encryption_key"] == "ready", status
+    assert status["mode"] == "provider_managed" and status["selectors"] == [], status
+
+    # The command accepts only its own mode names, not every property of the object that lists them.
+    dkim_refused("mode needs --mode", *in_domain("mode", "--mode", "toString"))
+    # An internationalized domain is a valid argument: Compute answers that it is not routed here.
+    dkim_refused("domain_not_owned", "status", "--instance", instance, "--domain", "xn--e1afmkfd.xn--p1ai")
+
+    # Only the instance the domain is routed to may manage its selectors.
+    dkim_refused("domain_not_owned", "status", "--instance", "inst_01hzy0f2m8e9rb6w4t7kq3xv5n", "--domain", domain)
+
+    if phase != "dkim":
+        subprocess.run(["python3", "deploy/docker/test-relay.py", "test-no-selector"], check=True)
+
+    staged = dkim_ok(*in_domain("stage"))
+    [pending] = [item for item in staged["selectors"] if item["state"] == "pending"]
+    name = pending["name"]
+    assert re.fullmatch(r"haku-\d{8}-[0-9a-f]{6}", name), name
+    assert pending["dns_name"] == record_name(name).rstrip("."), pending
+    value = pending["txt_value"]
+    assert value.startswith("v=DKIM1; k=rsa; p="), value
+
+    # A pending selector cannot be staged over, and activation needs its record in DNS.
+    dkim_refused("pending_selector_exists", *in_domain("stage"))
+    dkim_refused("dns_missing", *in_domain("activate", "--selector", name))
+    publish({record_name(name): [split(value)]})
+    active = dkim_ok(*in_domain("activate", "--selector", name))
+    assert selector(active, name)["state"] == "active", active
+    a_record = {record_name(name): [split(value)]}
+
+    # An administrator-chosen name, with each kind of bad record: the active selector stays in place.
+    second = dkim_ok(*in_domain("stage", "--selector", "mail-2026"))
+    second_value = selector(second, "mail-2026")["txt_value"]
+    other_key = base64.b64encode(b"a different public key").decode("ascii")
+    bad_records = {
+        "dns_missing": {},
+        "dns_conflicting": {record_name("mail-2026"): [split(second_value), split(second_value)]},
+        "dns_malformed": {record_name("mail-2026"): [split(second_value.replace("DKIM1", "DKIM2"))]},
+        "dns_key_mismatch": {record_name("mail-2026"): [split(f"v=DKIM1; k=rsa; p={other_key}")]},
+        "dns_testing_flag": {record_name("mail-2026"): [split(second_value + "; t=y")]},
+    }
+    for reason, table in bad_records.items():
+        publish({**a_record, **table})
+        dkim_refused(reason, *in_domain("activate", "--selector", "mail-2026"))
+        kept = dkim_ok(*in_domain("status"))
+        assert selector(kept, name)["state"] == "active", (reason, kept)
+        assert selector(kept, name)["private_key_present"], (reason, kept)
+        assert selector(kept, "mail-2026")["state"] == "pending", (reason, kept)
+
+    # The correct record cuts over: the new selector signs, the old one is retiring with its key deleted.
+    publish({**a_record, record_name("mail-2026"): [split(second_value)]})
+    cut = dkim_ok(*in_domain("activate", "--selector", "mail-2026"))
+    assert selector(cut, "mail-2026")["state"] == "active", cut
+    retired = selector(cut, name)
+    assert retired["state"] == "retiring" and not retired["private_key_present"], retired
+    assert retired["disposition"] == "keep_published" and retired["remove_dns_after"], retired
+
+    # The retired record must leave DNS before it can be marked removed.
+    dkim_refused("dns_record_present", *in_domain("mark-removed", "--selector", name))
+    publish({record_name("mail-2026"): [split(second_value)]})
+    removed = dkim_ok(*in_domain("mark-removed", "--selector", name))
+    assert selector(removed, name)["state"] == "removed", removed
+
+    # Haku-managed signing needs the active selector; switching back retires it.
+    enabled = dkim_ok(*in_domain("mode", "--mode", "haku"))
+    assert enabled["mode"] == "haku_managed", enabled
+    fixtures = Path(os.environ["HAKU_SMTP_FIXTURES"])
+    (fixtures / "implicit.json").write_text("{}", encoding="utf-8")
+    capture = fixtures / "implicit.eml"
+    capture.unlink(missing_ok=True)
+    signed = subprocess.run(
+        ["docker", "compose", "exec", "-T", "api", "haku", "sending",
+         "test", "--domain", domain, "--from", os.environ["HAKU_SEED_MAIL_ADDRESS"],
+         "--to", "external-recipient@example.net", "--connection", "implicit"],
+        capture_output=True,
+        text=True,
     )
-subprocess.run(["python3", "deploy/docker/test-relay.py", "deliver", dns_address], check=True)
+    assert signed.returncode == 0, signed.stdout + signed.stderr
+    assert '"state":"passed"' in signed.stdout and '"activated":true' in signed.stdout, signed.stdout
+    dns_address = subprocess.check_output(
+        ["docker", "compose", "port", "--protocol", "udp", "dns-fixture", "53"], text=True
+    ).strip()
+    verifier_bin = os.environ.get("HAKU_DKIM_VERIFIER_BIN")
+    verifier_image = os.environ.get("HAKU_DKIM_VERIFIER_IMAGE")
+    if verifier_bin:
+        subprocess.run(
+            [verifier_bin, "--ignored"],
+            env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(capture), "HAKU_DKIM_TEST_DNS_ADDRESS": dns_address},
+            check=True,
+        )
+    elif verifier_image:
+        if (capture.stat().st_mode & 0o004) == 0:
+            os.chmod(capture, 0o644)
+        dns_network = f"{os.environ['COMPOSE_PROJECT_NAME']}_dkim-dns"
+        container_dns_address = f"{os.environ.get('HAKU_TEST_DNS_ADDRESS', '172.31.53.53')}:53"
+        subprocess.run(
+            [
+                "docker", "run", "--rm", "--network", dns_network,
+                "--volume", f"{capture}:/capture.eml:ro",
+                "--env", "HAKU_DKIM_TEST_MESSAGE=/capture.eml",
+                "--env", f"HAKU_DKIM_TEST_DNS_ADDRESS={container_dns_address}",
+                verifier_image,
+            ],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
+            env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(capture), "HAKU_DKIM_TEST_DNS_ADDRESS": dns_address},
+            check=True,
+        )
+    if phase != "dkim":
+        subprocess.run(["python3", "deploy/docker/test-relay.py", "deliver", dns_address], check=True)
 
-switched = dkim_ok(*in_domain("mode", "--mode", "provider"))
-assert switched["mode"] == "provider_managed", switched
-assert selector(switched, "mail-2026")["state"] == "retiring", switched
+    switched = dkim_ok(*in_domain("mode", "--mode", "provider"))
+    assert switched["mode"] == "provider_managed", switched
+    assert selector(switched, "mail-2026")["state"] == "retiring", switched
 
-subprocess.run(["python3", "deploy/docker/test-relay.py", "submission-no-selector"], check=True)
+    if phase != "dkim":
+        subprocess.run(["python3", "deploy/docker/test-relay.py", "submission-no-selector"], check=True)
 
-# A discarded pending selector keeps its name reserved.
-dkim_ok(*in_domain("stage", "--selector", "mail-discard"))
-dkim_refused("pending_selector_exists", *in_domain("stage"))
-dkim_ok(*in_domain("discard", "--selector", "mail-discard"))
-dkim_refused("name_taken", *in_domain("stage", "--selector", "mail-discard"))
+    # A discarded pending selector keeps its name reserved.
+    dkim_ok(*in_domain("stage", "--selector", "mail-discard"))
+    dkim_refused("pending_selector_exists", *in_domain("stage"))
+    dkim_ok(*in_domain("discard", "--selector", "mail-discard"))
+    dkim_refused("name_taken", *in_domain("stage", "--selector", "mail-discard"))
 PYTHON
 echo "Compose setup manages DKIM selectors"
-if [ "$phase" = "dkim-relay" ]; then
+if [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" ]; then
   python3 deploy/docker/test-diagnostics.py logs
 fi
 fi

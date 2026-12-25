@@ -777,9 +777,12 @@ impl Fixture {
         expires: bool,
         write: impl Future<Output = T>,
     ) -> Result<T> {
-        let remaining = if expires { 2 } else { 60 };
-        self.expire_claim_in(job, Duration::from_secs(remaining))
-            .await?;
+        let remaining = if expires {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(60)
+        };
+        self.expire_claim_in(job, remaining).await?;
         let mut holder = self.registry.begin().await?;
         sqlx::query("SELECT job_id FROM jobs WHERE job_id = $1 FOR UPDATE")
             .bind(Text(job))
@@ -788,7 +791,7 @@ impl Fixture {
         let release = async {
             self.wait_for_lock_while_live(job).await?;
             if expires {
-                tokio::time::sleep(Duration::from_secs(remaining)).await;
+                tokio::time::sleep(remaining + Duration::from_millis(50)).await;
             }
             holder.rollback().await?;
             Result::Ok(())

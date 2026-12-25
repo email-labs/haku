@@ -62,8 +62,9 @@ def prepared(key, test=False):
     assert re.fullmatch(r"[a-f\d]{64}", key), key
     base = "/data/messages/" + ("test-sends/" if test else "")
     volume = f"{os.environ['COMPOSE_PROJECT_NAME']}_compute-data"
+    python_image = os.environ.get("HAKU_TEST_PYTHON_IMAGE", "python:3.13-slim")
     return subprocess.check_output(
-        ["docker", "run", "--rm", "--volume", f"{volume}:/data:ro", "python:3.13-slim",
+        ["docker", "run", "--rm", "--volume", f"{volume}:/data:ro", python_image,
          "cat", f"{base}{INSTANCE}/{key}"],
         timeout=15,
     )
@@ -231,8 +232,16 @@ elif len(sys.argv) == 3 and sys.argv[1] == "deliver":
         check=True,
     )
     signed_message = FIXTURES / "relay-signed.eml"
+    verifier_bin = os.environ.get("HAKU_DKIM_VERIFIER_BIN")
     verifier_image = os.environ.get("HAKU_DKIM_VERIFIER_IMAGE")
-    if verifier_image:
+    if verifier_bin:
+        subprocess.run(
+            [verifier_bin, "--ignored"],
+            env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(signed_message),
+                 "HAKU_DKIM_TEST_DNS_ADDRESS": sys.argv[2], "HAKU_DKIM_TEST_SUBMISSION": "1"},
+            check=True,
+        )
+    elif verifier_image:
         if (signed_message.stat().st_mode & 0o004) == 0:
             os.chmod(signed_message, 0o644)
         dns_network = f"{os.environ['COMPOSE_PROJECT_NAME']}_dkim-dns"

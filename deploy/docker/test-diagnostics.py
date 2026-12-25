@@ -61,11 +61,11 @@ def cli(*args):
 
 results = []
 for submission in submissions:
-    for _ in range(60):
+    for _ in range(300):
         result = json.loads(cli("inspect", submission))
         if result["completed_at"]:
             break
-        time.sleep(1)
+        time.sleep(0.2)
     else:
         raise AssertionError("Diagnostic Job did not complete")
     assert result["submission_id"] == submission and result["job_id"]
