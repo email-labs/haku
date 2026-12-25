@@ -4,7 +4,7 @@ const setupMatch =
   process.env["HAKU_E2E_FAST_SETUP"] === "1" ? "setup-fast.spec.ts" : "setup.spec.ts";
 const consoleIgnore =
   process.env["HAKU_E2E_OTHER_ONLY"] === "1"
-    ? /(?:setup(?:-fast)?|github-sign-in|domains|email-sign-in|mail-accounts|sign-in|settings)\.spec\.ts/
+    ? /(?:setup(?:-fast)?|github-sign-in|domains|email-sign-in|mail-accounts|sign-in|settings|palette)\.spec\.ts/
     : /setup(?:-fast)?\.spec\.ts/;
 
 /** Drives the console of the Compose install that `deploy/docker/test-console.sh` starts. */

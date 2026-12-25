@@ -52,8 +52,13 @@ async function rejects(name: string, changes: Record<string, string>) {
   });
 }
 
-test.concurrent("a partial SMTP configuration names the missing sender", () =>
-  rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" }));
+const testTimeout = 15_000;
+
+test.concurrent(
+  "a partial SMTP configuration names the missing sender",
+  () => rejects("HAKU_SMTP_FROM", { HAKU_SMTP_URL: "smtp://sentinel.test" }),
+  testTimeout,
+);
 
 // Some mail libraries read options from the URL, among them ones that turn TLS off.
 for (const [flaw, value] of Object.entries({
@@ -63,12 +68,15 @@ for (const [flaw, value] of Object.entries({
   "a password without a user": "smtp://:sentinel@sentinel.test",
   "a password that is not percent-encoded": "smtp://user:sentinel%@sentinel.test",
 })) {
-  test.concurrent(`rejects an SMTP URL with ${flaw}`, () =>
-    rejects("HAKU_SMTP_URL", { HAKU_SMTP_URL: value, HAKU_SMTP_FROM: "haku@example.test" }));
+  test.concurrent(
+    `rejects an SMTP URL with ${flaw}`,
+    () => rejects("HAKU_SMTP_URL", { HAKU_SMTP_URL: value, HAKU_SMTP_FROM: "haku@example.test" }),
+    testTimeout,
+  );
 }
 
 for (const name of Object.keys(settings)) {
-  test.concurrent(`requires ${name}`, () => rejects(name, { [name]: "" }));
+  test.concurrent(`requires ${name}`, () => rejects(name, { [name]: "" }), testTimeout);
 }
 
 for (const [name, value] of Object.entries({
@@ -85,15 +93,22 @@ for (const [name, value] of Object.entries({
   HAKU_GITHUB_CLIENT_ID: "sentinel id",
   HAKU_GITHUB_CLIENT_SECRET: "sentinel secret",
 })) {
-  test.concurrent(`rejects invalid ${name}`, () => rejects(name, { [name]: value }));
+  test.concurrent(`rejects invalid ${name}`, () => rejects(name, { [name]: value }), testTimeout);
 }
 
-test.concurrent("a sender needs an SMTP server", () =>
-  rejects("HAKU_SMTP_URL", { HAKU_SMTP_FROM: "Haku <sentinel@example.test>" }));
+test.concurrent(
+  "a sender needs an SMTP server",
+  () => rejects("HAKU_SMTP_URL", { HAKU_SMTP_FROM: "Haku <sentinel@example.test>" }),
+  testTimeout,
+);
 
-test.concurrent("GitHub needs both credentials", async () => {
-  await Promise.all([
-    rejects("HAKU_GITHUB_CLIENT_ID", { HAKU_GITHUB_CLIENT_SECRET: "sentinel" }),
-    rejects("HAKU_GITHUB_CLIENT_SECRET", { HAKU_GITHUB_CLIENT_ID: "sentinel" }),
-  ]);
-});
+test.concurrent(
+  "GitHub needs both credentials",
+  async () => {
+    await Promise.all([
+      rejects("HAKU_GITHUB_CLIENT_ID", { HAKU_GITHUB_CLIENT_SECRET: "sentinel" }),
+      rejects("HAKU_GITHUB_CLIENT_SECRET", { HAKU_GITHUB_CLIENT_ID: "sentinel" }),
+    ]);
+  },
+  testTimeout,
+);

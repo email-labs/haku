@@ -122,44 +122,46 @@ jobs:
 
   test-registry:
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 20
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
-      HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
-      HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
-      HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare Platform Registry and install Rust toolchain
+      - name: Start PostgreSQL and install Rust toolchain in parallel
         run: |
           set -euo pipefail
           (
-            for f in apps/api/drizzle/*/migration.sql; do
-              psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+            docker run -d --name pg-ci -p 127.0.0.1:5432:5432 \
+              -e POSTGRES_HOST_AUTH_METHOD=trust \
+              postgres:18-alpine \
+              postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+            for _ in $(seq 1 100); do
+              if pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then
+                break
+              fi
+              sleep 0.2
             done
-            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
-              --set=compute_password=ci --set=worker_password=ci \
-              --file=deploy/docker/registry-roles.sql
+            psql "postgres://postgres@127.0.0.1:5432/postgres" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+              -c "CREATE DATABASE compute_db" -c "CREATE DATABASE worker_db"
+            for db in compute_db worker_db; do
+              url="postgres://postgres@127.0.0.1:5432/$db"
+              for f in apps/api/drizzle/*/migration.sql; do
+                psql "$url" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+              done
+              psql "$url" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+                --set=compute_password=ci --set=worker_password=ci \
+                --file=deploy/docker/registry-roles.sql
+            done
           ) &
           p1=$!
           rustup toolchain install 1.100.1 --profile minimal --no-self-update &
           p2=$!
-          wait "$p1"
-          wait "$p2"
+          s=0
+          wait "$p1" || s=1
+          wait "$p2" || s=1
+          exit "$s"
       - uses: taiki-e/install-action@v2
         with:
           tool: mold,nextest
@@ -169,7 +171,27 @@ jobs:
           cache-workspace-crates: true
       - name: Sync workspace mtimes for incremental cache hits
         run: python3 deploy/ci/sync-cargo-mtimes.py
-      - name: Run Compute, Jobs and Worker tests
+      - name: Run Compute, Jobs and Worker tests in parallel against isolated databases
         run: |
-          cargo nextest run --locked --all-features -p haku-compute -p haku-jobs -p haku-worker
-          cargo test --locked --all-features --doc -p haku-jobs
+          set -euo pipefail
+          # Pre-build both test sets together once so parallel nextest runs do not contend on Cargo's target lock.
+          cargo nextest run --locked --all-features --no-run -p haku-compute -p haku-jobs -p haku-worker
+          (
+            HAKU_REGISTRY_URL=postgres://postgres@127.0.0.1:5432/compute_db \
+            HAKU_TEST_REGISTRY_URL=postgres://postgres@127.0.0.1:5432/compute_db \
+            HAKU_TEST_WORKER_REGISTRY_URL=postgres://worker@127.0.0.1:5432/compute_db \
+              cargo nextest run --locked --all-features --no-fail-fast -p haku-compute
+          ) &
+          p1=$!
+          (
+            HAKU_REGISTRY_URL=postgres://postgres@127.0.0.1:5432/worker_db \
+            HAKU_TEST_REGISTRY_URL=postgres://postgres@127.0.0.1:5432/worker_db \
+            HAKU_TEST_WORKER_REGISTRY_URL=postgres://worker@127.0.0.1:5432/worker_db \
+              cargo nextest run --locked --all-features --no-fail-fast -p haku-jobs -p haku-worker
+            cargo test --locked --all-features --doc -p haku-jobs
+          ) &
+          p2=$!
+          s=0
+          wait "$p1" || s=1
+          wait "$p2" || s=1
+          exit "$s"
