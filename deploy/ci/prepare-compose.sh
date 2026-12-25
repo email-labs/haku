@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Overlaps Docker image pulls, host-native Rust builds, and Bun/Console builds
-# so every Compose CI job boots from t=0 without waiting on a serial build-images job.
+# Overlaps Docker image pulls, host-native Rust builds (skipped when ci-bin-pack hit),
+# and Bun/Console builds so every Compose CI job boots from t=0 with zero build barrier.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
 MODE=${1:?usage: prepare-compose.sh <console|jmap|compose|compose-dkim|compose-sending>}
 
-python3 deploy/ci/sync-cargo-mtimes.py
+if [ "${HAKU_CI_SKIP_RUST_BUILD:-0}" != "1" ]; then
+  python3 deploy/ci/sync-cargo-mtimes.py
+fi
 
 pull_images() {
   local images=(
@@ -44,6 +46,10 @@ DOCKERFILE
 }
 
 build_rust() {
+  if [ "${HAKU_CI_SKIP_RUST_BUILD:-0}" = "1" ]; then
+    return 0
+  fi
+
   local bins=()
   case "$MODE" in
     console|jmap)
@@ -67,10 +73,7 @@ build_rust() {
   if [ "$MODE" = "compose-dkim" ]; then
     cargo test --locked --profile ci -p haku-auth --test dkim_smtp --no-run
     local dkim_bin
-    dkim_bin=$(find target/ci/deps -maxdepth 1 -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
-    if [ -z "$dkim_bin" ]; then
-      dkim_bin=$(find target/ci -maxdepth 1 -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
-    fi
+    dkim_bin=$(find target/ci -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
     test -n "$dkim_bin"
     cp "$dkim_bin" target/ci/dkim-verifier
   fi

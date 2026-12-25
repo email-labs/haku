@@ -65,7 +65,9 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     docker compose logs --no-color >&2 || true
   fi
-  docker compose down --timeout 1 --volumes || true
+  if [ "${HAKU_CI_SKIP_TEARDOWN:-0}" != "1" ] || [ "$status" -ne 0 ]; then
+    docker compose down --timeout 1 --volumes || true
+  fi
   rm -rf "$HAKU_TLS_DIRECTORY" "$HAKU_SENDING_DIRECTORY" "$HAKU_SMTP_FIXTURES" "$HAKU_DNS_FIXTURE_DIRECTORY"
 }
 trap cleanup EXIT
