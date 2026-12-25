@@ -1,6 +1,6 @@
 //! Saves what a claim did to its recipients, and ends Jobs whose retry window closed.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use haku_core::delivery::Outcome;
 use haku_delivery::{DeliveryReason, RecipientOutcome};
@@ -12,151 +12,33 @@ use sqlx::{
     types::{Json, Text},
 };
 
-use super::{DeliveryClaim, DeliveryQueue, lock_publication};
+use super::{
+    DeliveryClaim, DeliveryQueue, lock_publication,
+    next_step::{Attempt, DeliveryState, NewState, NextStep, RetryWindow, time_after},
+};
 use crate::{
     claims::{JobRegistryError, now_sql, window_end_sql},
-    progress::{Diagnostic, Observation, RecipientProgress},
-    retry::RetryPolicy,
+    progress::{Diagnostic, Observation},
 };
 
 /// Limit registry work per pass so expiry cannot monopolize the queue.
 const EXPIRY_BATCH: i64 = 32;
 
-/// The delivery state kept in a Job's `recipients` column. Compute publishes `addresses` alone.
-#[derive(Clone, Default, Deserialize, Serialize)]
-pub(super) struct DeliveryState {
-    /// Envelope recipients, dropped when the Job completes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) addresses: Vec<String>,
-    /// Destination domains in envelope order, retained after addresses are removed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) destination_domains: Vec<String>,
-    /// Progress by envelope position, absent until a recipient's first attempt or deferral.
-    #[serde(default)]
-    pub(super) progress: Vec<Option<RecipientProgress>>,
-    /// Attempts that left recipients to retry, which sets the backoff.
-    #[serde(default)]
-    pub(super) failed_attempts: u32,
-    /// Recipients on a separate retry schedule after batching a Submission.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) retries: BTreeMap<usize, RecipientRetry>,
-    /// Counts the changes to `progress`, so Compute can apply them in order.
-    #[serde(default)]
-    pub(super) status_version: u64,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub(super) struct RecipientRetry {
-    at: i64,
-    failed_attempts: u32,
-}
-
-impl DeliveryState {
-    /// Envelope positions that Haku has not stopped trying.
-    pub(super) fn eligible(&self) -> Vec<usize> {
-        self.progress
-            .iter()
-            .enumerate()
-            .filter(|(_, progress)| {
-                progress
-                    .as_ref()
-                    .is_none_or(|progress| !progress.outcome.is_terminal())
-            })
-            .map(|(position, _)| position)
-            .collect()
-    }
-
-    pub(super) fn due(&self, now: i64) -> Vec<usize> {
-        self.eligible()
-            .into_iter()
-            .filter(|position| {
-                self.retries
-                    .get(position)
-                    .is_none_or(|retry| retry.at <= now)
-            })
-            .collect()
-    }
-
-    /// Schedules this batch independently so a saturation or retry cannot hold back other domains.
-    pub(super) fn retry_batch(
-        &mut self,
-        positions: &[usize],
-        outcome: &AttemptOutcome,
-        policy: &RetryPolicy,
-        now: i64,
-    ) {
-        for &position in positions {
-            if self.progress[position]
-                .as_ref()
-                .is_some_and(|progress| progress.outcome.is_terminal())
-            {
-                let _previous = self.retries.remove(&position);
-                continue;
-            }
-            let retry = self.retries.entry(position).or_insert(RecipientRetry {
-                at: now,
-                failed_attempts: self.failed_attempts,
-            });
-            retry.failed_attempts = retry
-                .failed_attempts
-                .saturating_add(u32::from(outcome.attempted()));
-            retry.at = retry_time(now, outcome.retry_delay(policy, retry.failed_attempts));
-        }
-    }
-
-    pub(super) fn next_batch_delay(&self, now: i64) -> Duration {
-        let next = self
-            .eligible()
-            .iter()
-            .map(|position| self.retries.get(position).map_or(now, |retry| retry.at))
-            .min()
-            .unwrap_or(now);
-        Duration::from_micros(u64::try_from(next.saturating_sub(now)).unwrap_or(0))
-    }
-
-    pub(super) fn expire(&mut self) {
-        for position in self.eligible() {
-            let expired = RecipientProgress::expired(self.progress[position].as_ref());
-            self.progress[position] = Some(expired);
-        }
-    }
-
-    /// Gives changed progress a new version and returns the `pending_compute_updates` value
-    /// that asks for it to be sent. A newer status carries all of an older one, so it replaces
-    /// whatever was still pending.
-    pub(super) fn pending_update(
-        &mut self,
-        previous: &[Option<RecipientProgress>],
-    ) -> Option<Json<[PendingUpdate; 1]>> {
-        if self.progress == previous {
-            return None;
-        }
-        self.status_version = self.status_version.saturating_add(1);
-        Some(Json([PendingUpdate {
-            version: self.status_version,
-            retry_at: 0,
-        }]))
-    }
-
-    fn count(&self, outcome: Outcome) -> usize {
-        self.progress
-            .iter()
-            .flatten()
-            .filter(|progress| progress.outcome == outcome)
-            .count()
-    }
-}
-
-fn retry_time(now: i64, delay: Duration) -> i64 {
-    now.saturating_add(i64::try_from(delay.as_micros()).unwrap_or(i64::MAX))
-}
-
 /// A status Compute has not acknowledged, in a Job's `pending_compute_updates`.
 #[derive(Serialize)]
-pub(super) struct PendingUpdate {
+struct PendingUpdate {
     version: u64,
     /// When to try again, in microseconds since the Unix epoch.
     retry_at: i64,
+}
+
+/// The `pending_compute_updates` value that asks for a version to be sent. A newer status carries
+/// all of an older one, so it replaces whatever was still pending.
+fn pending_update(version: u64) -> Json<[PendingUpdate; 1]> {
+    Json([PendingUpdate {
+        version,
+        retry_at: 0,
+    }])
 }
 
 /// The result of one claim of a Submission.
@@ -268,24 +150,6 @@ impl AttemptOutcome {
                 }
             }
             Self::RelaySaturated => Observation::RelaySaturated,
-        }
-    }
-
-    /// Whether the claim tried to deliver, which counts towards the backoff.
-    fn attempted(&self) -> bool {
-        match self {
-            Self::Recipients(_) | Self::Failed { .. } => true,
-            Self::DeferredNotReady { .. }
-            | Self::DomainCheckFailed { .. }
-            | Self::RelaySaturated => false,
-        }
-    }
-
-    fn retry_delay(&self, policy: &RetryPolicy, failed_attempts: u32) -> Duration {
-        match self {
-            Self::Recipients(_) | Self::Failed { .. } => policy.delay_after(failed_attempts),
-            Self::DeferredNotReady { .. } | Self::DomainCheckFailed { .. } => policy.first_delay,
-            Self::RelaySaturated => policy.saturation_delay,
         }
     }
 }
@@ -413,54 +277,33 @@ impl DeliveryQueue<'_> {
             return Ok(None);
         }
         let recorded = handoff.map_or_else(Vec::new, |handoff| handoff.recipients);
-        let mut state = claim.state.clone();
-        for (&position, progress) in claim.positions.iter().zip(claim.assess(outcome)) {
-            // No server can have accepted bytes that were never allowed out.
-            if progress.outcome == Outcome::AcceptedByRemote && !recorded.contains(&position) {
-                return Ok(None);
-            }
-            state.progress[position] = Some(progress);
+        // No server can have accepted bytes that were never allowed out.
+        let unrecorded_acceptance =
+            claim
+                .positions
+                .iter()
+                .zip(claim.assess(outcome))
+                .any(|(position, progress)| {
+                    progress.outcome == Outcome::AcceptedByRemote && !recorded.contains(position)
+                });
+        if unrecorded_acceptance {
+            return Ok(None);
         }
-        let delay = if claim.relay_batch || !state.retries.is_empty() {
-            state.retry_batch(&claim.positions, outcome, &self.policy, now);
-            state.next_batch_delay(now)
-        } else {
-            if outcome.attempted() {
-                state.failed_attempts = state.failed_attempts.saturating_add(1);
-            }
-            outcome.retry_delay(&self.policy, state.failed_attempts)
+        let attempt = Attempt {
+            positions: &claim.positions,
+            relay_batch: claim.relay_batch,
+            outcome,
         };
-        let remaining = Duration::from_micros(u64::try_from(window_end - now).unwrap_or(0));
-        if remaining.is_zero() {
-            state.expire();
-        }
-        let update = state.pending_update(&claim.state.progress);
-        let saved = if state.eligible().is_empty() {
-            let completion = self
-                .complete(
-                    &mut tx,
-                    claim.job_id,
-                    Release::Checkpoint(claim.attempt_id),
-                    state,
-                    update,
-                )
-                .await?;
-            Checkpointed::Completed(completion)
-        } else {
-            // Due at the end of the window at the latest, where expiry closes the Job.
-            let delay = delay.min(remaining);
-            Checkpointed::Scheduled(
-                self.schedule(
-                    &mut tx,
-                    (claim.job_id, Release::Checkpoint(claim.attempt_id)),
-                    state,
-                    update,
-                    now,
-                    delay,
-                )
-                .await?,
-            )
+        let window = RetryWindow {
+            now,
+            end: window_end,
+            policy: self.policy,
         };
+        let step = claim.state.clone().after_attempt(&attempt, &window);
+        let release = Release::Checkpoint(claim.attempt_id);
+        let saved = self
+            .save(&mut tx, (claim.job_id, release), step, now)
+            .await?;
         tx.commit().await?;
         Ok(Some(saved))
     }
@@ -526,15 +369,12 @@ impl DeliveryQueue<'_> {
         .bind(self.policy.window.as_secs_f64())
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(Json(mut state)) = state else {
+        let Some(Json(state)) = state else {
             return Ok(None);
         };
-        state.progress.resize(state.addresses.len(), None);
-        let previous = state.progress.clone();
-        state.expire();
-        let update = state.pending_update(&previous);
+        let new = state.after_window_closed();
         let completion = self
-            .complete(&mut tx, job_id, Release::Expiry, state, update)
+            .complete(&mut tx, (job_id, Release::Expiry), new)
             .await?;
         tx.commit().await?;
         Ok(Some(completion))
@@ -550,17 +390,35 @@ impl DeliveryQueue<'_> {
         .await
     }
 
-    pub(super) async fn schedule(
+    /// Completes the Job or schedules it from the given time, whichever was decided.
+    pub(super) async fn save(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        job: (JobId, Release),
+        step: NextStep,
+        now: i64,
+    ) -> Result<Checkpointed, sqlx::Error> {
+        Ok(match step {
+            NextStep::Complete(new) => Checkpointed::Completed(self.complete(tx, job, new).await?),
+            NextStep::Schedule(new, delay) => {
+                Checkpointed::Scheduled(self.schedule(tx, job, new, now, delay).await?)
+            }
+        })
+    }
+
+    async fn schedule(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         (job_id, release): (JobId, Release),
-        state: DeliveryState,
-        update: Option<Json<[PendingUpdate; 1]>>,
+        NewState {
+            state,
+            publish_version,
+        }: NewState,
         now: i64,
         delay: Duration,
     ) -> Result<Retry, sqlx::Error> {
         let eligible_recipients = state.eligible().len();
-        let due = retry_time(now, delay);
+        let due = time_after(now, delay);
         let (next_retry_at, expires_at, queue_age_ms): (String, String, i64) = sqlx::query_as(
             "UPDATE jobs SET checkpointed_attempt_id = coalesce($2, checkpointed_attempt_id),
                  possible_handoff = NULL,
@@ -582,7 +440,7 @@ impl DeliveryQueue<'_> {
         .bind(due)
         .bind(self.policy.window.as_secs_f64())
         .bind(now)
-        .bind(update)
+        .bind(publish_version.map(pending_update))
         .bind(release.generation_increment())
         .fetch_one(&mut **tx)
         .await?;
@@ -596,13 +454,14 @@ impl DeliveryQueue<'_> {
     }
 
     /// Releases the Message Object and the addresses, and writes the Job ID tombstone.
-    pub(super) async fn complete(
+    async fn complete(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        job_id: JobId,
-        release: Release,
-        mut state: DeliveryState,
-        update: Option<Json<[PendingUpdate; 1]>>,
+        (job_id, release): (JobId, Release),
+        NewState {
+            mut state,
+            publish_version,
+        }: NewState,
     ) -> Result<Completion, sqlx::Error> {
         state.destination_domains = state
             .addresses
@@ -643,7 +502,7 @@ impl DeliveryQueue<'_> {
         .bind(release.attempt_id().map(Text))
         .bind(Json(state))
         .bind(self.now)
-        .bind(update)
+        .bind(publish_version.map(pending_update))
         .bind(release.generation_increment())
         .fetch_one(&mut **tx)
         .await?;

@@ -20,13 +20,14 @@ use crate::{
 };
 
 mod checkpoint;
+mod next_step;
 mod takeover;
 mod updates;
 
-use checkpoint::DeliveryState;
 pub use checkpoint::{
     AttemptOutcome, Checkpointed, Completion, DomainCheckFailure, ExpiredJob, Retry,
 };
+use next_step::DeliveryState;
 pub use takeover::RecoveredJob;
 
 /// PostgreSQL notification channel for newly queued delivery Jobs.
@@ -122,15 +123,7 @@ impl DeliveryClaim {
     /// Where an outcome leaves each claimed recipient, in the order of `recipients`.
     #[must_use]
     pub fn assess(&self, outcome: &AttemptOutcome) -> Vec<RecipientProgress> {
-        self.positions
-            .iter()
-            .enumerate()
-            .map(|(index, &position)| {
-                let previous = self.state.progress[position].as_ref();
-                let observation = outcome.observation(index, self.positions.len());
-                RecipientProgress::after(previous, observation)
-            })
-            .collect()
+        self.state.assess(&self.positions, outcome)
     }
 }
 
