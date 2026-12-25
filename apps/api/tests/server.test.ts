@@ -9,26 +9,47 @@ const settings = {
   HAKU_EDGE_HOSTNAME: "mx.example.test",
 };
 
-async function rejects(name: string, changes: Record<string, string>) {
-  const proc = Bun.spawn([process.execPath, import.meta.dir + "/../src/server.ts"], {
-    env: { ...settings, ...changes },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const timer = setTimeout(() => proc.kill(), 5000);
-  try {
-    const [exitCode, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    expect(exitCode).toBe(1);
-    const output = stdout + stderr;
-    expect(output).toContain(`Missing or invalid setting ${name}`);
-    expect(output).not.toContain("sentinel");
-  } finally {
-    clearTimeout(timer);
+const maxConcurrentSpawns = 4;
+let activeSpawns = 0;
+const waitingSpawns: (() => void)[] = [];
+
+async function withSpawnSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeSpawns >= maxConcurrentSpawns) {
+    await new Promise<void>((resolve) => {
+      waitingSpawns.push(resolve);
+    });
   }
+  activeSpawns += 1;
+  try {
+    return await work();
+  } finally {
+    activeSpawns -= 1;
+    waitingSpawns.shift()?.();
+  }
+}
+
+async function rejects(name: string, changes: Record<string, string>) {
+  return withSpawnSlot(async () => {
+    const proc = Bun.spawn([process.execPath, import.meta.dir + "/../src/server.ts"], {
+      env: { ...settings, ...changes },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const timer = setTimeout(() => proc.kill(), 15_000);
+    try {
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      expect(exitCode).toBe(1);
+      const output = stdout + stderr;
+      expect(output).toContain(`Missing or invalid setting ${name}`);
+      expect(output).not.toContain("sentinel");
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 }
 
 test.concurrent("a partial SMTP configuration names the missing sender", () =>
