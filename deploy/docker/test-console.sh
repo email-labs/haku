@@ -43,7 +43,9 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     docker compose logs --no-color 2>&1 | redact >&2 || true
   fi
-  docker compose down --timeout 1 --volumes || true
+  if [ "${HAKU_CI_SKIP_TEARDOWN:-0}" != "1" ] || [ "$status" -ne 0 ]; then
+    docker compose down --timeout 1 --volumes || true
+  fi
   rm -rf "$fixtures" "$passwords"
 }
 trap cleanup EXIT
