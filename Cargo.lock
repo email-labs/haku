@@ -909,9 +909,9 @@ dependencies = [
 name = "haku-storage"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "haku-core",
  "haku-id",
- "sha2",
  "sqlx",
  "tempfile",
  "thiserror",

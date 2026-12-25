@@ -14,7 +14,7 @@ pub(crate) use delivery::{DeliveryOutcome, DeliveryUpload, Envelope};
 pub(crate) use jmap::{JmapAnswer, JmapFailure, JmapRequest};
 pub(crate) use submission::SubmissionUpload;
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use haku_contract::{
     AUTHENTICATE_MAIL_ACCOUNT_PATH, AuthenticateMailAccountRequest,
@@ -25,19 +25,22 @@ use haku_contract::{
     ListSubscribedMailboxesResponse, MAIL_ACCOUNT_STORAGE_QUOTA_PATH, MAIL_CHANGE_WAIT,
     MOVE_MESSAGES_PATH, MailAccountAccess, MailAccountStorageQuotaRequest,
     MailAccountStorageQuotaResponse, MailboxMutationResponse, READ_MAILBOX_PATH,
-    RENAME_MAILBOX_PATH, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH, ReadMailboxRequest,
-    ReadMailboxResponse, RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
+    READ_MESSAGE_METADATA_PATH, RENAME_MAILBOX_PATH, ROUTING_CHANGE_WAIT, ROUTING_CHANGES_PATH,
+    ReadMailboxRequest, ReadMailboxResponse, ReadMessageMetadataRequest,
+    ReadMessageMetadataResponse, RecipientCheck, RenameMailboxRequest, SEARCH_MAILBOX_PATH,
     STORE_FLAGS_PATH, SUBSCRIBE_MAILBOX_PATH, SearchMailboxRequest, SearchMailboxResponse,
     StoreFlagsRequest, SubscribeMailboxRequest, TransferMessagesRequest,
 };
 use haku_core::{
     email_address::EmailAddress,
     imap::{
-        ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome, SubscribedMailbox,
-        TransferOutcome,
+        CachedImapMetadata, ExpungeOutcome, MailboxMutationOutcome, StoreFlagsOutcome,
+        SubscribedMailbox, TransferOutcome,
     },
+    message::Uid,
     storage_quota::StorageQuotaScope,
 };
+use haku_id::MailboxId;
 use haku_protocol::imap::{
     Credentials, ExpungeRequest, MailAccountStorageQuota, MailboxRead, SearchRequest, SearchResult,
     StoreRequest, TransferRequest,
@@ -75,6 +78,17 @@ const CALL_EVENTS: FailureEvents = FailureEvents {
     failed: "compute.call_failed",
     invalid_answer: "compute.invalid_answer",
 };
+
+/// Outcome of reading cached IMAP metadata from Compute.
+#[derive(Debug)]
+pub(crate) enum MessageMetadataRead {
+    /// Compute returned cached metadata for the requested UIDs.
+    Found(HashMap<Uid, CachedImapMetadata>),
+    /// Compute returned `404 Not Found` (an older Compute without this endpoint).
+    Unsupported,
+    /// Compute could not be reached or failed to answer.
+    Unavailable,
+}
 
 /// Calls Compute with Edge's secret.
 #[derive(Clone, Debug)]
@@ -307,6 +321,42 @@ impl Compute {
             return MailboxRead::NotFound;
         };
         MailboxRead::Found(mailbox)
+    }
+
+    /// Reads cached IMAP envelope and body structure metadata for a batch of UIDs in a mailbox.
+    ///
+    /// Returns [`MessageMetadataRead::Unsupported`] when an older Compute answers `404 Not Found`
+    /// so `FETCH` can fall back to reading raw messages during a rolling upgrade.
+    pub(crate) async fn read_message_metadata(
+        &self,
+        access: &MailAccountAccess,
+        mailbox_id: MailboxId,
+        uids: &[Uid],
+    ) -> MessageMetadataRead {
+        let request = ReadMessageMetadataRequest {
+            mail_account: *access,
+            mailbox_id,
+            uids: uids.to_vec(),
+        };
+        let request = self.client.post(READ_MESSAGE_METADATA_PATH).json(&request);
+        match call::exchange_optional::<ReadMessageMetadataResponse>(
+            SHORT_CALL,
+            READ_MESSAGE_METADATA_PATH,
+            CALL_EVENTS,
+            request,
+        )
+        .await
+        {
+            Ok(Some(response)) => MessageMetadataRead::Found(
+                response
+                    .messages
+                    .into_iter()
+                    .map(|entry| (entry.uid, entry.metadata))
+                    .collect(),
+            ),
+            Ok(None) => MessageMetadataRead::Unsupported,
+            Err(()) => MessageMetadataRead::Unavailable,
+        }
     }
 
     /// Updates flags on a set of UIDs in a mailbox.

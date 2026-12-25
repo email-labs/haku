@@ -33,10 +33,9 @@ use axum::{
     routing::{get, post},
 };
 use haku_contract::{
-    AUTHENTICATE_MAIL_ACCOUNT_PATH, CHECK_RECIPIENT_PATH, CREATE_MAIL_ACCOUNT_PATH,
-    CreateMailAccountRequest, CreateMailAccountResponse, DELIVER_MESSAGE_PATH, DKIM_PATH,
-    JMAP_API_PATH, JMAP_DOWNLOAD_PATH, JMAP_EVENT_SOURCE_PATH, JMAP_SESSION_PATH, JMAP_UPLOAD_PATH,
-    LIST_MAILBOXES_PATH, READ_MAILBOX_PATH, READ_MESSAGE_PATH, REMOVE_MAIL_ACCOUNT_PATH,
+    CHECK_RECIPIENT_PATH, CREATE_MAIL_ACCOUNT_PATH, CreateMailAccountRequest,
+    CreateMailAccountResponse, DELIVER_MESSAGE_PATH, DKIM_PATH, JMAP_API_PATH, JMAP_DOWNLOAD_PATH,
+    JMAP_EVENT_SOURCE_PATH, JMAP_SESSION_PATH, JMAP_UPLOAD_PATH, REMOVE_MAIL_ACCOUNT_PATH,
     REQUEST_ID_HEADER, RESET_MAIL_ACCOUNT_PASSWORD_PATH, ROUTING_CHANGES_PATH,
     RemoveMailAccountRequest, ResetMailAccountPasswordRequest,
 };
@@ -52,6 +51,9 @@ use config::Config;
 /// How long a lookup waits for a registry connection, so an outage fails fast and Edge falls back
 /// to its routing cache.
 const REGISTRY_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often Compute sweeps the local SQLite pool cache to close idle Instance pools.
+const IDLE_POOL_EVICTION_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
 /// Each calling service's token is 32 random bytes encoded in hex.
 const SERVICE_SECRET_LENGTH: usize = 64;
@@ -135,6 +137,7 @@ async fn main() -> Result<()> {
     });
     tokio::spawn(outbox::publish(Arc::clone(&compute)));
     tokio::spawn(expiry::run(Arc::clone(&compute)));
+    tokio::spawn(evict_idle_databases(Arc::clone(&compute)));
     let application = router(
         compute,
         dns_resolver,
@@ -226,22 +229,7 @@ fn router(
             haku_contract::SUBMIT_MESSAGE_PATH,
             post(submission::submit_smtp),
         )
-        .route(
-            AUTHENTICATE_MAIL_ACCOUNT_PATH,
-            post(access::authenticate).layer(DefaultBodyLimit::max(access::ACCESS_BODY_LIMIT)),
-        )
-        .route(
-            LIST_MAILBOXES_PATH,
-            post(access::list_mailboxes).layer(DefaultBodyLimit::max(access::ACCESS_BODY_LIMIT)),
-        )
-        .route(
-            READ_MAILBOX_PATH,
-            post(access::read_mailbox).layer(DefaultBodyLimit::max(access::ACCESS_BODY_LIMIT)),
-        )
-        .route(
-            READ_MESSAGE_PATH,
-            post(access::read_message).layer(DefaultBodyLimit::max(access::ACCESS_BODY_LIMIT)),
-        )
+        .merge(access::routes())
         .merge(imap::routes())
         .route(JMAP_SESSION_PATH, get(jmap::session))
         .route(JMAP_EVENT_SOURCE_PATH, get(jmap::event_source))
@@ -510,6 +498,16 @@ fn hash_password(
         .map(|hash| hash.to_string())
 }
 
+/// Periodically closes idle local Instance Database pools even when no new Instance opens.
+async fn evict_idle_databases(compute: Arc<Compute>) {
+    let mut tick = tokio::time::interval(IDLE_POOL_EVICTION_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let _evicted = compute.databases.evict_idle().await;
+    }
+}
+
 /// Logs an internal failure that has no underlying error, and returns the status to send.
 fn internal_error(message: &'static str) -> StatusCode {
     tracing::error!(event = "request.internal_error", message);
@@ -541,8 +539,8 @@ pub(crate) mod tests {
     use haku_auth::dns::testing::FakeDns;
     use haku_contract::{
         CHECK_RECORDS_PATH, DELETE_INSTANCE_PATH, DKIM_PATH, PREPARE_TEST_SEND_PATH,
-        RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER, RemoveMailAccountRequest,
-        SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
+        READ_MESSAGE_METADATA_PATH, RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER,
+        RemoveMailAccountRequest, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
     use sqlx::postgres::PgPoolOptions;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -690,6 +688,12 @@ pub(crate) mod tests {
                 &edge,
                 [&control_plane, &worker],
                 "HTTP/1.1 400 Bad Request",
+            ),
+            (
+                READ_MESSAGE_METADATA_PATH,
+                &edge,
+                [&control_plane, &worker],
+                missing_json,
             ),
         ] {
             for token in denied {

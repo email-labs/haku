@@ -160,7 +160,7 @@ impl InstanceDatabases {
         let address: Option<String> =
             sqlx::query_scalar("SELECT address FROM mail_accounts WHERE id = ?")
                 .bind(Text(mail_account_id))
-                .fetch_optional(&mut connection)
+                .fetch_optional(&mut *connection)
                 .await?;
         Ok(address
             .map(|address| address.parse())

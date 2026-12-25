@@ -625,7 +625,9 @@ jobs:
           with imaplib.IMAP4_SSL("127.0.0.1", 1993, ssl_context=tls, timeout=10) as imap:
               imap.login(address, password)
               assert imap.append("INBOX", None, None, b"Subject: Deleted\r\n\r\nHello\r\n")[0] == "OK"
-              assert len(data()) == 2, data()
+              present = set(data())
+              expected_paths = {instances / f"{instance_id}.sqlite3", instances / "messages" / instance_id}
+              assert expected_paths <= present, present
               status, deleted = api("DELETE", f"/v1/instances/{instance_id}?confirm={domain}")
               assert (status, deleted) == (204, None), (status, deleted)
               try:

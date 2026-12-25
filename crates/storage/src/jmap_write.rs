@@ -393,7 +393,7 @@ impl InstanceDatabases {
         .bind(Text(mail_account_id))
         .bind(blob_id.as_str())
         .bind(now)
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(exists)
     }

@@ -146,10 +146,65 @@ pub struct MailboxMessage {
     pub deleted: bool,
     /// Persistent keywords on the message.
     pub keywords: Vec<String>,
+}
+
+/// Cached IMAP `ENVELOPE` and `BODYSTRUCTURE` metadata for one message, loaded on demand for
+/// `FETCH`.
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CachedImapMetadata {
     /// Encoded IMAP envelope, if available.
     pub envelope: Option<Vec<u8>>,
     /// Encoded IMAP body structure, if available.
     pub body_structure: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for CachedImapMetadata {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CachedImapMetadata")
+            .field("envelope", &self.envelope.as_ref().map(|_| "[redacted]"))
+            .field(
+                "body_structure",
+                &self.body_structure.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+impl CachedImapMetadata {
+    /// Returns the cached `ENVELOPE` bytes when present and non-empty.
+    #[must_use]
+    pub fn envelope_bytes(&self) -> Option<&[u8]> {
+        self.envelope.as_deref().filter(|bytes| !bytes.is_empty())
+    }
+
+    /// Returns the cached `BODYSTRUCTURE` bytes when present and non-empty.
+    #[must_use]
+    pub fn body_structure_bytes(&self) -> Option<&[u8]> {
+        self.body_structure
+            .as_deref()
+            .filter(|bytes| !bytes.is_empty())
+    }
+}
+
+/// Cached IMAP envelope and body structure metadata for one message in a mailbox.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MessageImapMetadata {
+    /// The message's UID in the mailbox.
+    pub uid: Uid,
+    /// Cached IMAP envelope and body structure fields.
+    #[serde(flatten)]
+    pub metadata: CachedImapMetadata,
+}
+
+impl std::fmt::Debug for MessageImapMetadata {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MessageImapMetadata")
+            .field("uid", &self.uid)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
 }
 
 impl MailboxMessage {
@@ -248,8 +303,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMutationOutcome,
-        MailboxSearch, StoreFlagsOutcome, StoredMessageFlags, SubscribedMailbox, TransferOutcome,
+        AppendOutcome, CachedImapMetadata, ExpungeOutcome, FlagUpdateMode, MailboxContents,
+        MailboxMutationOutcome, MailboxSearch, MessageImapMetadata, StoreFlagsOutcome,
+        StoredMessageFlags, SubscribedMailbox, TransferOutcome,
     };
     use crate::message::Uid;
 
@@ -271,8 +327,14 @@ mod tests {
 
     #[test]
     fn mailbox_contents_keeps_its_json_and_rejects_zero_uid_fields() -> serde_json::Result<()> {
-        let wire = r#"{"id":"mbx_01jcap8t00efzr8r4w2zj6m7qk","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"],"envelope":null,"body_structure":[1,2]}]}"#;
+        let wire = r#"{"id":"mbx_01jcap8t00efzr8r4w2zj6m7qk","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"]}]}"#;
         assert_wire_bytes::<MailboxContents>(wire)?;
+        let expected: MailboxContents = serde_json::from_str(wire)?;
+        let legacy_wire = r#"{"id":"mbx_01jcap8t00efzr8r4w2zj6m7qk","uid_validity":7,"uid_next":3,"change_counter":42,"messages":[{"uid":2,"size":100,"received_at":-1,"deleted":false,"keywords":["$seen"],"envelope":null,"body_structure":[1,2]}]}"#;
+        assert_eq!(
+            serde_json::from_str::<MailboxContents>(legacy_wire)?,
+            expected
+        );
         for field in [r#""uid_validity":7"#, r#""uid_next":3"#] {
             let (name, _value) = field.split_once(':').expect("JSON field has a colon");
             assert!(
@@ -280,6 +342,24 @@ mod tests {
                     .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn message_imap_metadata_keeps_its_json_and_redacts_debug() -> serde_json::Result<()> {
+        let wire = r#"{"uid":2,"envelope":[1,2],"body_structure":null}"#;
+        assert_wire_bytes::<MessageImapMetadata>(wire)?;
+        let metadata = MessageImapMetadata {
+            uid: Uid::new(2).expect("2 is nonzero"),
+            metadata: CachedImapMetadata {
+                envelope: Some(b"ENVELOPE (\"secret@example.test\")".to_vec()),
+                body_structure: Some(b"BODYSTRUCTURE (\"TEXT\" \"PLAIN\")".to_vec()),
+            },
+        };
+        let debug = format!("{metadata:?}");
+        assert!(!debug.contains("secret@example.test"), "{debug}");
+        assert!(!debug.contains("BODYSTRUCTURE"), "{debug}");
+        assert!(debug.contains("[redacted]"), "{debug}");
         Ok(())
     }
 

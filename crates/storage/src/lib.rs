@@ -12,16 +12,24 @@ mod mailboxes;
 mod message_storage;
 mod message_write;
 pub mod outbox;
+mod pool_cache;
 mod read;
 mod storage_quota_charge;
 mod storage_usage;
 mod submissions;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use haku_core::email_address::EmailAddress;
 use haku_id::{InstanceId, MailAccountId, MailboxId};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions, types::Text};
+use sqlx::{Connection, Sqlite, pool::PoolConnection, types::Text};
+
+use pool_cache::{DEFAULT_IDLE_EVICTION_TIMEOUT, DEFAULT_MAX_CACHED_INSTANCES, PoolCache};
 
 pub use delivery::{DeliverMessageError, MessageDelivery, StoredMessage};
 pub use dkim::{
@@ -61,9 +69,10 @@ pub use submissions::{
 };
 
 /// Local SQLite instance databases rooted in Compute's data directory.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct InstanceDatabases {
     directory: PathBuf,
+    pool_cache: Arc<PoolCache>,
 }
 
 /// A mail account write could not be completed.
@@ -105,16 +114,73 @@ pub struct CreatedMailAccount {
 }
 
 /// Migrations in schema-version order, starting at version one.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_instance_database.sql")];
-
-/// How long a write waits for another writer on the same instance file.
-const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_instance_database.sql"),
+    include_str!("../migrations/0002_query_indexes.sql"),
+];
 
 impl InstanceDatabases {
-    /// Uses an existing directory writable by Compute.
+    /// Default maximum number of Instance Database pools held warm in the cache.
+    pub const DEFAULT_MAX_CACHED_INSTANCES: NonZeroUsize = DEFAULT_MAX_CACHED_INSTANCES;
+
+    /// Default idle duration after which an unused Instance Database pool is evicted.
+    pub const DEFAULT_IDLE_EVICTION_TIMEOUT: Duration = DEFAULT_IDLE_EVICTION_TIMEOUT;
+
+    /// Uses an existing directory writable by Compute with default pool cache limits.
     #[must_use]
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self::with_cache_limits(
+            directory,
+            Self::DEFAULT_MAX_CACHED_INSTANCES,
+            Self::DEFAULT_IDLE_EVICTION_TIMEOUT,
+        )
+    }
+
+    /// Uses an existing directory writable by Compute with explicit pool cache limits.
+    #[must_use]
+    pub fn with_cache_limits(
+        directory: PathBuf,
+        max_cached_instances: NonZeroUsize,
+        idle_eviction_timeout: Duration,
+    ) -> Self {
+        Self::with_cache_limits_and_clock(
+            directory,
+            max_cached_instances,
+            idle_eviction_timeout,
+            Instant::now,
+        )
+    }
+
+    /// Uses an existing directory writable by Compute with explicit cache limits and clock source.
+    #[must_use]
+    pub fn with_cache_limits_and_clock(
+        directory: PathBuf,
+        max_cached_instances: NonZeroUsize,
+        idle_eviction_timeout: Duration,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> Self {
+        let pool_cache = Arc::new(PoolCache::new(
+            directory.clone(),
+            max_cached_instances,
+            idle_eviction_timeout,
+            Arc::new(clock),
+        ));
+        Self {
+            directory,
+            pool_cache,
+        }
+    }
+
+    /// Returns the number of Instance Database pools currently held in the cache.
+    #[must_use]
+    pub fn cached_instance_count(&self) -> usize {
+        self.pool_cache.cached_instance_count()
+    }
+
+    /// Closes and removes cached Instance Database pools that have been idle for at least the
+    /// configured idle eviction timeout, returning how many pools were evicted.
+    pub async fn evict_idle(&self) -> usize {
+        self.pool_cache.evict_idle().await
     }
 
     /// Migrates the instance database and inserts a mail account with its INBOX if it is absent.
@@ -278,7 +344,8 @@ impl InstanceDatabases {
         Ok(exists)
     }
 
-    /// Deletes the Instance Database durably, and refuses to open it or create it again.
+    /// Deletes the Instance Database durably, evicting and closing any cached pool, and refuses to
+    /// open it or create it again.
     ///
     /// Repeating it succeeds, so an interrupted deletion can be finished.
     ///
@@ -289,26 +356,8 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
     ) -> Result<(), DeleteInstanceError> {
-        instance_deletion::mark(&self.directory, instance_id).await?;
-        self.remove_database(instance_id).await?;
-        instance_deletion::sync_directory(&self.directory).await?;
+        self.pool_cache.delete_instance(instance_id).await?;
         Ok(())
-    }
-
-    async fn remove_database(&self, instance_id: InstanceId) -> std::io::Result<()> {
-        let database = self.database_path(instance_id);
-        // A crash can leave the rollback journal, which holds pages of the database.
-        let journal = self
-            .directory
-            .join(format!("{instance_id}.sqlite3-journal"));
-        for path in [database, journal] {
-            instance_deletion::missing_is_ok(tokio::fs::remove_file(path).await)?;
-        }
-        Ok(())
-    }
-
-    fn database_path(&self, instance_id: InstanceId) -> PathBuf {
-        self.directory.join(format!("{instance_id}.sqlite3"))
     }
 
     /// Returns whether the instance has a mail account with this address.
@@ -326,7 +375,7 @@ impl InstanceDatabases {
             "SELECT EXISTS (SELECT 1 FROM mail_accounts WHERE address = ?)",
         )
         .bind(address.as_str())
-        .fetch_one(&mut connection)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(exists)
     }
@@ -355,11 +404,11 @@ impl InstanceDatabases {
         Ok(instances)
     }
 
-    /// Opens the instance database, applying pending migrations.
+    /// Acquires a pooled connection to the instance database, migrating it on first cache load.
     pub(crate) async fn open(
         &self,
         instance_id: InstanceId,
-    ) -> Result<SqliteConnection, sqlx::Error> {
+    ) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
         self.open_database(instance_id, true).await
     }
 
@@ -367,45 +416,9 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         create_if_missing: bool,
-    ) -> Result<SqliteConnection, sqlx::Error> {
-        let options = SqliteConnectOptions::new()
-            .filename(self.database_path(instance_id))
-            .create_if_missing(create_if_missing)
-            .busy_timeout(SQLITE_BUSY_TIMEOUT);
-        let mut connection = SqliteConnection::connect_with(&options).await?;
-        if instance_deletion::is_marked(&self.directory, instance_id).await? {
-            connection.close().await?;
-            self.remove_database(instance_id).await?;
-            return Err(instance_deletion::deleted_error().into());
-        }
-        let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
-            .fetch_one(&mut connection)
-            .await?;
-        if usize::try_from(version).is_ok_and(|version| version == MIGRATIONS.len()) {
-            return Ok(connection);
-        }
-        // Reserve the write lock before reading the version again so two
-        // Compute processes cannot both apply the same migration.
-        let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
-        let version = sqlx::query_scalar::<_, i32>("PRAGMA user_version")
-            .fetch_one(&mut *transaction)
-            .await?;
-        let pending = usize::try_from(version)
-            .ok()
-            .and_then(|version| MIGRATIONS.get(version..))
-            .ok_or_else(|| sqlx::Error::Protocol("unsupported instance schema version".into()))?;
-        for migration in pending {
-            sqlx::raw_sql(*migration).execute(&mut *transaction).await?;
-        }
-        if !pending.is_empty() {
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "PRAGMA user_version = {}",
-                MIGRATIONS.len()
-            )))
-            .execute(&mut *transaction)
-            .await?;
-        }
-        transaction.commit().await?;
-        Ok(connection)
+    ) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
+        self.pool_cache
+            .acquire(instance_id, create_if_missing)
+            .await
     }
 }

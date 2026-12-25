@@ -68,7 +68,7 @@ impl InstanceDatabases {
             "UPDATE outbox_state SET closed_through = max(closed_through, ?) WHERE singleton = 1",
         )
         .bind(version)
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await?;
         Ok(())
     }
@@ -114,7 +114,7 @@ impl InstanceDatabases {
                 flag_version: row.try_get("flag_version")?,
             })
         })
-        .fetch_all(&mut connection)
+        .fetch_all(&mut *connection)
         .await?)
     }
 
@@ -132,7 +132,7 @@ impl InstanceDatabases {
         sqlx::query("DELETE FROM outbox WHERE (flag_version, job_id) <= (?, ?)")
             .bind(last.flag_version)
             .bind(Text(last.job_id))
-            .execute(&mut connection)
+            .execute(&mut *connection)
             .await?;
         Ok(())
     }

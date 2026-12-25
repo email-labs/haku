@@ -16,7 +16,7 @@ use imap_types::{
 };
 use mail_parser::{Message, MessageParser, MessagePart, MessageRef};
 
-use super::{FetchTarget, mailbox, structure};
+use super::{CachedImapMetadata, FetchTarget, mailbox, structure};
 
 /// A piece of a response: either encoded here or borrowed from the message.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,8 +169,18 @@ impl FetchItems {
         Ok(Self { items })
     }
 
-    pub(super) fn needs_content(&self, target: &FetchTarget) -> bool {
-        self.items.iter().any(|item| item.needs_content(target))
+    pub(super) fn needs_content(&self) -> bool {
+        self.items.iter().any(Item::needs_content)
+    }
+
+    pub(super) fn needs_envelope(&self) -> bool {
+        self.items.iter().any(|item| matches!(item, Item::Envelope))
+    }
+
+    pub(super) fn needs_body_structure(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, Item::BodyStructure))
     }
 
     pub(super) fn marks_seen(&self) -> bool {
@@ -180,16 +190,17 @@ impl FetchItems {
     pub(super) fn render<'m>(
         &self,
         target: &FetchTarget,
+        metadata: Option<&CachedImapMetadata>,
         content: Option<&'m [u8]>,
         read_only: bool,
     ) -> FetchResponse<'m> {
-        let content = content.unwrap_or_default();
         let parsed = self
             .items
             .iter()
-            .any(Item::needs_structure)
-            .then(|| MessageParser::new().parse(content))
+            .any(|item| item.needs_parsed(metadata))
+            .then(|| content.and_then(|bytes| MessageParser::new().parse(bytes)))
             .flatten();
+        let content = content.unwrap_or_default();
         let implicit_seen = !read_only && self.marks_seen() && !target.message.has_seen();
         let mut keywords = target.message.keywords.clone();
         if implicit_seen {
@@ -201,7 +212,14 @@ impl FetchItems {
             if index > 0 {
                 response.text(" ");
             }
-            item.render(&mut response, target, content, parsed.as_ref(), &keywords);
+            item.render(
+                &mut response,
+                target,
+                metadata,
+                content,
+                parsed.as_ref(),
+                &keywords,
+            );
         }
         if implicit_seen && !self.items.iter().any(|item| matches!(item, Item::Flags)) {
             if !self.items.is_empty() {
@@ -273,20 +291,29 @@ impl Item {
         )
     }
 
-    fn needs_content(&self, target: &FetchTarget) -> bool {
+    fn needs_content(&self) -> bool {
         match self {
-            Self::Uid | Self::Flags | Self::InternalDate | Self::Size => false,
-            Self::Envelope => target.message.envelope.is_none(),
-            Self::BodyStructure => target.message.body_structure.is_none(),
+            Self::Uid
+            | Self::Flags
+            | Self::InternalDate
+            | Self::Size
+            | Self::Envelope
+            | Self::BodyStructure => false,
             Self::Body | Self::Section { .. } => true,
         }
     }
 
-    fn needs_structure(&self) -> bool {
+    fn needs_parsed(&self, metadata: Option<&CachedImapMetadata>) -> bool {
         match self {
             Self::Uid | Self::Flags | Self::InternalDate | Self::Size => false,
+            Self::Envelope => metadata
+                .and_then(CachedImapMetadata::envelope_bytes)
+                .is_none(),
+            Self::BodyStructure => metadata
+                .and_then(CachedImapMetadata::body_structure_bytes)
+                .is_none(),
+            Self::Body => true,
             Self::Section { section, .. } => !section.is_root_only(),
-            Self::Envelope | Self::Body | Self::BodyStructure => true,
         }
     }
 
@@ -294,6 +321,7 @@ impl Item {
         &self,
         response: &mut FetchResponse<'m>,
         target: &FetchTarget,
+        metadata: Option<&CachedImapMetadata>,
         content: &'m [u8],
         parsed: Option<&Message<'_>>,
         keywords: &[String],
@@ -309,33 +337,35 @@ impl Item {
                 internal_date(target.message.received_at)
             )),
             Self::Size => response.text(&format!("RFC822.SIZE {}", target.message.size)),
-            Self::Envelope if target.message.envelope.is_some() => {
-                response.extend([Chunk::Owned(
-                    target.message.envelope.clone().unwrap_or_default(),
-                )]);
-            }
-            Self::BodyStructure if target.message.body_structure.is_some() => {
-                response.extend([Chunk::Owned(
-                    target.message.body_structure.clone().unwrap_or_default(),
-                )]);
-            }
             Self::Envelope => {
-                let envelope = parsed.map(|message| structure::envelope(&message.root()));
-                encoded_item(
-                    response,
-                    target.sequence,
-                    MessageDataItem::Envelope(envelope.unwrap_or_else(structure::empty_envelope)),
-                );
-            }
-            Self::Body | Self::BodyStructure => {
-                let extensible = matches!(self, Self::BodyStructure);
-                let body = structure::body_structure(parsed.map(Message::root_part), extensible);
-                let item = if extensible {
-                    MessageDataItem::BodyStructure(body)
+                if let Some(cached) = metadata.and_then(CachedImapMetadata::envelope_bytes) {
+                    response.extend([Chunk::Owned(cached.to_vec())]);
                 } else {
-                    MessageDataItem::Body(body)
-                };
-                encoded_item(response, target.sequence, item);
+                    let envelope = parsed.map(|message| structure::envelope(&message.root()));
+                    encoded_item(
+                        response,
+                        target.sequence,
+                        MessageDataItem::Envelope(
+                            envelope.unwrap_or_else(structure::empty_envelope),
+                        ),
+                    );
+                }
+            }
+            Self::BodyStructure => {
+                if let Some(cached) = metadata.and_then(CachedImapMetadata::body_structure_bytes) {
+                    response.extend([Chunk::Owned(cached.to_vec())]);
+                } else {
+                    let body = structure::body_structure(parsed.map(Message::root_part), true);
+                    encoded_item(
+                        response,
+                        target.sequence,
+                        MessageDataItem::BodyStructure(body),
+                    );
+                }
+            }
+            Self::Body => {
+                let body = structure::body_structure(parsed.map(Message::root_part), false);
+                encoded_item(response, target.sequence, MessageDataItem::Body(body));
             }
             Self::Section {
                 name,

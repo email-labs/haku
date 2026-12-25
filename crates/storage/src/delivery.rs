@@ -305,6 +305,14 @@ pub(crate) async fn read_snapshot(
     }))
 }
 
+/// Finds an earlier copy of the same message delivered within the retry window.
+const FIND_EARLIER_ATTEMPT_SQL: &str = "SELECT m.id, m.thread_id, b.uid, b.change
+         FROM messages m
+         JOIN mailbox_messages b ON b.message_id = m.id
+         JOIN mailboxes x ON x.id = b.mailbox_id AND x.role = 'inbox'
+         WHERE m.mail_account_id = ? AND m.delivery_fingerprint = ? AND m.received_at >= ?
+         ORDER BY m.received_at, m.rowid LIMIT 1";
+
 /// Finds the copy an earlier attempt at delivering this message stored.
 async fn find_earlier_attempt(
     connection: &mut SqliteConnection,
@@ -312,19 +320,12 @@ async fn find_earlier_attempt(
     delivery: &MessageDelivery,
 ) -> Result<Option<StoredMessage>, sqlx::Error> {
     let Some((Text(id), Text(thread_id), uid, change)) =
-        sqlx::query_as::<_, (Text<MessageId>, Text<ThreadId>, i64, i64)>(
-            "SELECT m.id, m.thread_id, b.uid, b.change
-         FROM messages m
-         JOIN mailbox_messages b ON b.message_id = m.id
-         JOIN mailboxes x ON x.id = b.mailbox_id AND x.role = 'inbox'
-         WHERE m.mail_account_id = ? AND m.delivery_fingerprint = ? AND m.received_at >= ?
-         ORDER BY m.rowid LIMIT 1",
-        )
-        .bind(Text(mail_account_id))
-        .bind(delivery.fingerprint.as_str())
-        .bind(delivery.message.received_at.saturating_sub(RETRY_WINDOW))
-        .fetch_optional(&mut *connection)
-        .await?
+        sqlx::query_as::<_, (Text<MessageId>, Text<ThreadId>, i64, i64)>(FIND_EARLIER_ATTEMPT_SQL)
+            .bind(Text(mail_account_id))
+            .bind(delivery.fingerprint.as_str())
+            .bind(delivery.message.received_at.saturating_sub(RETRY_WINDOW))
+            .fetch_optional(&mut *connection)
+            .await?
     else {
         return Ok(None);
     };
@@ -371,4 +372,60 @@ pub(crate) async fn insert_into_inbox(
     )
     .await?;
     Ok(Attempt::Commit(stored))
+}
+
+#[cfg(test)]
+mod query_plan_tests {
+    use haku_core::email_address::EmailAddress;
+    use haku_id::InstanceId;
+    use sqlx::{Row, types::Text};
+
+    use super::FIND_EARLIER_ATTEMPT_SQL;
+    use crate::{ExistingPassword, InstanceDatabases};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn delivery_retry_lookup_uses_fingerprint_and_mailbox_message_indexes() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let databases = InstanceDatabases::new(directory.path().to_owned());
+        let instance_id = InstanceId::from_u128(1);
+        let address: EmailAddress = "mail@example.test".parse()?;
+        let account = databases
+            .provision_mail_account(instance_id, None, &address, "hash", ExistingPassword::Keep)
+            .await?
+            .id;
+        let mut connection = databases.open(instance_id).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {FIND_EARLIER_ATTEMPT_SQL}"
+        )))
+        .bind(Text(account))
+        .bind("fp")
+        .bind(1_700_000_000_i64)
+        .fetch_all(&mut *connection)
+        .await?;
+        let details: Vec<String> = rows
+            .into_iter()
+            .map(|row| row.try_get(3))
+            .collect::<Result<_, _>>()?;
+        assert!(
+            details.iter().any(|detail| detail.contains(
+                "SEARCH m USING INDEX messages_by_delivery_fingerprint (mail_account_id=? AND delivery_fingerprint=? AND received_at>?)"
+            )),
+            "expected delivery retry lookup to use messages_by_delivery_fingerprint, got: {details:?}"
+        );
+        assert!(
+            details.iter().any(|detail| detail.contains(
+                "SEARCH b USING COVERING INDEX mailbox_messages_by_message (message_id=?)"
+            )),
+            "expected delivery retry lookup to use mailbox_messages_by_message, got: {details:?}"
+        );
+        assert!(
+            details
+                .iter()
+                .all(|detail| !detail.contains("TEMP B-TREE") && !detail.contains("SCAN")),
+            "expected no temp sort or full table scan in delivery retry lookup, got: {details:?}"
+        );
+        Ok(())
+    }
 }

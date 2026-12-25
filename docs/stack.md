@@ -101,6 +101,7 @@ Constraints:
 | Test certificates | rcgen 0.13, in tests only; 0.14 would add a second `base64` | Direction |
 | Serialization | serde and JSON for the internal Compute and Relay APIs | Direction |
 | Credential cache fingerprints | HMAC-SHA-256 from RustCrypto in Compute | Direction |
+| Message and delivery hashing | `aws-lc-rs` in `crates/storage` for SHA-256 hashing of Message Objects and Delivery Fingerprints | Direction |
 | Errors | thiserror in libraries, anyhow in services | Direction |
 | Logging and tracing | tracing, tracing-subscriber (`json` and `env-filter`), set up by `crates/telemetry` | Direction |
 | Databases | sqlx for PostgreSQL and bundled SQLite | Direction |

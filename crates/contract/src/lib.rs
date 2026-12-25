@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use haku_core::delivery::RecipientDelivery;
 use haku_core::email_address::EmailAddress;
 use haku_core::imap::{
-    FlagUpdateMode, MailboxContents, MailboxMutationOutcome, MailboxSearch, SubscribedMailbox,
+    FlagUpdateMode, MailboxContents, MailboxMutationOutcome, MailboxSearch, MessageImapMetadata,
+    SubscribedMailbox,
 };
 use haku_core::message::Uid;
 use haku_core::storage_quota::{StorageLimits, StorageQuotaScope, storage_quota_wire};
@@ -790,6 +791,10 @@ pub const READ_MAILBOX_PATH: &str = "/internal/mailboxes/read";
 /// The Edge operation that returns a message as stored, as the raw response body.
 pub const READ_MESSAGE_PATH: &str = "/internal/messages/read";
 
+/// The Edge operation that reads cached IMAP envelope and body structure metadata for a batch of
+/// UIDs in one mailbox.
+pub const READ_MESSAGE_METADATA_PATH: &str = "/internal/messages/metadata";
+
 /// Checks the credentials a mail client presented.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -886,6 +891,25 @@ pub struct ReadMessageRequest {
     pub mailbox_id: MailboxId,
     /// The message's UID in the mailbox.
     pub uid: Uid,
+}
+
+/// Reads cached IMAP envelope and body structure metadata for a batch of UIDs in one mailbox.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadMessageMetadataRequest {
+    /// The authenticated mail account.
+    pub mail_account: MailAccountAccess,
+    /// The mailbox ID from [`MailboxContents::id`].
+    pub mailbox_id: MailboxId,
+    /// The message UIDs in the mailbox.
+    pub uids: Vec<Uid>,
+}
+
+/// The answer to a [`ReadMessageMetadataRequest`].
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ReadMessageMetadataResponse {
+    /// Cached metadata for each matching message, in ascending UID order.
+    pub messages: Vec<MessageImapMetadata>,
 }
 
 /// Serializes a secret only where a request must carry it to Compute.

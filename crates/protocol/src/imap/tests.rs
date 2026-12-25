@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use haku_core::{
     imap::{
         AppendOutcome, ExpungeOutcome, FlagUpdateMode, MailboxContents, MailboxMessage,
@@ -11,8 +13,8 @@ use haku_id::MailboxId;
 use secrecy::ExposeSecret;
 
 use super::{
-    AppendRequest, Authentication, Event, ExpungeRequest, FetchRequest, MailboxRead, SearchRequest,
-    SearchResult, Session, StoreRequest, TransferRequest,
+    AppendRequest, Authentication, CachedImapMetadata, Event, ExpungeRequest, FetchRequest,
+    MailboxRead, SearchRequest, SearchResult, Session, StoreRequest, TransferRequest,
 };
 
 const INBOX_ID: MailboxId = MailboxId::from_u128(1);
@@ -70,8 +72,6 @@ fn summary(uid: u32, size: usize) -> MailboxMessage {
         received_at: 1_796_464_800,
         deleted: false,
         keywords: Vec::new(),
-        envelope: None,
-        body_structure: None,
     }
 }
 
@@ -105,24 +105,41 @@ fn selected() -> Session {
     session
 }
 
-/// Answers a fetch with the test messages and returns everything written.
-fn fetch(session: &mut Session, command: &str) -> (FetchRequest, String) {
+/// Answers a fetch with the test messages and optional cached metadata, returning everything written.
+fn fetch_with_metadata(
+    session: &mut Session,
+    command: &str,
+    cached: &HashMap<Uid, CachedImapMetadata>,
+) -> (FetchRequest, String, Vec<Uid>) {
     let Event::Fetch(request) = next(session, command) else {
         panic!("expected a fetch");
     };
     let mut text = String::new();
+    let mut loaded_content_uids = Vec::new();
     for target in &request.messages {
-        let content = target
-            .needs_content
-            .then(|| match target.message.uid.get() {
+        let metadata = request
+            .requirements
+            .needs_metadata()
+            .then(|| cached.get(&target.message.uid))
+            .flatten();
+        let content = request.requirements.needs_content_with(metadata).then(|| {
+            loaded_content_uids.push(target.message.uid);
+            match target.message.uid.get() {
                 2 => PLAIN,
                 _ => MULTIPART,
-            });
-        let response = session.fetch_response(target, content);
+            }
+        });
+        let response = session.fetch_response(target, metadata, content);
         text.push_str(&String::from_utf8_lossy(&response.to_vec()));
     }
     session.fetch_finished(true, None);
     text.push_str(&drain(session));
+    (request, text, loaded_content_uids)
+}
+
+/// Answers a fetch with the test messages and returns everything written.
+fn fetch(session: &mut Session, command: &str) -> (FetchRequest, String) {
+    let (request, text, _) = fetch_with_metadata(session, command, &HashMap::new());
     (request, text)
 }
 
@@ -375,7 +392,8 @@ fn fetch_of_metadata_needs_no_content() {
         "a FETCH 1:* (UID FLAGS RFC822.SIZE INTERNALDATE)\r\n",
     );
     assert_eq!(request.mailbox_id, INBOX_ID);
-    assert!(request.messages.iter().all(|target| !target.needs_content));
+    assert!(!request.requirements.needs_metadata());
+    assert!(!request.requirements.needs_content);
     assert_eq!(
         text,
         format!(
@@ -392,7 +410,7 @@ fn fetch_of_metadata_needs_no_content() {
 fn uid_fetch_names_messages_by_uid_and_reports_the_uid() {
     let mut session = selected();
     let (request, text) = fetch(&mut session, "a UID FETCH 3:* BODY.PEEK[]\r\n");
-    assert!(request.messages.iter().all(|target| target.needs_content));
+    assert!(request.requirements.needs_content);
     assert_eq!(request.messages.len(), 1);
     let multipart = String::from_utf8_lossy(MULTIPART);
     assert_eq!(
@@ -489,40 +507,136 @@ fn fetch_envelope_and_body_structure() {
 fn stored_metadata_fetch_matches_message_without_loading_content() {
     let mut baseline = selected();
     let (_, expected) = fetch(&mut baseline, "a FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n");
-    let mut session = logged_in();
-    next(&mut session, "s SELECT INBOX\r\n");
-    let mut mailbox = snapshot();
-    for (entry, content) in mailbox.messages.iter_mut().zip([PLAIN, MULTIPART]) {
+    let mut cached = HashMap::new();
+    for (uid, content) in [(2, PLAIN), (4, MULTIPART)] {
         let haku_core::message::ImapMetadata {
             envelope,
             body_structure,
         } = super::message_metadata(content);
-        entry.envelope = Some(envelope);
-        entry.body_structure = Some(body_structure);
+        cached.insert(
+            Uid::new(uid).expect("test UID literal is non-zero"),
+            CachedImapMetadata {
+                envelope: Some(envelope),
+                body_structure: Some(body_structure),
+            },
+        );
     }
-    session.mailbox_read(MailboxRead::Found(mailbox));
-    drain(&mut session);
-    let (request, actual) = fetch(&mut session, "a FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n");
-    assert!(request.messages.iter().all(|target| !target.needs_content));
+    let mut session = selected();
+    let (request, actual, loaded_content) = fetch_with_metadata(
+        &mut session,
+        "a FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n",
+        &cached,
+    );
+    assert!(request.requirements.needs_metadata());
+    assert!(!request.requirements.needs_content);
+    assert_eq!(loaded_content, Vec::<Uid>::new());
     assert_eq!(actual, expected);
 }
 
 #[test]
+fn cached_metadata_debug_redacts_encoded_bytes() {
+    let metadata = CachedImapMetadata {
+        envelope: Some(b"ENVELOPE (\"secret@example.test\")".to_vec()),
+        body_structure: Some(b"BODYSTRUCTURE (\"TEXT\" \"PLAIN\")".to_vec()),
+    };
+    let debug = format!("{metadata:?}");
+    assert!(!debug.contains("secret@example.test"), "{debug}");
+    assert!(!debug.contains("BODYSTRUCTURE"), "{debug}");
+    assert!(debug.contains("[redacted]"), "{debug}");
+}
+
+#[test]
 fn mixed_metadata_fetch_reads_only_legacy_message() {
-    let mut session = logged_in();
-    next(&mut session, "s SELECT INBOX\r\n");
-    let mut mailbox = snapshot();
+    let uid2 = Uid::new(2).expect("test UID 2 is non-zero");
+    let uid4 = Uid::new(4).expect("test UID 4 is non-zero");
     let haku_core::message::ImapMetadata {
         envelope,
         body_structure,
     } = super::message_metadata(PLAIN);
-    mailbox.messages[0].envelope = Some(envelope);
-    mailbox.messages[0].body_structure = Some(body_structure);
-    session.mailbox_read(MailboxRead::Found(mailbox));
-    drain(&mut session);
-    let (request, _) = fetch(&mut session, "a FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n");
-    assert!(!request.messages[0].needs_content);
-    assert!(request.messages[1].needs_content);
+    let mut cached = HashMap::new();
+    cached.insert(
+        uid2,
+        CachedImapMetadata {
+            envelope: Some(envelope),
+            body_structure: Some(body_structure),
+        },
+    );
+    cached.insert(
+        uid4,
+        CachedImapMetadata {
+            envelope: None,
+            body_structure: None,
+        },
+    );
+    let mut session = selected();
+    let (request, _, loaded_content) = fetch_with_metadata(
+        &mut session,
+        "a FETCH 1:2 (ENVELOPE BODYSTRUCTURE)\r\n",
+        &cached,
+    );
+    assert!(request.requirements.needs_metadata());
+    assert!(!request.requirements.needs_content_with(cached.get(&uid2)));
+    assert!(request.requirements.needs_content_with(cached.get(&uid4)));
+    assert_eq!(loaded_content, vec![uid4]);
+}
+
+#[test]
+fn partial_metadata_and_content_fetches_avoid_redundant_loads() {
+    let uid2 = Uid::new(2).expect("test UID 2 is non-zero");
+    let haku_core::message::ImapMetadata {
+        envelope,
+        body_structure,
+    } = super::message_metadata(PLAIN);
+    let only_envelope = HashMap::from([(
+        uid2,
+        CachedImapMetadata {
+            envelope: Some(envelope),
+            body_structure: None,
+        },
+    )]);
+    let only_body_structure = HashMap::from([(
+        uid2,
+        CachedImapMetadata {
+            envelope: None,
+            body_structure: Some(body_structure),
+        },
+    )]);
+
+    let mut session = selected();
+    let (request, _, loaded) =
+        fetch_with_metadata(&mut session, "a FETCH 1 (ENVELOPE)\r\n", &only_envelope);
+    assert!(request.requirements.needs_metadata());
+    assert_eq!(loaded, Vec::<Uid>::new());
+
+    let (request, _, loaded) = fetch_with_metadata(
+        &mut session,
+        "b FETCH 1 (BODYSTRUCTURE)\r\n",
+        &only_body_structure,
+    );
+    assert!(request.requirements.needs_metadata());
+    assert_eq!(loaded, Vec::<Uid>::new());
+
+    // FETCH asking for ENVELOPE + BODY.PEEK[] already needs raw content, so it skips metadata.
+    let (request, text, loaded) = fetch_with_metadata(
+        &mut session,
+        "c FETCH 1 (ENVELOPE BODY.PEEK[])\r\n",
+        &only_envelope,
+    );
+    assert!(!request.requirements.needs_metadata());
+    assert!(request.requirements.needs_content);
+    assert_eq!(loaded, vec![uid2]);
+    assert!(
+        text.contains("ENVELOPE (\"Fri, 4 Dec 2026 10:00:00 +0000\""),
+        "{text}"
+    );
+    assert!(text.contains("BODY[] {"), "{text}");
+
+    // Non-extensible BODY always parses raw content rather than requesting cached BODYSTRUCTURE.
+    let (request, _, loaded) =
+        fetch_with_metadata(&mut session, "d FETCH 1 (BODY)\r\n", &only_body_structure);
+    assert!(!request.requirements.needs_metadata());
+    assert!(request.requirements.needs_content);
+    assert_eq!(loaded, vec![uid2]);
 }
 
 #[test]
@@ -557,7 +671,7 @@ fn large_message_is_borrowed_not_copied() {
     ) else {
         panic!("expected a fetch");
     };
-    let response = session.fetch_response(&request.messages[0], Some(&body));
+    let response = session.fetch_response(&request.messages[0], None, Some(&body));
     // The response allocates only its framing, whatever the message size.
     assert!(response.owned_len() < 256, "{}", response.owned_len());
     assert!(response.to_vec().len() > 2 * body.len());
@@ -857,7 +971,7 @@ fn append_and_search_commands() {
         received_at: 1_796_464_800,
         deleted: false,
         keywords: vec!["$seen".to_owned()],
-        imap_metadata: super::message_metadata(PLAIN),
+        imap_metadata: haku_core::message::ImapMetadata::default(),
     }));
     assert_eq!(
         drain(&mut session),
