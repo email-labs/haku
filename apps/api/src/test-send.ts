@@ -238,12 +238,12 @@ const readResult = Effect.fn("readTestResult")(function* (id: TestSendId, instan
 });
 
 const waitForTest = Effect.fn("waitForTest")(function* (id: TestSendId, instanceId: InstanceId) {
-  for (;;) {
+  for (let polls = 0; ; polls += 1) {
     const result = yield* readResult(id, instanceId);
     if (result && result.state !== "queued" && result.state !== "running") {
       return result;
     }
-    yield* Effect.sleep("1 second");
+    yield* Effect.sleep(polls < 10 ? "100 millis" : "500 millis");
   }
 });
 

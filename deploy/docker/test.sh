@@ -113,7 +113,7 @@ cat > "$HAKU_SENDING_DIRECTORY/connections.json" <<EOF
 EOF
 phase=${HAKU_COMPOSE_PHASE:-all}
 case "$phase" in
-  all|sending|sending-core|sending-lifecycle|delivery|outage-retries|dkim-relay|dkim|relay) ;;
+  all|sending|sending-core|sending-lifecycle|delivery|delivery-lifecycle|outage-retries|dkim-relay|dkim|relay) ;;
   *) echo "Unknown HAKU_COMPOSE_PHASE: $phase" >&2; exit 1 ;;
 esac
 
@@ -193,7 +193,7 @@ if [ "$phase" = "sending-core" ]; then
 fi
 fi
 
-if [ "$phase" = "sending-lifecycle" ]; then
+if [ "$phase" = "sending-lifecycle" ] || [ "$phase" = "delivery-lifecycle" ]; then
   docker compose up --no-build --wait api edge worker relay
   cache_containers
   docker compose up --no-build --no-deps --detach seed
@@ -202,7 +202,7 @@ if [ "$phase" = "sending-lifecycle" ]; then
   sending_test external-recipient@example.net starttls
 fi
 
-if [ "$phase" = "all" ] || [ "$phase" = "sending" ] || [ "$phase" = "sending-lifecycle" ]; then
+if [ "$phase" = "all" ] || [ "$phase" = "sending" ] || [ "$phase" = "sending-lifecycle" ] || [ "$phase" = "delivery-lifecycle" ]; then
 check_interrupted_test
 check_secret_rotation
 echo "Compose setup activated external SMTP over implicit TLS and STARTTLS"
@@ -220,7 +220,7 @@ if [ "$phase" = "delivery" ] || [ "$phase" = "outage-retries" ]; then
   sending_test external-recipient@example.net starttls
 fi
 
-if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ] || [ "$phase" = "delivery-lifecycle" ]; then
 
 python3 - <<'PYTHON'
 import base64
@@ -336,7 +336,7 @@ if [ "$phase" = "outage-retries" ]; then
 fi
 fi
 
-if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ] || [ "$phase" = "delivery-lifecycle" ]; then
 python3 deploy/docker/test-jmap-submission.py
 
 # Read Compute's volume from a throwaway container: the service image has no shell.
@@ -608,7 +608,7 @@ if [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" 
 fi
 fi
 
-if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ] || [ "$phase" = "delivery-lifecycle" ]; then
 # These checks lock the Mail Account after all sending exercises have finished.
 python3 - <<'PYTHON'
 import base64

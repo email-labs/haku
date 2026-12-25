@@ -24,9 +24,7 @@ jobs:
         include:
           - phase: sending-core
             mode: compose-sending
-          - phase: sending-lifecycle
-            mode: compose
-          - phase: delivery
+          - phase: delivery-lifecycle
             mode: compose
           - phase: outage-retries
             mode: compose
@@ -94,19 +92,23 @@ jobs:
           - name: setup
             fast-setup: "0"
             other-only: "0"
-            args: "e2e/setup.spec.ts e2e/github-sign-in.spec.ts"
+            args: "e2e/setup.spec.ts"
           - name: domains
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/domains.spec.ts e2e/email-sign-in.spec.ts"
+            args: "e2e/domains.spec.ts"
           - name: mail-accounts
             fast-setup: "1"
             other-only: "0"
-            args: "e2e/mail-accounts.spec.ts e2e/sign-in.spec.ts"
+            args: "e2e/mail-accounts.spec.ts"
           - name: settings
             fast-setup: "1"
             other-only: "0"
             args: "e2e/settings.spec.ts e2e/palette.spec.ts"
+          - name: auth
+            fast-setup: "1"
+            other-only: "0"
+            args: "e2e/sign-in.spec.ts e2e/email-sign-in.spec.ts e2e/github-sign-in.spec.ts"
           - name: other
             fast-setup: "1"
             other-only: "1"
@@ -141,9 +143,9 @@ jobs:
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
           tool: mold
-      - name: Cache Playwright Chromium
+      - name: Restore Playwright Chromium cache
         id: js-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-shell-${{ runner.os }}-${{ hashFiles('apps/console/package.json') }}
@@ -164,6 +166,12 @@ jobs:
           if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
             bun run --cwd apps/console playwright install --only-shell chromium
           fi
+      - name: Save Playwright Chromium cache
+        if: steps.js-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('apps/console/package.json') }}
       - name: Set Haku up and sign in through a browser
         env:
           COMPOSE_PROJECT_NAME: haku-ci
