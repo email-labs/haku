@@ -15,9 +15,6 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'email-labs/haku'
-    strategy:
-      matrix:
-        service: [edge, compute]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -27,13 +24,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/bake-action@v6
+        env:
+          GIT_SHA: ${{ github.sha }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
         with:
-          context: .
-          file: deploy/docker/services.Dockerfile
-          target: ${{ matrix.service }}
+          files: deploy/docker/docker-bake.hcl
+          targets: publish
           push: true
-          tags: |
-            ghcr.io/email-labs/haku-${{ matrix.service }}:main
-            ghcr.io/email-labs/haku-${{ matrix.service }}:${{ github.sha }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          set: |
+            *.args.CARGO_PROFILE=release
+            publish-edge.cache-from=type=gha,scope=docker-release-services
+            publish-edge.cache-to=type=gha,mode=max,scope=docker-release-services
+            publish-compute.cache-from=type=gha,scope=docker-release-services

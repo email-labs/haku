@@ -7,8 +7,12 @@ networks:
         - subnet: ${HAKU_TEST_DNS_SUBNET:-172.31.53.0/24}
 
 services:
+  postgres:
+    stop_grace_period: 1s
+
   dns-fixture:
     image: python:3.13-slim
+    stop_grace_period: 1s
     command: ["python3", "-I", "/dns_fixture.py"]
     ports:
       - "127.0.0.1:${HAKU_DKIM_TEST_DNS_PORT:-0}:53/udp"
@@ -20,6 +24,7 @@ services:
         ipv4_address: ${HAKU_TEST_DNS_ADDRESS:-172.31.53.53}
 
   compute:
+    stop_grace_period: 1s
     # test.sh starts only some services by name, so the fixture comes up with the one that asks it.
     depends_on:
       dns-fixture:
@@ -33,6 +38,7 @@ services:
   # The scripted SMTP ports stay on the Compose networks.
   smtp-receiver:
     image: python:3.14-alpine
+    stop_grace_period: 1s
     command: ["python", "/smtp-receiver.py"]
     networks:
       default:
@@ -50,12 +56,17 @@ services:
 
   # Adds the test CA that signed the receiver's certificate to the public ones.
   api:
+    stop_grace_period: 1s
     environment:
       NODE_EXTRA_CA_CERTS: /test-trust/ca.pem
     volumes:
       - ${HAKU_SMTP_FIXTURES:?set HAKU_SMTP_FIXTURES}/ca.pem:/test-trust/ca.pem:ro
 
+  edge:
+    stop_grace_period: 1s
+
   worker:
+    stop_grace_period: 1s
     environment:
       SSL_CERT_FILE: /test-trust/ca.pem
     volumes:
@@ -63,3 +74,7 @@ services:
     depends_on:
       smtp-receiver:
         condition: service_healthy
+
+  relay:
+    profiles: [relay]
+    stop_grace_period: 1s

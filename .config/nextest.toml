@@ -1,0 +1,10 @@
+[test-groups]
+# Tests that share or reset tables in the PostgreSQL Platform Registry must not overlap.
+postgres-registry = { max-threads = 1 }
+
+[profile.default]
+fail-fast = false
+
+[[profile.default.overrides]]
+filter = 'package(haku-jobs) | package(haku-worker) | (package(haku-compute) & (test(submission) | test(test_send) | test(storage_quota) | test(instance_deletion) | test(required_records) | test(main)))'
+test-group = 'postgres-registry'

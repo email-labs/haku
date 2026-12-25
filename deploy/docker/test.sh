@@ -40,8 +40,8 @@ export HAKU_IMAPS_PORT=${HAKU_IMAPS_PORT:-1993}
 export HAKU_JMAP_PORT=${HAKU_JMAP_PORT:-8080}
 export HAKU_EDGE_JMAP_ORIGIN=https://127.0.0.1:$HAKU_JMAP_PORT
 # Retries within seconds, through the same settings a deployment has.
-export HAKU_RETRY_FIRST_DELAY_SECONDS=2
-export HAKU_RETRY_MAX_DELAY_SECONDS=4
+export HAKU_RETRY_FIRST_DELAY_SECONDS=1
+export HAKU_RETRY_MAX_DELAY_SECONDS=1
 export HAKU_RETRY_SATURATION_DELAY_SECONDS=1
 export HAKU_RELAY_SECRET
 HAKU_RELAY_SECRET=$(openssl rand -hex 32)
@@ -56,8 +56,11 @@ export HAKU_SENDING_DIRECTORY
 HAKU_SMTP_FIXTURES=$(mktemp -d)
 export HAKU_SMTP_FIXTURES
 cleanup() {
-  docker compose logs --no-color >&2 || true
-  docker compose down --volumes
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    docker compose logs --no-color >&2 || true
+  fi
+  docker compose down --timeout 1 --volumes || true
   rm -rf "$HAKU_TLS_DIRECTORY" "$HAKU_SENDING_DIRECTORY" "$HAKU_SMTP_FIXTURES" "$HAKU_DNS_FIXTURE_DIRECTORY"
 }
 trap cleanup EXIT
@@ -101,8 +104,38 @@ cat > "$HAKU_SENDING_DIRECTORY/connections.json" <<EOF
   "assignments": {"$HAKU_SEED_INSTANCE_ID": {"default": "implicit"}}
 }
 EOF
-docker compose build migrate compute edge worker relay
-docker compose up --wait api
+phase=${HAKU_COMPOSE_PHASE:-all}
+case "$phase" in
+  all|sending|delivery|dkim-relay) ;;
+  *) echo "Unknown HAKU_COMPOSE_PHASE: $phase (expected all, sending, delivery, or dkim-relay)" >&2; exit 1 ;;
+esac
+
+if [ "${HAKU_TEST_SKIP_BUILD:-0}" != "1" ]; then
+  docker compose build migrate compute edge worker relay
+fi
+
+source deploy/docker/test-sending.sh
+
+wait_for_seed() {
+  local seed
+  seed=$(docker compose ps --all --quiet seed)
+  test "$(docker wait "$seed")" = 0
+}
+
+wait_for_catalog() {
+  for attempt in {1..30}; do
+    if test "$(docker compose exec -T postgres psql --username=haku --dbname=haku \
+      --no-psqlrc --tuples-only --no-align --command='SELECT count(*) FROM sending_catalog')" = 1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Worker did not publish sending_catalog in time" >&2
+  return 1
+}
+
+if [ "$phase" = "all" ] || [ "$phase" = "sending" ]; then
+docker compose up --no-build --wait api
 # Check the shell and its built assets before Compute starts.
 python3 - <<'PYTHON'
 import json, os, re, urllib.request
@@ -122,10 +155,9 @@ for path in assets:
 assert json.loads(read("/api/auth/get-session")) is None
 assert "openapi" in json.loads(read("/openapi.json"))
 PYTHON
-docker compose up --detach seed
+docker compose up --no-build --detach seed
 # The seed runs once Compute is up; wait for it to finish.
-seed=$(docker compose ps --all --quiet seed)
-test "$(docker wait "$seed")" = 0
+wait_for_seed
 python3 deploy/docker/test-submission.py before-activation
 
 sending_status() {
@@ -133,25 +165,32 @@ sending_status() {
 }
 
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: unknown (worker not reporting)  readiness: not_ready (no_activation)'
-source deploy/docker/test-sending.sh
 if outcome=$(sending_test external-recipient@example.net implicit 2>&1); then
   echo "Test Send was accepted before Worker published the catalog" >&2
   exit 1
 fi
 [[ "$outcome" == *"has not published a Sending Connection catalog"* ]] || exit 1
-docker compose up --wait worker relay
-for attempt in {1..30}; do
-  if test "$(docker compose exec -T postgres psql --username=haku --dbname=haku \
-    --no-psqlrc --tuples-only --no-align --command='SELECT count(*) FROM sending_catalog')" = 1; then
-    break
-  fi
-  sleep 1
-done
+docker compose up --no-build --wait worker relay
+wait_for_catalog
 test "$(sending_status | sed -n 1p)" = 'example.test  active: none  desired: implicit (pending_test)  readiness: not_ready (no_activation)'
 check_sending
 check_interrupted_test
 check_secret_rotation
 echo "Compose setup activated external SMTP over implicit TLS and STARTTLS"
+if [ "$phase" = "sending" ]; then
+  python3 deploy/docker/test-diagnostics.py logs
+fi
+fi
+
+if [ "$phase" = "delivery" ]; then
+  docker compose up --no-build --wait api edge worker relay
+  docker compose up --no-build --detach seed
+  wait_for_seed
+  wait_for_catalog
+  sending_test external-recipient@example.net starttls
+fi
+
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
 
 python3 - <<'PYTHON'
 import base64
@@ -304,7 +343,16 @@ for path in Path("/fixtures").glob("delivery-*.json"):
 assert collections.Counter(received) == collections.Counter(prepared)
 PYTHON
 echo "Compose setup received a message"
+fi
 
+if [ "$phase" = "dkim-relay" ]; then
+  docker compose up --no-build --wait api edge worker relay
+  docker compose up --no-build --detach seed
+  wait_for_seed
+  wait_for_catalog
+fi
+
+if [ "$phase" = "all" ] || [ "$phase" = "dkim-relay" ]; then
 # DKIM selectors, through the control plane's dkim command against Compute. The DNS fixture
 # answers from records.json, which the driver rewrites before each check.
 python3 - <<'PYTHON'
@@ -446,11 +494,28 @@ assert '"state":"passed"' in signed.stdout and '"activated":true' in signed.stdo
 dns_address = subprocess.check_output(
     ["docker", "compose", "port", "--protocol", "udp", "dns-fixture", "53"], text=True
 ).strip()
-subprocess.run(
-    ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
-    env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(capture), "HAKU_DKIM_TEST_DNS_ADDRESS": dns_address},
-    check=True,
-)
+verifier_image = os.environ.get("HAKU_DKIM_VERIFIER_IMAGE")
+if verifier_image:
+    if (capture.stat().st_mode & 0o004) == 0:
+        os.chmod(capture, 0o644)
+    dns_network = f"{os.environ['COMPOSE_PROJECT_NAME']}_dkim-dns"
+    container_dns_address = f"{os.environ.get('HAKU_TEST_DNS_ADDRESS', '172.31.53.53')}:53"
+    subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", dns_network,
+            "--volume", f"{capture}:/capture.eml:ro",
+            "--env", "HAKU_DKIM_TEST_MESSAGE=/capture.eml",
+            "--env", f"HAKU_DKIM_TEST_DNS_ADDRESS={container_dns_address}",
+            verifier_image,
+        ],
+        check=True,
+    )
+else:
+    subprocess.run(
+        ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
+        env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(capture), "HAKU_DKIM_TEST_DNS_ADDRESS": dns_address},
+        check=True,
+    )
 subprocess.run(["python3", "deploy/docker/test-relay.py", "deliver", dns_address], check=True)
 
 switched = dkim_ok(*in_domain("mode", "--mode", "provider"))
@@ -466,7 +531,12 @@ dkim_ok(*in_domain("discard", "--selector", "mail-discard"))
 dkim_refused("name_taken", *in_domain("stage", "--selector", "mail-discard"))
 PYTHON
 echo "Compose setup manages DKIM selectors"
+if [ "$phase" = "dkim-relay" ]; then
+  python3 deploy/docker/test-diagnostics.py logs
+fi
+fi
 
+if [ "$phase" = "all" ] || [ "$phase" = "delivery" ]; then
 # These checks lock the Mail Account after all sending exercises have finished.
 python3 - <<'PYTHON'
 import base64
@@ -516,3 +586,4 @@ assert_jmap_sign_in_rejected(authorization)
 PYTHON
 
 python3 deploy/docker/test-diagnostics.py logs
+fi

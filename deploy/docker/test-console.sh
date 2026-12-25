@@ -39,7 +39,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     docker compose logs --no-color 2>&1 | redact >&2 || true
   fi
-  docker compose down --volumes || true
+  docker compose down --timeout 1 --volumes || true
   rm -rf "$fixtures" "$passwords"
 }
 trap cleanup EXIT
@@ -49,6 +49,12 @@ if [ -n "$(docker volume ls --quiet --filter "label=com.docker.compose.project=$
   trap - EXIT
   exit 1
 fi
-docker compose build migrate compute edge
-docker compose up --wait api compute edge smtp-receiver
-bun run --cwd apps/console test:e2e 2>&1 | redact
+if [ "${HAKU_TEST_SKIP_BUILD:-0}" != "1" ]; then
+  docker compose build migrate compute edge
+fi
+docker compose up --no-build --wait api compute edge smtp-receiver
+if [ "$#" -gt 0 ]; then
+  bun run --cwd apps/console test:e2e -- "$@" 2>&1 | redact
+else
+  bun run --cwd apps/console test:e2e 2>&1 | redact
+fi

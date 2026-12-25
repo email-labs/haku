@@ -134,11 +134,11 @@ check_secret_rotation() {
   sending_status | grep 'active: rotating.*readiness: ready' >/dev/null || return 1
 
   printf 'rotated-%s\n' "$(openssl rand -hex 16)" > "$secret"
-  docker compose restart worker
+  docker compose restart --timeout 1 worker
   wait_for_status 'active: rotating.*readiness: not_ready (secret_mismatch)' || return 1
 
   cp "$HAKU_SENDING_DIRECTORY/password" "$secret"
-  docker compose restart worker
+  docker compose restart --timeout 1 worker
   wait_for_status 'active: rotating.*readiness: ready' || return 1
 }
 
@@ -172,7 +172,7 @@ check_interrupted_test() {
 
   docker compose kill worker
   registry_query "UPDATE jobs SET claim_expires_at = clock_timestamp() WHERE test_id = '$test_id'"
-  docker compose up --detach worker
+  docker compose up --no-build --detach worker
   if wait "$test_pid"; then
     echo "An interrupted Test Send was accepted" >&2
     return 1

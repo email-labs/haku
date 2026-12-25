@@ -120,6 +120,7 @@ impl Worker {
                         &worker.config.sending,
                         claim,
                         claiming_at,
+                        worker.config.claim_renew_interval,
                     )
                     .await;
             });
@@ -155,6 +156,7 @@ impl Worker {
                         &worker.config.sending,
                         claim,
                         claiming_at,
+                        worker.config.claim_renew_interval,
                     )
                     .await;
             });

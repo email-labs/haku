@@ -230,11 +230,30 @@ elif len(sys.argv) == 3 and sys.argv[1] == "deliver":
                    "smtp-receiver", "python", "/test-relay-limits.py"],
         check=True,
     )
-    subprocess.run(
-        ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
-        env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(FIXTURES / "relay-signed.eml"),
-             "HAKU_DKIM_TEST_DNS_ADDRESS": sys.argv[2], "HAKU_DKIM_TEST_SUBMISSION": "1"},
-        check=True,
-    )
+    signed_message = FIXTURES / "relay-signed.eml"
+    verifier_image = os.environ.get("HAKU_DKIM_VERIFIER_IMAGE")
+    if verifier_image:
+        if (signed_message.stat().st_mode & 0o004) == 0:
+            os.chmod(signed_message, 0o644)
+        dns_network = f"{os.environ['COMPOSE_PROJECT_NAME']}_dkim-dns"
+        container_dns_address = f"{os.environ.get('HAKU_TEST_DNS_ADDRESS', '172.31.53.53')}:53"
+        subprocess.run(
+            [
+                "docker", "run", "--rm", "--network", dns_network,
+                "--volume", f"{signed_message}:/capture.eml:ro",
+                "--env", "HAKU_DKIM_TEST_MESSAGE=/capture.eml",
+                "--env", f"HAKU_DKIM_TEST_DNS_ADDRESS={container_dns_address}",
+                "--env", "HAKU_DKIM_TEST_SUBMISSION=1",
+                verifier_image,
+            ],
+            check=True,
+        )
+    else:
+        subprocess.run(
+            ["cargo", "test", "--locked", "-p", "haku-auth", "--test", "dkim_smtp", "--", "--ignored"],
+            env={**os.environ, "HAKU_DKIM_TEST_MESSAGE": str(signed_message),
+                 "HAKU_DKIM_TEST_DNS_ADDRESS": sys.argv[2], "HAKU_DKIM_TEST_SUBMISSION": "1"},
+            check=True,
+        )
 else:
     raise SystemExit("Expected a Relay test phase")

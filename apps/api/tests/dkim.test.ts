@@ -59,10 +59,16 @@ const run = (
   [action, ...options]: readonly [string, ...string[]],
   domain: string,
   computeUrl = compute.url.href,
-) => runHaku(["dkim", action, "--instance", instance, "--domain", domain, ...options], computeUrl);
+  extraEnv?: Readonly<Record<string, string>>,
+) =>
+  runHaku(
+    ["dkim", action, "--instance", instance, "--domain", domain, ...options],
+    computeUrl,
+    extraEnv,
+  );
 
-// The stalled test takes the command's real 30 seconds, and the others share the machine with it.
-const testLimit = 45_000;
+// The commands start together, so each shares the machine with the others.
+const testLimit = 30_000;
 
 test.concurrent(
   "prints the Domain's state after the change",
@@ -133,9 +139,10 @@ test.concurrent(
 test.concurrent(
   "ends when Compute stops halfway through an answer",
   async () => {
+    const shortTimeout = { HAKU_COMPUTE_TIMEOUT_SECONDS: "1" };
     const [state, refusal] = await Promise.all([
-      run(["status"], "stalled-state.example.test"),
-      run(["status"], "stalled-refusal.example.test"),
+      run(["status"], "stalled-state.example.test", compute.url.href, shortTimeout),
+      run(["status"], "stalled-refusal.example.test", compute.url.href, shortTimeout),
     ]);
     expectFailure(state, "Could not reach the Compute API");
     expectFailure(refusal, "Compute refused the DKIM request: unreadable  (HTTP 409)");

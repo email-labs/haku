@@ -7,7 +7,7 @@ import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
-import { registryUrl } from "../src/config";
+import { DEFAULT_COMPUTE_TIMEOUT_SECONDS, registryUrl } from "../src/config";
 import { Registry, registryLayer } from "../src/database";
 import { Domains, domainsLayer, type DomainCheckError } from "../src/domains";
 import {
@@ -69,7 +69,11 @@ const compute = startCompute({
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(
     registry,
-    domainsLayer({ computeUrl: compute.url, secret: deploymentSecret }).pipe(
+    domainsLayer({
+      computeUrl: compute.url,
+      secret: deploymentSecret,
+      timeoutSeconds: DEFAULT_COMPUTE_TIMEOUT_SECONDS,
+    }).pipe(
       Layer.provide(Layer.mergeAll(registry, FetchHttpClient.layer, SecureRandom.layerWebCrypto)),
     ),
   ),
@@ -320,7 +324,11 @@ test("Compute 503 and unreachable endpoints fail with ComputeUnavailable without
   const unreachableError = await runtime.runPromise(
     Domains.use((service) => service.check({ instanceId: instance, domain })).pipe(
       Effect.provide(
-        domainsLayer({ computeUrl: closedUrl, secret: deploymentSecret }).pipe(
+        domainsLayer({
+          computeUrl: closedUrl,
+          secret: deploymentSecret,
+          timeoutSeconds: DEFAULT_COMPUTE_TIMEOUT_SECONDS,
+        }).pipe(
           Layer.provide(Layer.mergeAll(FetchHttpClient.layer, SecureRandom.layerWebCrypto)),
         ),
       ),

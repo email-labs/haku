@@ -6,8 +6,156 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  registry:
+  ts-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Format, lint, typecheck, build and fast unit tests
+        run: |
+          set -euo pipefail
+          pids=()
+          (
+            bun run --filter @haku/contract format:check
+            bun run --filter @haku/contract lint
+            bun run --filter @haku/contract typecheck
+            bun run --filter @haku/contract openapi:check
+            bun run --filter @haku/id format:check
+            bun run --filter @haku/id lint
+            bun run --filter @haku/id typecheck
+            bun run --filter @haku/id test
+            bun run --filter @haku/sdk format:check
+            bun run --filter @haku/sdk lint
+            bun run --filter @haku/sdk typecheck
+            bun run --filter @haku/sdk test
+          ) & pids+=($!)
+          (
+            bun run --filter @haku/console build
+            bun run --filter @haku/console format:check
+            bun run --filter @haku/console lint
+            bun run --filter @haku/console typecheck
+          ) & pids+=($!)
+          (
+            bun run --filter @haku/api format:check
+            bun run --filter @haku/api lint
+            bun run --filter @haku/api typecheck
+          ) & pids+=($!)
+          (
+            bun run --filter @haku/ui format:check
+            bun run --filter @haku/ui lint
+            bun run --filter @haku/ui typecheck
+          ) & pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
+
+  ui-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @haku/ui test
+
+  console-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @haku/console test
+
+  api-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Run API tests (shard ${{ matrix.shard }}/3)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: "3"
+        run: |
+          set -euo pipefail
+          bun run --filter @haku/api db:migrate
+          # Discover all API test files except the two live-Compute/Edge storage quota suites
+          # exercised in registry-e2e, and run this runner's slice without DB/CPU contention.
+          files=()
+          index=0
+          for test_file in apps/api/tests/*.test.ts; do
+            case "$test_file" in
+              apps/api/tests/storage-quotas.test.ts|apps/api/tests/billing-storage-quotas.test.ts)
+                continue
+                ;;
+            esac
+            if [ $((index % SHARD_COUNT + 1)) -eq "$SHARD" ]; then
+              files+=("$test_file")
+            fi
+            index=$((index + 1))
+          done
+          for test_file in "${files[@]}"; do
+            if [ "$test_file" = "apps/api/tests/console.test.ts" ]; then
+              bun run --filter @haku/console build
+              break
+            fi
+          done
+          bun test "${files[@]}"
+
+  registry-e2e:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -28,32 +176,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run --filter @haku/contract format:check
-      - run: bun run --filter @haku/contract lint
-      - run: bun run --filter @haku/contract typecheck
-      - run: bun run --filter @haku/contract openapi:check
-      - run: bun run --filter @haku/console build
-      - run: bun run --filter @haku/console format:check
-      - run: bun run --filter @haku/console lint
-      - run: bun run --filter @haku/console typecheck
-      - run: bun run --filter @haku/console test
-      - run: bun run --filter @haku/api format:check
-      - run: bun run --filter @haku/api lint
-      - run: bun run --filter @haku/api typecheck
-      - run: bun run --filter @haku/id format:check
-      - run: bun run --filter @haku/id lint
-      - run: bun run --filter @haku/id typecheck
-      - run: bun run --filter @haku/id test
-      - run: bun run --filter @haku/sdk format:check
-      - run: bun run --filter @haku/sdk lint
-      - run: bun run --filter @haku/sdk typecheck
-      - run: bun run --filter @haku/sdk test
-      - run: bun run --filter @haku/ui format:check
-      - run: bun run --filter @haku/ui lint
-      - run: bun run --filter @haku/ui typecheck
-      - run: bun run --filter @haku/ui test
       - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bins
       - run: cargo build --locked --bin haku-compute --bin haku-edge
       - name: Provision through Compute, receive through Edge and read over JMAP
         # GitHub rejects a script over 21,000 characters that contains an expression.
@@ -64,7 +196,6 @@ jobs:
           psql "$HAKU_REGISTRY_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
             --set=compute_password=ci --set=worker_password=ci \
             --file=deploy/docker/registry-roles.sql
-          bun test apps/api/tests/console.test.ts apps/api/tests/server.test.ts apps/api/tests/haku.test.ts apps/api/tests/sending-diagnostics.test.ts apps/api/tests/dkim.test.ts apps/api/tests/test-send.test.ts apps/api/tests/domain.test.ts apps/api/tests/domains.test.ts apps/api/tests/domains-http.test.ts apps/api/tests/mail-accounts.test.ts apps/api/tests/storage-quota-http.test.ts apps/api/tests/billing-openapi.test.ts apps/api/tests/auth.test.ts apps/api/tests/sign-in-links.test.ts apps/api/tests/emailed-sign-in-links.test.ts apps/api/tests/mailer.test.ts apps/api/tests/github-sign-in.test.ts apps/api/tests/organizations.test.ts apps/api/tests/instances.test.ts apps/api/tests/seed.test.ts apps/api/tests/setup.test.ts
 
           export HAKU_COMPUTE_BIND=127.0.0.1:8081
           export HAKU_COMPUTE_URL=http://127.0.0.1:8081
