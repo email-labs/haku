@@ -14,7 +14,7 @@ import { callCompute, type ComputeConfig, computeErrors } from "./compute";
 import { Registry } from "./database";
 import {
   domainAlreadyAdmitted,
-  domainStatusOf,
+  domainStatus,
   insertRecordChecks,
   normalizeDomain,
   requestComputeRecordChecks,
@@ -105,17 +105,10 @@ export const listInstances = Effect.fn("listInstances")(function* (
           organizationId: instances.organizationId,
           primaryDomainId: domainClaims.id,
           primaryDomainName: domainClaims.domain,
-          admittedDomain: domains.name,
+          primaryDomainStatus: domainStatus,
         })
         .from(instances)
         .innerJoin(domainClaims, eq(instances.primaryDomainId, domainClaims.id))
-        .leftJoin(
-          domains,
-          and(
-            eq(domains.name, domainClaims.domain),
-            eq(domains.instanceId, domainClaims.instanceId),
-          ),
-        )
         .where(
           and(
             eq(instances.organizationId, organizationId),
@@ -132,7 +125,7 @@ export const listInstances = Effect.fn("listInstances")(function* (
               primaryDomain: {
                 id: row.primaryDomainId,
                 name: row.primaryDomainName,
-                status: domainStatusOf(row.admittedDomain),
+                status: row.primaryDomainStatus,
               },
             })),
           ),
@@ -226,14 +219,10 @@ export const readInstance = Effect.fn("readInstance")(function* (
       storageLimitBillingManaged: instances.storageLimitBillingManaged,
       primaryDomainId: domainClaims.id,
       primaryDomainName: domainClaims.domain,
-      admittedDomain: domains.name,
+      primaryDomainStatus: domainStatus,
     })
     .from(instances)
     .innerJoin(domainClaims, eq(instances.primaryDomainId, domainClaims.id))
-    .leftJoin(
-      domains,
-      and(eq(domains.name, domainClaims.domain), eq(domains.instanceId, domainClaims.instanceId)),
-    )
     .where(and(eq(instances.id, id), yield* ownedByCaller(instances.organizationId)));
   if (found === undefined) {
     return yield* new NotFound();
@@ -245,7 +234,7 @@ export const readInstance = Effect.fn("readInstance")(function* (
     primaryDomain: {
       id: found.primaryDomainId,
       name: found.primaryDomainName,
-      status: domainStatusOf(found.admittedDomain),
+      status: found.primaryDomainStatus,
     },
     storageQuota: instanceQuota(found, usageBytes),
   };
@@ -276,16 +265,9 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
         .select({
           id: domainClaims.id,
           name: domainClaims.domain,
-          admittedDomain: domains.name,
+          status: domainStatus,
         })
         .from(domainClaims)
-        .leftJoin(
-          domains,
-          and(
-            eq(domains.name, domainClaims.domain),
-            eq(domains.instanceId, domainClaims.instanceId),
-          ),
-        )
         .where(and(eq(domainClaims.id, primaryDomainId), eq(domainClaims.instanceId, id)));
       if (targetDomain === undefined) {
         return yield* new NotFound();
@@ -300,7 +282,7 @@ export const updateInstance = Effect.fn("updateInstance")(function* (
         primaryDomain: {
           id: targetDomain.id,
           name: targetDomain.name,
-          status: domainStatusOf(targetDomain.admittedDomain),
+          status: targetDomain.status,
         },
       };
     }),

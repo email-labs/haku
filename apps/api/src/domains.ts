@@ -10,7 +10,7 @@ import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import { Conflict, NotFound } from "@haku/contract/problems";
 import { DomainId, InstanceId } from "@haku/id";
-import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { HttpClient } from "effect/http";
@@ -227,9 +227,15 @@ export const insertRecordChecks = (
     )
     .returning({ checkedAt: recordChecks.checkedAt });
 
-/** The status of a Domain, from its row among the admitted Domains of its Instance, if any. */
-export const domainStatusOf = (admittedDomain: string | null) =>
-  admittedDomain === null ? ("pending" as const) : ("admitted" as const);
+/**
+ * The status of a Domain, to select in a query that reads `domainClaims`.
+ *
+ * It is admitted when the Instance that has the Domain also holds its route, and pending otherwise.
+ */
+export const domainStatus = sql<boolean>`exists (select 1 from ${domains} where ${and(
+  eq(domains.name, domainClaims.domain),
+  eq(domains.instanceId, domainClaims.instanceId),
+)})`.mapWith((admitted) => (admitted ? ("admitted" as const) : ("pending" as const)));
 
 const claimFilter = ({ domain, instanceId }: DomainTarget) =>
   and(eq(domainClaims.domain, domain), eq(domainClaims.instanceId, instanceId));
@@ -486,16 +492,9 @@ export const listDomains = Effect.fn("listDomains")(function* (
             id: domainClaims.id,
             instanceId: domainClaims.instanceId,
             name: domainClaims.domain,
-            admittedDomain: domains.name,
+            status: domainStatus,
           })
           .from(domainClaims)
-          .leftJoin(
-            domains,
-            and(
-              eq(domains.name, domainClaims.domain),
-              eq(domains.instanceId, domainClaims.instanceId),
-            ),
-          )
           .where(
             and(
               eq(domainClaims.instanceId, instanceId),
@@ -543,7 +542,7 @@ export const listDomains = Effect.fn("listDomains")(function* (
               id: row.id,
               instanceId: row.instanceId,
               name: row.name,
-              status: domainStatusOf(row.admittedDomain),
+              status: row.status,
               isPrimary: owned.primaryDomainId === row.id,
               requiredRecords,
             }),
@@ -571,14 +570,10 @@ export const readDomain = Effect.fn("readDomain")(function* (id: DomainId) {
       instanceId: domainClaims.instanceId,
       name: domainClaims.domain,
       primaryDomainId: instances.primaryDomainId,
-      admittedDomain: domains.name,
+      status: domainStatus,
     })
     .from(domainClaims)
     .innerJoin(instances, eq(domainClaims.instanceId, instances.id))
-    .leftJoin(
-      domains,
-      and(eq(domains.name, domainClaims.domain), eq(domains.instanceId, domainClaims.instanceId)),
-    )
     .where(and(eq(domainClaims.id, id), yield* ownedByCaller(instances.organizationId)));
   if (found === undefined) {
     return yield* new NotFound();
@@ -601,7 +596,7 @@ export const readDomain = Effect.fn("readDomain")(function* (id: DomainId) {
     id: found.id,
     instanceId: found.instanceId,
     name: found.name,
-    status: domainStatusOf(found.admittedDomain),
+    status: found.status,
     isPrimary: found.primaryDomainId === found.id,
     requiredRecords,
   };
