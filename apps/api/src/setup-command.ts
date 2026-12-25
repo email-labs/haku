@@ -9,6 +9,7 @@ import { FetchHttpClient } from "effect/http";
 import { authLayer } from "./auth";
 import { authSecretSetting, consoleOrigin, controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
+import { domainsLayer } from "./domains";
 import { requireSetupOpen, setUp } from "./setup";
 import { printSignInLink } from "./sign-in-link-command";
 import { askLimit, parseLimit, processTerminal, type Terminal } from "./storage-quota-setup";
@@ -157,7 +158,7 @@ export const setupCommand = (argv: readonly string[]) =>
       // Checked before asking, so nobody answers every question for nothing.
       yield* requireSetupOpen();
       const answers = yield* resolveSetupAnswers({ flags, terminal: processTerminal });
-      yield* setUp(compute, answers, "shell");
+      yield* setUp(answers, "shell");
       yield* printSignInLink(answers.administrator.email, publicUrl).pipe(
         Effect.catchTags({
           AuthFailed: setUpWithoutLink,
@@ -170,16 +171,21 @@ export const setupCommand = (argv: readonly string[]) =>
         Conflict: (cause) =>
           Effect.fail(new SetupFailed({ message: cause.detail ?? cause.title, cause })),
         AuthFailed: setupFailed,
+        DomainOperationFailed: setupFailed,
         EffectDrizzleQueryError: setupFailed,
         SqlError: setupFailed,
         SchemaError: setupFailed,
       }),
       Effect.provide(
-        Layer.mergeAll(
-          registryLayer(url),
-          auth,
-          FetchHttpClient.layer,
-          SecureRandom.layerWebCrypto,
+        domainsLayer(compute).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              registryLayer(url),
+              auth,
+              FetchHttpClient.layer,
+              SecureRandom.layerWebCrypto,
+            ),
+          ),
         ),
       ),
     );

@@ -114,8 +114,38 @@ export type DomainAddError =
 /** Typed failures returned when running Record Checks for a Domain the Instance has. */
 export type DomainCheckError = DomainAddError | DomainNotFound;
 
+/** The first Domain of an Instance that does not exist yet, checked but not written. */
+export interface FirstDomain {
+  readonly id: DomainId;
+  readonly name: string;
+  /**
+   * Writes it as a Pending Domain, with its Record Checks, in the caller's `transaction`.
+   *
+   * The Instance's row must already be there. Fails with `Conflict` when the Domain was admitted to
+   * another Instance since `prepareFirst`.
+   */
+  readonly insert: (
+    transaction: Pick<Context.Service.Shape<typeof Registry>, "insert" | "select">,
+  ) => Effect.Effect<void, Conflict | DomainOperationFailed>;
+}
+
+/** Typed failures returned when preparing an Instance's first Domain. */
+export type FirstDomainError =
+  | Conflict
+  | InvalidDomainName
+  | ComputeUnavailable
+  | InvalidComputeResponse
+  | DomainOperationFailed;
+
 /** Shared control-plane operations for adding Domains and checking their Required Records. */
 export interface DomainsService {
+  /**
+   * Checks the first Domain of a new Instance and returns it for the caller to write.
+   *
+   * Writes nothing itself, so no lock is held while Compute looks up the Required Records. Fails
+   * with `Conflict` when another Instance holds the Domain.
+   */
+  readonly prepareFirst: (target: DomainTarget) => Effect.Effect<FirstDomain, FirstDomainError>;
   /**
    * Adds a Pending Domain to an Instance with its first Required Record checks,
    * or fails with `DomainAlreadyAdded`.
@@ -161,7 +191,7 @@ const normalizeTarget = ({ instanceId, domain }: DomainTarget): DomainTarget => 
 });
 
 /** Calls Compute to validate a Domain name and run its Required Record checks. */
-export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks")(function* (
+const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks")(function* (
   config: ComputeConfig,
   target: DomainTarget,
   token: string,
@@ -206,7 +236,7 @@ export const requestComputeRecordChecks = Effect.fn("requestComputeRecordChecks"
 });
 
 /** Saves the first or replacing Record Checks of a Domain whose row exists in `transaction`. */
-export const insertRecordChecks = (
+const insertRecordChecks = (
   transaction: Pick<Context.Service.Shape<typeof Registry>, "insert">,
   { domain, instanceId }: DomainTarget,
   records: readonly ComputeRecordCheck[],
@@ -286,6 +316,38 @@ const makeDomains = (config: ComputeConfig) =>
       requestComputeRecordChecks(config, target, token).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
       );
+
+    /** Checks a Domain the Instance does not have yet, with the ownership token it will get. */
+    const checkNewDomain = Effect.fn("checkNewDomain")(function* (target: DomainTarget) {
+      yield* readAdmission(registry, target);
+      const token = yield* random.uuidV4();
+      const { records } = yield* requestComputeChecks(target, token);
+      return { token, records };
+    });
+
+    const prepareFirst = Effect.fn("prepareFirstDomain")(
+      function* (rawTarget: DomainTarget) {
+        const target = normalizeTarget(rawTarget);
+        const { token, records } = yield* checkNewDomain(target);
+        const id = yield* Effect.sync(DomainId.make);
+        const insert: FirstDomain["insert"] = (transaction) =>
+          Effect.gen(function* () {
+            yield* readAdmission(transaction, target);
+            yield* transaction.insert(domainClaims).values({ id, ...target, token });
+            yield* insertRecordChecks(transaction, target, records);
+          }).pipe(
+            Effect.catchTags({
+              DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
+              EffectDrizzleQueryError: (cause) =>
+                Effect.fail(
+                  new DomainOperationFailed({ message: "Could not save the Domain", cause }),
+                ),
+            }),
+          );
+        return { id, name: target.domain, insert } satisfies FirstDomain;
+      },
+      Effect.catchTag("DomainAlreadyOwned", () => Effect.fail(domainAlreadyAdmitted())),
+    );
 
     const saveRecordChecks = Effect.fn("saveDomainRecordChecks")(function* (
       target: DomainTarget,
@@ -387,9 +449,7 @@ const makeDomains = (config: ComputeConfig) =>
           message: "The Instance already has this Domain",
         });
       }
-      yield* readAdmission(registry, target);
-      const token = yield* random.uuidV4();
-      const { records } = yield* requestComputeChecks(target, token);
+      const { token, records } = yield* checkNewDomain(target);
       return yield* saveRecordChecks(target, token, records, true, false);
     });
 
@@ -420,6 +480,7 @@ const makeDomains = (config: ComputeConfig) =>
       );
 
     return {
+      prepareFirst,
       add: (target) => retryTokenChange(addOnce(normalizeTarget(target))),
       claim: (rawTarget) => {
         const target = normalizeTarget(rawTarget);
@@ -455,7 +516,7 @@ const domainAlreadyOnInstance = (existingId: DomainId) =>
   });
 
 /** Refuses a Domain that another Instance holds. */
-export const domainAlreadyAdmitted = () =>
+const domainAlreadyAdmitted = () =>
   new Conflict({
     detail: "This Domain is already admitted to another Instance",
   });
