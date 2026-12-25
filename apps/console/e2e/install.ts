@@ -73,12 +73,38 @@ async function composeWith(settings: Record<string, string>, ...args: string[]) 
 
 const compose = (...args: string[]) => composeWith({}, ...args);
 
+const containerIds = new Map<string, Promise<string>>();
+function containerId(service: string) {
+  let cached = containerIds.get(service);
+  if (cached === undefined) {
+    cached = compose("ps", "--quiet", service).then((output) => output.trim());
+    containerIds.set(service, cached);
+  }
+  return cached;
+}
+
+async function execIn(service: string, ...args: string[]) {
+  const id = await containerId(service);
+  if (id === "") {
+    return compose("exec", "--no-TTY", service, ...args);
+  }
+  const { stdout } = await run("docker", ["exec", id, ...args], {
+    cwd: repository,
+    env: process.env,
+  });
+  return stdout;
+}
+
 /** Starts `api` again with these settings on top of the install's own, and waits until it serves. */
-export const restartApi = (settings: Record<string, string>) =>
-  composeWith(settings, "up", "--no-deps", "--wait", "api");
+export async function restartApi(settings: Record<string, string>) {
+  containerIds.delete("api");
+  const out = await composeWith(settings, "up", "--no-deps", "--wait", "api");
+  containerIds.delete("api");
+  return out;
+}
 
 /** Runs a Server Command in the `api` container and returns what it prints to stdout. */
-export const haku = (...args: string[]) => compose("exec", "--no-TTY", "api", "haku", ...args);
+export const haku = (...args: string[]) => execIn("api", "haku", ...args);
 
 /**
  * Replaces every record that Compute's name server has, by name with a final dot. A TXT record is
@@ -94,9 +120,14 @@ export const publish = (records: Record<string, (string[] | string)[]>) =>
 export async function addUser(name: string) {
   const email = `${name.toLowerCase()}@example.test`;
   const insert = `INSERT INTO users (id, name, email, email_verified) VALUES ('${UserId.make()}', '${name}', '${email}', true)`;
-  await compose(
-    ...["exec", "--no-TTY", "postgres", "psql", "--username=haku", "--dbname=haku"],
-    ...["--set=ON_ERROR_STOP=1", "--command", insert],
+  await execIn(
+    "postgres",
+    "psql",
+    "--username=haku",
+    "--dbname=haku",
+    "--set=ON_ERROR_STOP=1",
+    "--command",
+    insert,
   );
   return email;
 }

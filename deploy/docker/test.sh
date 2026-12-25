@@ -129,9 +129,15 @@ wait_for_seed() {
   test "$(docker wait "$seed")" = 0
 }
 
+cache_containers() {
+  HAKU_API_CONTAINER=$(docker compose ps --quiet api)
+  HAKU_PG_CONTAINER=$(docker compose ps --quiet postgres)
+  export HAKU_API_CONTAINER HAKU_PG_CONTAINER
+}
+
 wait_for_catalog() {
   for _ in {1..150}; do
-    if test "$(docker compose exec -T postgres psql --username=haku --dbname=haku \
+    if test "$(pg_exec psql --username=haku --dbname=haku \
       --no-psqlrc --tuples-only --no-align --command='SELECT count(*) FROM sending_catalog')" = 1; then
       return 0
     fi
@@ -142,11 +148,12 @@ wait_for_catalog() {
 }
 
 sending_status() {
-  docker compose exec -T api haku sending status
+  api_exec haku sending status
 }
 
 if [ "$phase" = "all" ] || [ "$phase" = "sending" ] || [ "$phase" = "sending-core" ]; then
-docker compose up --no-build --wait api
+docker compose up --no-build --wait api smtp-receiver
+cache_containers
 # Check the shell and its built assets before Compute starts.
 python3 - <<'PYTHON'
 import json, os, re, urllib.request
@@ -188,6 +195,7 @@ fi
 
 if [ "$phase" = "sending-lifecycle" ]; then
   docker compose up --no-build --wait api edge worker relay
+  cache_containers
   docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
@@ -205,6 +213,7 @@ fi
 
 if [ "$phase" = "delivery" ] || [ "$phase" = "outage-retries" ]; then
   docker compose up --no-build --wait api edge worker relay
+  cache_containers
   docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
@@ -376,6 +385,7 @@ fi
 
 if [ "$phase" = "dkim-relay" ] || [ "$phase" = "dkim" ] || [ "$phase" = "relay" ]; then
   docker compose up --no-build --wait api edge worker relay
+  cache_containers
   docker compose up --no-build --no-deps --detach seed
   wait_for_seed
   wait_for_catalog
@@ -412,9 +422,13 @@ def split(value):
     return [value[index : index + 100] for index in range(0, len(value), 100)]
 
 
+api_container = os.environ.get("HAKU_API_CONTAINER")
+HAKU_CMD = ["docker", "exec", "-i", api_container, "haku"] if api_container else ["docker", "compose", "exec", "-T", "api", "haku"]
+
+
 def dkim(*args):
     return subprocess.run(
-        ["docker", "compose", "exec", "-T", "api", "haku", "dkim", *args],
+        [*HAKU_CMD, "dkim", *args],
         capture_output=True,
         text=True,
     )
@@ -532,7 +546,7 @@ else:
     capture = fixtures / "implicit.eml"
     capture.unlink(missing_ok=True)
     signed = subprocess.run(
-        ["docker", "compose", "exec", "-T", "api", "haku", "sending",
+        [*HAKU_CMD, "sending",
          "test", "--domain", domain, "--from", os.environ["HAKU_SEED_MAIL_ADDRESS"],
          "--to", "external-recipient@example.net", "--connection", "implicit"],
         capture_output=True,

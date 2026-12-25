@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 # Sourced by test.sh once the seed and scripted receiver are ready.
 # Each [[ ]] check returns explicitly: bash 3.2, as on macOS, ignores its failure under `set -e`.
+api_exec() {
+  if [ -n "${HAKU_API_CONTAINER:-}" ]; then
+    docker exec -i "$HAKU_API_CONTAINER" "$@"
+  else
+    docker compose exec -T api "$@"
+  fi
+}
+
+pg_exec() {
+  if [ -n "${HAKU_PG_CONTAINER:-}" ]; then
+    docker exec -i "$HAKU_PG_CONTAINER" "$@"
+  else
+    docker compose exec -T postgres "$@"
+  fi
+}
+
 sending_test() {
-  docker compose exec -T api haku sending test \
+  api_exec haku sending test \
     --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" --to "$1" --connection "$2"
 }
 
@@ -23,20 +39,30 @@ refused_test() {
 
 # `sending test` reports a bad setting without touching the Platform Registry, here unreachable.
 check_sending_settings() {
-  local setting outcome
+  local setting pids=() outdir
+  outdir=$(mktemp -d)
   for setting in HAKU_COMPUTE_URL HAKU_CONTROL_PLANE_SECRET HAKU_SENDING_STALE_SECONDS; do
-    if outcome=$(docker compose exec -T \
-      -e HAKU_REGISTRY_URL=postgres://nobody@127.0.0.1:1/none -e "$setting=invalid" \
-      api haku sending test --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" \
-      --to external-recipient@example.net 2>&1); then
-      echo "A Test Send ran with an invalid $setting" >&2
-      return 1
-    fi
-    if [[ "$outcome" != *"$setting"* ]]; then
-      printf 'Missing %s diagnostic: %s\n' "$setting" "$outcome" >&2
-      return 1
-    fi
+    (
+      if outcome=$(docker exec -i -e HAKU_REGISTRY_URL=postgres://nobody@127.0.0.1:1/none \
+        -e "$setting=invalid" "${HAKU_API_CONTAINER:-$(docker compose ps -q api)}" \
+        haku sending test --domain example.test --from "$HAKU_SEED_MAIL_ADDRESS" \
+        --to external-recipient@example.net 2>&1); then
+        echo "A Test Send ran with an invalid $setting" >&2
+        exit 1
+      fi
+      if [[ "$outcome" != *"$setting"* ]]; then
+        printf 'Missing %s diagnostic: %s\n' "$setting" "$outcome" >&2
+        exit 1
+      fi
+    ) &
+    pids+=($!)
   done
+  local status=0
+  for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+  done
+  rm -rf "$outdir"
+  return "$status"
 }
 
 check_sending() {
@@ -143,7 +169,7 @@ check_secret_rotation() {
 }
 
 registry_query() {
-  docker compose exec -T postgres psql --username=haku --dbname=haku \
+  pg_exec psql --username=haku --dbname=haku \
     --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1"
 }
 
