@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { InstanceId, MailAccountId } from "@haku/id";
 import { managementClient } from "@haku/sdk/management";
 
+import { skipWithoutLiveCompute } from "./settings";
+
 const {
   HAKU_STORAGE_API_URL,
   HAKU_MANAGEMENT_API_KEY,
@@ -17,11 +19,12 @@ const {
 await test(
   "storage limit updates and clears round-trip through the SDK with Compute usage",
   {
-    skip:
-      !HAKU_STORAGE_API_URL ||
-      !HAKU_MANAGEMENT_API_KEY ||
-      !HAKU_SEED_INSTANCE_ID ||
-      !HAKU_SEED_MAIL_ACCOUNT_ID,
+    skip: skipWithoutLiveCompute({
+      HAKU_STORAGE_API_URL,
+      HAKU_MANAGEMENT_API_KEY,
+      HAKU_SEED_INSTANCE_ID,
+      HAKU_SEED_MAIL_ACCOUNT_ID,
+    }),
   },
   async () => {
     assert.ok(

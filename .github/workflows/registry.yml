@@ -27,56 +27,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Format, lint, typecheck, build and fast unit tests
         env:
-          CONSOLE_DIST_HIT: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
-        run: |
-          set -euo pipefail
-          pids=()
-          (
-            bun run --filter @haku/contract format:check
-            bun run --filter @haku/contract lint
-            bun run --filter @haku/contract typecheck
-            bun run --filter @haku/contract openapi:check
-          ) & pids+=($!)
-          (
-            bun run --filter @haku/id format:check
-            bun run --filter @haku/id lint
-            bun run --filter @haku/id typecheck
-            bun run --filter @haku/id test
-          ) & pids+=($!)
-          (
-            bun run --filter @haku/sdk format:check
-            bun run --filter @haku/sdk lint
-            bun run --filter @haku/sdk typecheck
-            bun run --filter @haku/sdk test
-          ) & pids+=($!)
-          if [ "$CONSOLE_DIST_HIT" != "1" ]; then
-            (
-              bun run --filter @haku/console build
-            ) & pids+=($!)
-          fi
-          (
-            bun run --filter @haku/console format:check
-            bun run --filter @haku/console lint
-            bun run --filter @haku/console typecheck
-          ) & pids+=($!)
-          (
-            bun run --filter @haku/api format:check
-            bun run --filter @haku/api lint
-            bun run --filter @haku/api typecheck
-          ) & pids+=($!)
-          (
-            bun run --filter @haku/ui format:check
-            bun run --filter @haku/ui lint
-            bun run --filter @haku/ui typecheck
-          ) & pids+=($!)
-          (
-            bun run --filter @haku/ui test -- --pool=threads --maxWorkers=2 --testTimeout=15000
-          ) & pids+=($!)
-          status=0
-          for pid in "${pids[@]}"; do
-            wait "$pid" || status=1
-          done
-          exit "$status"
+          HAKU_CI_SKIP_CONSOLE_BUILD: ${{ steps.console-dist.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: deploy/ci/check-workspaces.sh
       - name: Save prebuilt Console assets
         if: steps.console-dist.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -135,46 +87,33 @@ jobs:
           wait "$p1" || s=1
           wait "$p2" || s=1
           exit "$s"
-      - name: Run API tests (shard ${{ matrix.shard }}/2)
+      - name: Run API tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         env:
           SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: "2"
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
           bun run --filter @haku/api db:migrate
-          # Discover all API test files except the two live-Compute/Edge storage quota suites
-          # exercised in registry-e2e, and balance shards by file size using snake assignment.
-          mapfile -t all_files < <(
-            for f in apps/api/tests/*.test.ts; do
-              case "$f" in
-                apps/api/tests/storage-quotas.test.ts|apps/api/tests/billing-storage-quotas.test.ts)
-                  continue
-                  ;;
-              esac
-              printf '%s\t%s\n' "$(wc -c < "$f")" "$f"
-            done | sort -rn | cut -f2
+          # The API serves the Console bundle, so any test may need it.
+          if [ ! -d apps/console/dist/client ]; then
+            bun run --filter @haku/console build
+          fi
+          # tests/live needs a running deployment, so registry-e2e runs it.
+          # Snake assignment by file size balances the shards.
+          mapfile -t files < <(
+            find apps/api/tests -path apps/api/tests/live -prune -o -name '*.test.ts' -printf '%s\t%p\n' |
+              sort -k1,1nr -k2 | cut -f2 |
+              awk -v shard="$SHARD" -v count="$SHARD_COUNT" '{
+                block = int((NR - 1) / count)
+                pos = (NR - 1) % count
+                if ((block % 2 ? count - pos : pos + 1) == shard) print
+              }'
           )
-          files=()
-          index=0
-          for test_file in "${all_files[@]}"; do
-            block=$((index / SHARD_COUNT))
-            pos=$((index % SHARD_COUNT))
-            if [ $((block % 2)) -eq 1 ]; then
-              target=$((SHARD_COUNT - pos))
-            else
-              target=$((pos + 1))
-            fi
-            if [ "$target" -eq "$SHARD" ]; then
-              files+=("$test_file")
-            fi
-            index=$((index + 1))
-          done
-          for test_file in "${files[@]}"; do
-            if [ "$test_file" = "apps/api/tests/console.test.ts" ] && [ ! -d apps/console/dist/client ]; then
-              bun run --filter @haku/console build
-              break
-            fi
-          done
+          # Without arguments, bun test would run every test in the repository.
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "shard $SHARD has no API tests" >&2
+            exit 1
+          fi
           bun test "${files[@]}"
 
   registry-e2e:
@@ -418,10 +357,7 @@ jobs:
           export HAKU_SEED_MAIL_ACCOUNT_ID
           HAKU_SEED_MAIL_ACCOUNT_ID=$(psql "$HAKU_REGISTRY_URL" -At -c \
             "SELECT id FROM mail_accounts WHERE instance_id = '$HAKU_SEED_INSTANCE_ID' AND address = lower('$HAKU_SEED_MAIL_ADDRESS')")
-          # Without it, the Storage Quota tests would skip.
-          test -n "$HAKU_SEED_MAIL_ACCOUNT_ID"
-          bun test apps/api/tests/storage-quotas.test.ts
-          bun test apps/api/tests/billing-storage-quotas.test.ts
+          bun test ./apps/api/tests/live/
           python3 - <<'PYTHON'
           import base64
           import imaplib
