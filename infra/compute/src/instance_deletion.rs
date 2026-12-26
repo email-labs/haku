@@ -70,9 +70,10 @@ mod tests {
     use axum::{Json, extract::State, http::StatusCode};
     use haku_contract::DeleteInstanceRequest;
     use haku_id::InstanceId;
-    use sqlx::{postgres::PgPoolOptions, types::Text};
+    use sqlx::types::Text;
 
     use super::delete;
+    use crate::tests::compute_with_registry;
 
     /// Every file under `directory` that belongs to the Instance, except its deletion markers.
     fn data_of(directory: &Path, instance: InstanceId) -> std::io::Result<Vec<String>> {
@@ -98,19 +99,13 @@ mod tests {
 
     #[tokio::test]
     async fn deletes_one_unrouted_instance_and_can_be_repeated() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some((directory, compute)) = compute_with_registry(
+            "CREATE TEMP TABLE domain_routes (domain text, instance_id text)",
+        )
+        .await?
+        else {
             return Ok(());
         };
-        let (directory, compute) = crate::delivery::tests::test_compute(1024).await?;
-        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
-        // The temporary routes are visible only to this endpoint's registry connection.
-        compute.registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::query("CREATE TEMP TABLE domain_routes (domain text, instance_id text)")
-            .execute(&compute.registry)
-            .await?;
         let compute = std::sync::Arc::new(compute);
         let instance = InstanceId::generate();
         let other = InstanceId::generate();

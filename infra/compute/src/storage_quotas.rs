@@ -184,31 +184,23 @@ mod tests {
     use haku_contract::{MailAccountsStorageUsageRequest, StorageUsageRequest};
     use haku_core::email_address::EmailAddress;
     use haku_id::{InstanceId, MailAccountId};
-    use sqlx::{postgres::PgPoolOptions, types::Text};
+    use sqlx::types::Text;
 
     use super::StorageQuotaLookup;
+    use crate::tests::{compute_with_registry, private_registry};
 
     #[tokio::test]
     async fn limits_resolve_overrides_over_the_instance_default() -> Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some(registry) = private_registry(
+            "CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL);
+             CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL);
+             CREATE TEMP TABLE mail_account_storage_limits
+               (LIKE public.mail_account_storage_limits INCLUDING ALL);",
+        )
+        .await?
+        else {
             return Ok(());
         };
-        let registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
-            .execute(&registry)
-            .await?;
-        sqlx::query("CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL)")
-            .execute(&registry)
-            .await?;
-        sqlx::query(
-            "CREATE TEMP TABLE mail_account_storage_limits
-             (LIKE public.mail_account_storage_limits INCLUDING ALL)",
-        )
-        .execute(&registry)
-        .await?;
         let instance_id = InstanceId::from_u128(7);
         let zero_id = MailAccountId::from_u128(1);
         let large_id = MailAccountId::from_u128(2);
@@ -277,22 +269,14 @@ mod tests {
 
     #[tokio::test]
     async fn reads_a_listed_mail_account_whose_domain_no_longer_routes() -> Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some((_directory, compute)) = compute_with_registry(
+            "CREATE TEMP TABLE instances (id text);
+             CREATE TEMP TABLE domain_routes (domain text, instance_id text);",
+        )
+        .await?
+        else {
             return Ok(());
         };
-        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
-        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
-        // The temporary tables are visible only to this endpoint's registry connection.
-        compute.registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::raw_sql(
-            "CREATE TEMP TABLE instances (id text);
-             CREATE TEMP TABLE domain_routes (domain text, instance_id text)",
-        )
-        .execute(&compute.registry)
-        .await?;
         let instance_id = InstanceId::generate();
         sqlx::query("INSERT INTO instances VALUES ($1)")
             .bind(Text(instance_id))

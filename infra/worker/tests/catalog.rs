@@ -1,9 +1,10 @@
 //! Exercises Worker startup and refresh through the binary and the real Platform Registry.
 
-use std::{env, fs, time::Duration};
+use std::{fs, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use haku_id::WorkerId;
+use haku_jobs::testing::{registry_url, worker_registry_url};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -85,10 +86,9 @@ async fn wait_for_snapshot(
 
 #[tokio::test]
 async fn publishes_only_public_settings_and_refreshes_the_startup_snapshot() -> Result<()> {
-    let Ok(registry_url) = env::var("HAKU_TEST_REGISTRY_URL") else {
+    let (Some(registry_url), Some(worker_url)) = (registry_url(), worker_registry_url()) else {
         return Ok(());
     };
-    let worker_url = env::var("HAKU_TEST_WORKER_REGISTRY_URL")?;
     let registry = PgPool::connect(&registry_url).await?;
     sqlx::query("DELETE FROM sending_catalog")
         .execute(&registry)

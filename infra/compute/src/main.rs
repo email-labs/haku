@@ -542,7 +542,10 @@ pub(crate) mod tests {
         READ_MESSAGE_METADATA_PATH, RELEASE_TEST_SEND_PATH, REQUEST_ID_HEADER,
         RemoveMailAccountRequest, SUBMISSION_STATUS_PATH, SUBMIT_MESSAGE_PATH,
     };
-    use sqlx::postgres::PgPoolOptions;
+    use sqlx::{
+        PgPool,
+        postgres::{PgConnectOptions, PgPoolOptions},
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::{Compute, MAIL_PASSWORD_SALT_LENGTH, hash_password, request_id, router};
@@ -581,27 +584,47 @@ pub(crate) mod tests {
         Ok(response)
     }
 
-    /// A Compute whose registry is a test PostgreSQL with an empty routing table, or `None`
-    /// when no test registry is configured.
-    pub(crate) async fn registry_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    /// The one connection to a test registry that holds only what `tables` creates, or `None` when
+    /// no test registry is configured.
+    ///
+    /// `tables` creates temporary tables, which no other connection can see. An unqualified name
+    /// never falls back to a shared table, so a table missing from `tables` is an error.
+    pub(crate) async fn private_registry(tables: &'static str) -> anyhow::Result<Option<PgPool>> {
+        let Some(url) = haku_jobs::testing::registry_url() else {
+            return Ok(None);
+        };
+        let options: PgConnectOptions = url.parse()?;
+        let registry = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.options([("search_path", "pg_temp")]))
+            .await?;
+        sqlx::raw_sql(tables).execute(&registry).await?;
+        Ok(Some(registry))
+    }
+
+    /// A Compute using a [`private_registry`], or `None` when no test registry is configured.
+    pub(crate) async fn compute_with_registry(
+        tables: &'static str,
+    ) -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
+        let Some(registry) = private_registry(tables).await? else {
             return Ok(None);
         };
         let (directory, compute) = crate::delivery::tests::test_compute(1024).await?;
         let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
-        compute.registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
         compute.storage_quotas =
-            crate::storage_quotas::StorageQuotaLookup::Registry(compute.registry.clone());
-        sqlx::raw_sql(
+            crate::storage_quotas::StorageQuotaLookup::Registry(registry.clone());
+        compute.registry = registry;
+        Ok(Some((directory, compute)))
+    }
+
+    /// A Compute whose registry has an empty routing table, or `None` when no test registry is
+    /// configured.
+    pub(crate) async fn registry_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
+        compute_with_registry(
             "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
              CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
         )
-        .execute(&compute.registry)
-        .await?;
-        Ok(Some((directory, compute)))
+        .await
     }
 
     pub(crate) async fn serve(compute: Arc<Compute>) -> anyhow::Result<SocketAddr> {
@@ -715,19 +738,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn removes_a_mail_account_whose_domain_no_longer_routes() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some((_directory, compute)) = compute_with_registry(
+            "CREATE TEMP TABLE domain_routes (domain text, instance_id text)",
+        )
+        .await?
+        else {
             return Ok(());
         };
-        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
-        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
-        // The empty temporary table is visible only to this endpoint's registry connection.
-        compute.registry = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::query("CREATE TEMP TABLE domain_routes (domain text, instance_id text)")
-            .execute(&compute.registry)
-            .await?;
         let compute = std::sync::Arc::new(compute);
         let instance_id = haku_id::InstanceId::generate();
         let address: haku_core::email_address::EmailAddress = "mail@example.test".parse()?;

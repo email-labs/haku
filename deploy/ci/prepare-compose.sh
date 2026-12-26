@@ -77,11 +77,7 @@ build_rust() {
   fi
 
   if [ "$MODE" = "compose-dkim" ]; then
-    cargo test --locked --profile ci -p haku-auth --test dkim_smtp --no-run
-    local dkim_bin
-    dkim_bin=$(find target/ci -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
-    test -n "$dkim_bin"
-    cp "$dkim_bin" target/ci/dkim-verifier
+    deploy/ci/build-dkim-verifier.sh ci target/ci/dkim-verifier
   fi
 }
 

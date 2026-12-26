@@ -1,10 +1,11 @@
 //! Exercises claim loss and takeover through the Worker binary and PostgreSQL.
 
-use std::{env, fs, process::Stdio, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
 use haku_id::{AttemptId, InstanceId, JobId, MailAccountId, SubmissionId, WorkerId};
+use haku_jobs::testing::{registry_url, worker_registry_url};
 use serde_json::{Value, json};
 use sqlx::{
     PgPool,
@@ -27,10 +28,7 @@ const MESSAGE: &str = "Hello\r\n";
 /// One Worker, so this stays a single test: a second would claim the first one's Jobs.
 #[tokio::test]
 async fn worker_takes_over_an_expired_claim_and_stops_a_delivery_it_lost() -> Result<()> {
-    let (Ok(registry_url), Ok(worker_url)) = (
-        env::var("HAKU_TEST_REGISTRY_URL"),
-        env::var("HAKU_TEST_WORKER_REGISTRY_URL"),
-    ) else {
+    let (Some(registry_url), Some(worker_url)) = (registry_url(), worker_registry_url()) else {
         return Ok(());
     };
     let registry = PgPool::connect(&registry_url).await?;

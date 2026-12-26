@@ -14,13 +14,13 @@ pub(crate) const WINDOW_SECONDS: u32 = 3600;
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Runs `test` against private Job tables and drops them even when the test fails or panics.
-/// Does nothing without `HAKU_TEST_REGISTRY_URL`.
+/// Does nothing without a test Registry, which CI must provide.
 pub(crate) async fn with_private_jobs<F, Fut>(test: F) -> Result<()>
 where
     F: FnOnce(PgPool) -> Fut,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    let Some(url) = crate::testing::registry_url() else {
         return Ok(());
     };
     let admin = PgPool::connect(&url).await?;

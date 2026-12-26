@@ -848,6 +848,7 @@ dependencies = [
  "haku-core",
  "haku-delivery",
  "haku-id",
+ "haku-jobs",
  "haku-telemetry",
  "secrecy",
  "serde",

@@ -1,10 +1,11 @@
 //! Exercises Worker's startup verification of Sending Activations through the binary and PostgreSQL.
 
-use std::{env, fs, process::Stdio, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use argon2::{Argon2, PasswordHasher};
 use haku_id::{AttemptId, InstanceId, JobId, MailAccountId, SubmissionId};
+use haku_jobs::testing::{registry_url, worker_registry_url};
 use serde_json::json;
 use sqlx::{PgPool, types::Text};
 use tempfile::TempDir;
@@ -199,10 +200,7 @@ async fn assert_claim_names_the_attempt(
 
 #[tokio::test]
 async fn a_restart_with_a_changed_secret_defers_the_queued_submission() -> Result<()> {
-    let (Ok(registry_url), Ok(worker_url)) = (
-        env::var("HAKU_TEST_REGISTRY_URL"),
-        env::var("HAKU_TEST_WORKER_REGISTRY_URL"),
-    ) else {
+    let (Some(registry_url), Some(worker_url)) = (registry_url(), worker_registry_url()) else {
         return Ok(());
     };
     let registry = PgPool::connect(&registry_url).await?;

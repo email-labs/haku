@@ -1,10 +1,11 @@
 [test-groups]
-# Tests that share or reset tables in the PostgreSQL Platform Registry must not overlap.
+# Each Worker process claims Jobs from the shared Platform Registry tables, so Worker tests must
+# not overlap. Tests of other crates use tables of their own.
 postgres-registry = { max-threads = 1 }
 
 [profile.default]
 fail-fast = false
 
 [[profile.default.overrides]]
-filter = 'package(haku-worker) | (package(haku-compute) & (test(submission) | test(test_send) | test(storage_quota) | test(instance_deletion) | test(required_records) | test(main)))'
+filter = 'package(haku-worker)'
 test-group = 'postgres-registry'
