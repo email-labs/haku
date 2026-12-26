@@ -1,5 +1,5 @@
 /** The dialog that asks for a Domain's name, to add one or to link one. */
-import { BadRequestError, ConflictError } from "@haku/sdk/errors";
+import { BadRequestError, ConflictError, InstanceIsDeletingError } from "@haku/sdk/errors";
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { Button } from "@haku/ui/components/button";
 import {
@@ -23,13 +23,36 @@ function mistakeBehind(error: Error | null) {
   if (error instanceof BadRequestError) {
     return domainNameMistake;
   }
-  if (error instanceof ConflictError) {
+  if (error instanceof ConflictError && !(error instanceof InstanceIsDeletingError)) {
     // The API names the Domain only when the same Instance already has it.
     return error.existingId === undefined
       ? domainInUse
       : "This domain is already on the Domains page. Enter another one.";
   }
   return undefined;
+}
+
+/** Says why the Domain was not added, when its name is not the reason. */
+function NotAdded({ error }: { readonly error: Error }) {
+  if (error instanceof InstanceIsDeletingError) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>The domains here are being deleted</AlertTitle>
+        <AlertDescription>
+          No other domain can be linked to them. Finish deleting them in Settings, or add this
+          domain by itself.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>Haku did not answer</AlertTitle>
+      <AlertDescription>
+        <WhatToTry />
+      </AlertDescription>
+    </Alert>
+  );
 }
 
 /**
@@ -125,14 +148,7 @@ export function DomainDialog<Added>({
               </StatusMark>
             )}
           </output>
-          {error !== null && mistake === undefined && (
-            <Alert variant="destructive">
-              <AlertTitle>Haku did not answer</AlertTitle>
-              <AlertDescription>
-                <WhatToTry />
-              </AlertDescription>
-            </Alert>
-          )}
+          {error !== null && mistake === undefined && <NotAdded error={error} />}
           {opening.isError && (
             <Alert variant="warning">
               <AlertTitle className="wrap-anywhere">{name.trim()} was added</AlertTitle>

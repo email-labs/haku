@@ -58,14 +58,20 @@ const beforeDeletion = new Map<InstanceId, () => Promise<void>>();
 /** Instances whose data Compute deleted, which it answers for only once nothing routes to them. */
 const deletedData: InstanceId[] = [];
 const beforeCheckReply = new Map<string, () => Promise<void>>();
+/** Domains whose ownership record is published, so that checking them admits them. */
+const ownedDomains = new Set<string>();
+/** Domains whose records Compute was asked to check. */
+const checkedDomains: string[] = [];
 
 const compute = startCompute({
   "/internal/check-records": async (request) => {
     const body = decodeRecordChecksRequest(request);
+    checkedDomains.push(body.domain);
     await beforeCheckReply.get(body.domain)?.();
     if (invalidDomainNames.has(body.domain)) return answer(400);
     if (unavailableCheckDomains.has(body.domain)) return answer(503);
-    return Response.json(recordChecksOf(body, { ownership: "missing", mx: "missing" }));
+    const ownership = ownedDomains.has(body.domain) ? "passes" : "missing";
+    return Response.json(recordChecksOf(body, { ownership, mx: "missing" }));
   },
   "/internal/instances/delete": async (request) => {
     const { instance_id: instanceId } = Schema.decodeUnknownSync(DeleteRequest)(request);
@@ -851,11 +857,45 @@ test("a deletion the registry did not finish can be repeated after Compute delet
   expect((await listInstances(owner, organizationId)).data).toEqual([]);
 });
 
-const linkDomain = (owner: TestUser, id: InstanceId) =>
-  api.request(
-    { path: `/v1/instances/${id}/domains`, payload: { name: newDomain() } },
-    owner.session,
+const deletionStartedAt = async (instanceId: InstanceId) => {
+  const [found] = await api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry
+        .select({ startedAt: instances.deletionStartedAt })
+        .from(instances)
+        .where(eq(instances.id, instanceId)),
+    ),
   );
+  return found?.startedAt;
+};
+
+const linkDomain = (owner: TestUser, id: InstanceId, name = newDomain()) =>
+  api.request({ path: `/v1/instances/${id}/domains`, payload: { name } }, owner.session);
+
+const checkDomain = (owner: TestUser, id: DomainId) =>
+  api.request({ path: `/v1/domains/${id}/record-checks`, method: "POST" }, owner.session);
+
+/** Makes every write to `table` wait until the returned function is called. */
+async function blockWrites(table: "domains" | "record_checks") {
+  const release = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<void>();
+  const holding = api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry.transaction((transaction) =>
+        Effect.gen(function* () {
+          yield* transaction.execute(sql`LOCK TABLE ${sql.identifier(table)} IN SHARE MODE`);
+          locked.resolve();
+          yield* Effect.promise(() => release.promise);
+        }),
+      ),
+    ),
+  );
+  await locked.promise;
+  return async () => {
+    release.resolve();
+    await holding;
+  };
+}
 
 /** Reads the Instance's Domains, as a caller does before it asks to delete them. */
 async function readDomainIds(owner: TestUser, id: InstanceId) {
@@ -943,20 +983,7 @@ test("a deletion waits for a Domain that is being linked, and is refused once it
   const read = await readDomainIds(owner, created.id);
 
   // The link has added its Domain, but cannot save the Record Checks and commit until `release`.
-  const release = Promise.withResolvers<void>();
-  const locked = Promise.withResolvers<void>();
-  const holding = api.runtime.runPromise(
-    Registry.use((registry) =>
-      registry.transaction((transaction) =>
-        Effect.gen(function* () {
-          yield* transaction.execute(sql`LOCK TABLE record_checks IN SHARE MODE`);
-          locked.resolve();
-          yield* Effect.promise(() => release.promise);
-        }),
-      ),
-    ),
-  );
-  await locked.promise;
+  const release = await blockWrites("record_checks");
   const linking = linkDomain(owner, created.id);
   let deletion: Promise<Response>;
   try {
@@ -965,8 +992,7 @@ test("a deletion waits for a Domain that is being linked, and is refused once it
     // One that did not wait would have answered by itself.
     await Promise.race([registryLockWaits(api, 2), deletion]);
   } finally {
-    release.resolve();
-    await holding;
+    await release();
   }
 
   expect((await linking).status).toBe(201);
@@ -983,20 +1009,187 @@ test("a deletion that stopped halfway is repeated with the same Domains, unless 
   const owner = await api.createUser();
   const organizationId = await api.createOrganization(owner);
   const created = await createInstanceFor(owner, organizationId);
-  expect((await linkDomain(owner, created.id)).status).toBe(201);
+  const linked = decodeDomain(await (await linkDomain(owner, created.id)).json());
   await fillInstance(created);
   const read = await readDomainIds(owner, created.id);
   failingDeletions.set(created.id, [503, 503]);
+  expect(await deletionStartedAt(created.id)).toBeNull();
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await expectProblem(await deleteExpecting(owner, created, read), 503, "unavailable");
-    expect(await routesOf(created.id)).toEqual([]);
-  }
-  expect((await linkDomain(owner, created.id)).status).toBe(201);
+  await expectProblem(await deleteExpecting(owner, created, read), 503, "unavailable");
+  expect(await routesOf(created.id)).toEqual([]);
+  const started = await deletionStartedAt(created.id);
+  expect(started).toBeInstanceOf(Date);
+
+  await expectProblem(await deleteExpecting(owner, created, read), 503, "unavailable");
+  expect(await routesOf(created.id)).toEqual([]);
+  expect(await deletionStartedAt(created.id)).toEqual(started);
+  const removed = await api.request(
+    { path: `/v1/domains/${linked.id}`, method: "DELETE" },
+    owner.session,
+  );
+  expect(removed.status).toBe(204);
   await expectProblem(await deleteExpecting(owner, created, read), 409, "instance-domains-changed");
   expect(deletedData).not.toContain(created.id);
 
   const current = await readDomainIds(owner, created.id);
   expect((await deleteExpecting(owner, created, current)).status).toBe(204);
   expect((await listInstances(owner, organizationId)).data).toEqual([]);
+});
+
+test("an Instance being deleted refuses to link or check a Domain, without asking Compute", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const created = await createInstanceFor(owner, organizationId);
+  const { id: domainId, name } = created.primaryDomain;
+  ownedDomains.add(name);
+  const linked = newDomain();
+  const refusesDomains = async () => {
+    const asked = checkedDomains.length;
+    // The name it already has is no exception: that Domain is about to be deleted.
+    for (const domain of [linked, name]) {
+      await expectProblem(await linkDomain(owner, created.id, domain), 409, "instance-is-deleting");
+    }
+    await expectProblem(await checkDomain(owner, domainId), 409, "instance-is-deleting");
+    expect(checkedDomains).toHaveLength(asked);
+    expect(await readDomainIds(owner, created.id)).toEqual([domainId]);
+    expect(await routesOf(created.id)).toEqual([]);
+  };
+
+  failingDeletions.set(created.id, [503]);
+  beforeDeletion.set(created.id, refusesDomains);
+  await expectProblem(await deleteInstance(owner, created), 503, "unavailable");
+  await refusesDomains();
+
+  // Repeating the deletion does not lift the refusal while Compute works on it.
+  beforeDeletion.set(created.id, refusesDomains);
+  expect((await deleteInstance(owner, created)).status).toBe(204);
+
+  const other = await createInstanceFor(owner, organizationId);
+  expect((await linkDomain(owner, other.id, linked)).status).toBe(201);
+});
+
+test("a refused deletion leaves the Instance free to link and admit Domains", async () => {
+  const owner = await api.createUser();
+  const created = await createInstanceFor(owner, await api.createOrganization(owner));
+  expect((await deleteInstance(owner, created, "?confirm=wrong.example")).status).toBe(400);
+  await expectProblem(
+    await deleteExpecting(owner, created, [DomainId.make()]),
+    409,
+    "instance-domains-changed",
+  );
+
+  const linked = decodeDomain(await (await linkDomain(owner, created.id)).json());
+  ownedDomains.add(linked.name);
+  expect(decodeDomain(await (await checkDomain(owner, linked.id)).json()).status).toBe("admitted");
+  expect(await routesOf(created.id)).toEqual([{ domain: linked.name }]);
+});
+
+test("a Domain whose records are looked up while the deletion starts is neither linked nor admitted", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  for (const change of ["link", "check"]) {
+    const created = await createInstanceFor(owner, organizationId);
+    const name = change === "link" ? newDomain() : created.primaryDomain.name;
+    ownedDomains.add(name);
+    failingDeletions.set(created.id, [503]);
+    beforeCheckReply.set(name, async () => {
+      await expectProblem(await deleteInstance(owner, created), 503, "unavailable");
+    });
+
+    await expectProblem(
+      await (change === "link"
+        ? linkDomain(owner, created.id, name)
+        : checkDomain(owner, created.primaryDomain.id)),
+      409,
+      "instance-is-deleting",
+    );
+    expect(await readDomainIds(owner, created.id)).toEqual([created.primaryDomain.id]);
+    expect(await routesOf(created.id)).toEqual([]);
+    expect((await deleteInstance(owner, created)).status).toBe(204);
+  }
+});
+
+test("a Domain whose records are looked up until the deletion has finished is not found", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  for (const change of ["link", "check"]) {
+    const created = await createInstanceFor(owner, organizationId);
+    const name = change === "link" ? newDomain() : created.primaryDomain.name;
+    ownedDomains.add(name);
+    const deletions: number[] = [];
+    beforeCheckReply.set(name, async () => {
+      deletions.push((await deleteInstance(owner, created)).status);
+    });
+
+    await expectProblem(
+      await (change === "link"
+        ? linkDomain(owner, created.id, name)
+        : checkDomain(owner, created.primaryDomain.id)),
+      404,
+      "not-found",
+    );
+    // Compute was asked once: there was nothing to try again.
+    expect(deletions).toEqual([204]);
+  }
+});
+
+test("linking and checking a Domain wait for a deletion that is starting, and are refused once it has", async () => {
+  const owner = await api.createUser();
+  const created = await createInstanceFor(owner, await api.createOrganization(owner));
+  await fillInstance(created);
+  ownedDomains.add(created.primaryDomain.name);
+  failingDeletions.set(created.id, [503]);
+
+  // The deletion has passed its checks, but cannot stop routing and commit until `release`.
+  const release = await blockWrites("domains");
+  const deletion = deleteInstance(owner, created);
+  let refused: Promise<Response>[];
+  try {
+    await registryLockWaits(api, 1);
+    refused = [linkDomain(owner, created.id), checkDomain(owner, created.primaryDomain.id)];
+    // Ones that did not wait would have answered by themselves.
+    await Promise.race([registryLockWaits(api, 3), ...refused]);
+  } finally {
+    await release();
+  }
+
+  await expectProblem(await deletion, 503, "unavailable");
+  for (const response of await Promise.all(refused)) {
+    await expectProblem(response, 409, "instance-is-deleting");
+  }
+  expect(await readDomainIds(owner, created.id)).toEqual([created.primaryDomain.id]);
+  expect(await routesOf(created.id)).toEqual([]);
+  expect((await deleteInstance(owner, created)).status).toBe(204);
+});
+
+test("a deletion waits for a Domain that is being admitted, and stops its routing", async () => {
+  const owner = await api.createUser();
+  const created = await createInstanceFor(owner, await api.createOrganization(owner));
+  ownedDomains.add(created.primaryDomain.name);
+  // The Instance stays, so that the check can still read the Domain it admitted.
+  failingDeletions.set(created.id, [503]);
+
+  const release = await blockWrites("record_checks");
+  const checking = checkDomain(owner, created.primaryDomain.id);
+  let deletion: Promise<Response>;
+  try {
+    await registryLockWaits(api, 1);
+    deletion = deleteInstance(owner, created);
+    await Promise.race([registryLockWaits(api, 2), deletion]);
+  } finally {
+    await release();
+  }
+
+  const checked = await checking;
+  expect(checked.status).toBe(200);
+  expect(decodeDomain(await checked.json()).requiredRecords).toContainEqual(
+    expect.objectContaining({
+      purpose: "ownership",
+      check: expect.objectContaining({ result: "passes" }),
+    }),
+  );
+  // Compute would have refused with a Conflict had the Domain still been routed.
+  await expectProblem(await deletion, 503, "unavailable");
+  expect(await routesOf(created.id)).toEqual([]);
+  expect((await deleteInstance(owner, created)).status).toBe(204);
 });

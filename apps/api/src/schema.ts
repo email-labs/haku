@@ -260,6 +260,8 @@ export const instances = pgTable(
       mode: "bigint",
     }),
     storageLimitBillingManaged: boolean("storage_limit_billing_managed").notNull().default(false),
+    /** When its deletion first started. Once set, no Domain can be added or admitted. */
+    deletionStartedAt: timestamp("deletion_started_at", { withTimezone: true }),
   },
   (table) => [
     check("instances_id_type", isId(table.id, InstanceId)),

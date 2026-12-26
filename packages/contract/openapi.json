@@ -2389,11 +2389,18 @@
             }
           },
           "409": {
-            "description": "The request conflicts with the current state",
+            "description": "The request conflicts with the current state | The Instance is being deleted",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InstanceIsDeletingEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -2426,7 +2433,7 @@
             }
           }
         },
-        "description": "Adds a pending Domain to an Instance and runs its initial Required Record checks.",
+        "description": "Adds a pending Domain to an Instance and runs its initial Required Record checks. Refused once the Instance's deletion has started.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2942,11 +2949,18 @@
             }
           },
           "409": {
-            "description": "The request conflicts with the current state",
+            "description": "The request conflicts with the current state | The Instance is being deleted",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InstanceIsDeletingEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -2979,7 +2993,7 @@
             }
           }
         },
-        "description": "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain."
+        "description": "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain. Refused once the deletion of its Instance has started."
       }
     },
     "/v1/instances/{instanceId}/mail-accounts": {
@@ -4822,6 +4836,39 @@
             "type": "string",
             "enum": [
               "The Domain has Mail Accounts. Delete them first"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "InstanceIsDeletingEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/instance-is-deleting"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Instance is being deleted"
             ]
           }
         },

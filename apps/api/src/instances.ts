@@ -5,7 +5,7 @@ import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
 import { Conflict, NotFound } from "@haku/contract/problems";
 import { type DomainId, InstanceId, type OrganizationId } from "@haku/id";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { Effect, type Schema } from "effect";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 
@@ -274,8 +274,9 @@ const forgetInstance = Effect.fn("forgetInstance")(function* (id: InstanceId) {
 });
 
 /**
- * Stops an Instance's routing, which starts its deletion, or changes nothing: it fails unless the
+ * Marks an Instance as being deleted and stops its routing, or changes nothing: it fails unless the
  * Instance has exactly the expected Domains, when any are given, and `confirm` names the primary one.
+ * An Instance that is already marked passes the same checks, so that its deletion can be repeated.
  */
 const stopRouting = Effect.fn("stopRouting")(function* (
   id: InstanceId,
@@ -285,9 +286,10 @@ const stopRouting = Effect.fn("stopRouting")(function* (
   const ownership = yield* ownedByCaller(instances.organizationId);
   yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
-      // Adding or deleting a Domain, or making one primary, takes this lock too, so what is checked
-      // here holds until the commit. Foreign keys do not wait for it: a Mail Account and a Sending
-      // Activation lock the Instance and the route in opposite orders, and could deadlock with it.
+      // Adding, admitting or deleting a Domain, or making one primary, takes this lock too, so what
+      // is checked here holds until the commit. Foreign keys do not wait for it: a Mail Account and
+      // a Sending Activation lock the Instance and the route in opposite orders, and could deadlock
+      // with it.
       const [found] = yield* transaction
         .select({ primaryDomainId: instances.primaryDomainId })
         .from(instances)
@@ -315,6 +317,10 @@ const stopRouting = Effect.fn("stopRouting")(function* (
       if (normalizeDomain(confirm) !== primary?.name) {
         return yield* wrongConfirmation();
       }
+      yield* transaction
+        .update(instances)
+        .set({ deletionStartedAt: sql`now()` })
+        .where(and(eq(instances.id, id), isNull(instances.deletionStartedAt)));
       yield* transaction.delete(domains).where(eq(domains.instanceId, id));
     }),
   );
@@ -322,10 +328,10 @@ const stopRouting = Effect.fn("stopRouting")(function* (
 
 /**
  * Deletes an Instance with its Domains, Mail Accounts and mail, if `confirm` names its Primary
- * Domain and `expectedDomainIds`, when given, are all its Domains. Routing stops first, so no mail
- * arrives or leaves while Compute deletes the data. The Instance and its Domains stay until Compute
- * is done: a deletion that failed can then be found, confirmed and repeated, and every step can run
- * again.
+ * Domain and `expectedDomainIds`, when given, are all its Domains. Routing stops first, and no Domain
+ * can be added or admitted from then on, so no mail arrives or leaves while Compute deletes the
+ * data. The Instance and its Domains stay until Compute is done: a deletion that failed can then be
+ * found, confirmed and repeated, and every step can run again.
  */
 export const deleteInstance = Effect.fn("deleteInstance")(function* (
   config: ComputeConfig,

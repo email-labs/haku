@@ -22,6 +22,7 @@ import {
   DomainIsPrimaryError,
   ForbiddenError,
   InstanceDomainsChangedError,
+  InstanceIsDeletingError,
   NotFoundError,
   ServerError,
   UnauthorizedError,
@@ -240,6 +241,25 @@ await test("an Instance deletion refused for its Domains rejects with InstanceDo
       (error: unknown) =>
         error instanceof InstanceDomainsChangedError && error instanceof ConflictError,
     );
+  } finally {
+    await api.close();
+  }
+});
+
+await test("a Domain refused by an Instance being deleted rejects with InstanceIsDeletingError", async () => {
+  const api = await answering(409, problem("instance-is-deleting", 409));
+  try {
+    const { domains } = managementClient(api.origin, "key");
+    for (const refused of [
+      () => domains.create({ params: { instanceId: instance }, payload: { name: "example.test" } }),
+      () => domains.checkRecords({ params: { domainId: DomainId.make() } }),
+    ]) {
+      await assert.rejects(
+        refused(),
+        (error: unknown) =>
+          error instanceof InstanceIsDeletingError && error instanceof ConflictError,
+      );
+    }
   } finally {
     await api.close();
   }

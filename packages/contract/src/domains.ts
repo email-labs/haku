@@ -12,7 +12,14 @@ import {
 
 import { Authorization } from "./authorization";
 import { listOf, listQuery } from "./lists";
-import { Conflict, NotFound, problemType, ServerError, Unavailable } from "./problems";
+import {
+  Conflict,
+  InstanceIsDeleting,
+  NotFound,
+  problemType,
+  ServerError,
+  Unavailable,
+} from "./problems";
 
 /** Whether a Domain is still pending ownership verification or admitted to mail routing. */
 export const domainStatus = Schema.Literals(["pending", "admitted"]);
@@ -114,10 +121,17 @@ export const domainsGroup = HttpApiGroup.make("domains")
       params: { instanceId: InstanceId.schema },
       payload: domainCreate,
       success: domain.pipe(HttpApiSchema.status(201)),
-      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+      error: [
+        HttpApiError.BadRequestProblem,
+        NotFound,
+        Conflict,
+        InstanceIsDeleting,
+        Unavailable,
+        ServerError,
+      ],
     }).annotate(
       OpenApi.Description,
-      "Adds a pending Domain to an Instance and runs its initial Required Record checks.",
+      "Adds a pending Domain to an Instance and runs its initial Required Record checks. Refused once the Instance's deletion has started.",
     ),
     HttpApiEndpoint.get("read", "/v1/domains/:domainId", {
       params: { domainId: DomainId.schema },
@@ -130,10 +144,17 @@ export const domainsGroup = HttpApiGroup.make("domains")
     HttpApiEndpoint.post("checkRecords", "/v1/domains/:domainId/record-checks", {
       params: { domainId: DomainId.schema },
       success: domain,
-      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+      error: [
+        HttpApiError.BadRequestProblem,
+        NotFound,
+        Conflict,
+        InstanceIsDeleting,
+        Unavailable,
+        ServerError,
+      ],
     }).annotate(
       OpenApi.Description,
-      "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain.",
+      "Runs Required Record checks for a Domain, saves the results, admits the Domain if its ownership TXT passes, and returns the updated Domain. Refused once the deletion of its Instance has started.",
     ),
     HttpApiEndpoint.delete("delete", "/v1/domains/:domainId", {
       params: { domainId: DomainId.schema },

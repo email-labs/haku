@@ -1,5 +1,5 @@
 /** A Domain's Required Records to publish, with their latest Record Checks. */
-import { ConflictError } from "@haku/sdk/errors";
+import { ConflictError, InstanceIsDeletingError } from "@haku/sdk/errors";
 import type { Domain, RequiredRecord } from "@haku/sdk/management";
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { CopyField } from "@haku/ui/components/copy-field";
@@ -165,18 +165,23 @@ function RecordItem({
   );
 }
 
+function reasonOf(error: Error) {
+  if (error instanceof InstanceIsDeletingError) {
+    return "This domain and those linked to it are being deleted. Finish deleting them in Settings.";
+  }
+  return error instanceof ConflictError ? (
+    "This domain is already in use on this server."
+  ) : (
+    <WhatToTry />
+  );
+}
+
 /** Says why the checks themselves did not run. */
 function ChecksFailed({ error }: { readonly error: Error }) {
   return (
     <Alert variant="destructive">
       <AlertTitle>The records could not be checked</AlertTitle>
-      <AlertDescription>
-        {error instanceof ConflictError ? (
-          "This domain is already in use on this server."
-        ) : (
-          <WhatToTry />
-        )}
-      </AlertDescription>
+      <AlertDescription>{reasonOf(error)}</AlertDescription>
     </Alert>
   );
 }

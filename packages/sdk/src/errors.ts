@@ -72,6 +72,11 @@ export class InstanceDomainsChangedError extends ConflictError {
   override readonly name = "InstanceDomainsChangedError";
 }
 
+/** The Instance's deletion has started, so its resources cannot be added or changed. */
+export class InstanceIsDeletingError extends ConflictError {
+  override readonly name = "InstanceIsDeletingError";
+}
+
 /** The request was refused because there were too many like it. Try again later. */
 export class TooManyRequestsError extends Error {
   override readonly name = "TooManyRequestsError";
@@ -100,6 +105,7 @@ export type ClientFailure = {
     | "DomainIsPrimary"
     | "DomainIsLast"
     | "InstanceDomainsChanged"
+    | "InstanceIsDeleting"
     | "TooManyRequests"
     | "Unavailable"
     | "TimeoutError"
@@ -149,6 +155,8 @@ function rejection(failure: ClientFailure): Error {
       return new InstanceDomainsChangedError(
         "The Instance's Domains are not the expected ones. Read them again before deleting it",
       );
+    case "InstanceIsDeleting":
+      return new InstanceIsDeletingError("The Instance is being deleted");
     case "TooManyRequests":
       return new TooManyRequestsError("There were too many requests. Try again later");
     case "Unavailable":
