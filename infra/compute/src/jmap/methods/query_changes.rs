@@ -183,15 +183,6 @@ fn calculate_changes(
     (removed, added)
 }
 
-/// Selects the type for the two queryChanges methods.
-pub(super) fn data_type(name: &str) -> DataType {
-    if name == "Email/queryChanges" {
-        DataType::Email
-    } else {
-        DataType::Mailbox
-    }
-}
-
 /// Membership or keyword updates can change the results of these filters.
 fn has_mutable_email_filter(filter: &Filter<EmailCondition>) -> bool {
     match filter {
