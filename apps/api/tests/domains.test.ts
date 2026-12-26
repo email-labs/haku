@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { DomainId, InstanceId, OrganizationId } from "@haku/id";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
@@ -123,9 +123,11 @@ const statusFor = (error: DomainCheckError): number => {
     case "InvalidDomainName":
       return 400;
     case "DomainNotFound":
+    case "InstanceNotFound":
       return 404;
     case "DomainAlreadyOwned":
     case "DomainTokenChanged":
+    case "InstanceDeletionStarted":
       return 409;
     case "ComputeUnavailable":
       return 503;
@@ -416,13 +418,36 @@ test("claim fails with DomainTokenChanged when the saved token changes across bo
   expect(statusFor(error)).toBe(409);
 });
 
+test("a missing Instance fails with InstanceNotFound without calling Compute", async () => {
+  const target = { instanceId: InstanceId.make(), domain: newDomain() };
+  for (const action of ["claim", "check"] as const) {
+    const error = await failDomains((service) => service[action](target));
+    expect(error._tag).toBe("InstanceNotFound");
+    expect(statusFor(error)).toBe(404);
+  }
+  expect(requests.filter(({ domain }) => domain === target.domain)).toEqual([]);
+});
+
 test("registry errors fail with DomainOperationFailed rather than DomainAlreadyOwned", async () => {
   const domain = newDomain();
-  const missingInstance = InstanceId.make();
-
-  const error = await failDomains((service) =>
-    service.claim({ instanceId: missingInstance, domain }),
+  const trigger = `refuse_${instance}`;
+  await query((db) =>
+    db.execute(
+      sql.raw(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`),
+    ),
   );
-  expect(error._tag).toBe("DomainOperationFailed");
-  expect(statusFor(error)).toBe(500);
+  try {
+    await query((db) =>
+      db.execute(
+        sql.raw(`CREATE TRIGGER ${trigger} BEFORE INSERT ON domain_claims FOR EACH ROW
+          WHEN (NEW.domain = '${domain}') EXECUTE FUNCTION ${trigger}()`),
+      ),
+    );
+    const error = await failDomains((service) => service.claim({ instanceId: instance, domain }));
+    expect(error._tag).toBe("DomainOperationFailed");
+    expect(statusFor(error)).toBe(500);
+  } finally {
+    await query((db) => db.execute(sql.raw(`DROP FUNCTION ${trigger}() CASCADE`)));
+  }
 });

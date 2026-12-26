@@ -11,6 +11,7 @@ import { runCommand } from "./command";
 import { askCompute } from "./compute";
 import { registryUrl, seedConfig, seedStorageSettings } from "./config";
 import { Registry, registryLayer } from "./database";
+import { InstanceDeletionStarted, readDeletion, refuseDeletion } from "./domains";
 import {
   deploymentSettings,
   domainClaims,
@@ -68,11 +69,10 @@ const registerDomain = Effect.fn("registerDomain")(function* (
     .transaction((transaction) =>
       Effect.gen(function* () {
         // Deleting the Instance takes this lock too, so it cannot miss a Domain being added.
-        const [existing] = yield* transaction
-          .select({ id: instances.id })
-          .from(instances)
-          .where(eq(instances.id, instanceId))
-          .for("no key update");
+        const [existing] = yield* readDeletion(transaction, instanceId).for("no key update");
+        if (existing !== undefined) {
+          yield* refuseDeletion(instanceId, existing);
+        }
         const domainId = yield* Effect.sync(DomainId.make);
         const token = yield* random.uuidV4();
         if (existing === undefined) {
@@ -121,7 +121,7 @@ const registerDomain = Effect.fn("registerDomain")(function* (
     )
     .pipe(
       Effect.mapError((cause) =>
-        cause instanceof DomainOwnedByAnotherInstance
+        cause instanceof DomainOwnedByAnotherInstance || cause instanceof InstanceDeletionStarted
           ? cause
           : new RegistryWriteFailed({
               message: "Could not write the seed instance and domain",

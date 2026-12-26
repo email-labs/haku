@@ -62,7 +62,7 @@ const newInstance = () => {
 const forgetDefaults = () =>
   api.runtime.runPromise(Registry.use((registry) => registry.delete(deploymentSettings)));
 
-async function seed(instanceId: InstanceId, ...flags: string[]) {
+async function runSeed(instanceId: InstanceId, ...flags: string[]) {
   const command = Bun.spawn([process.execPath, "src/seed.ts", ...flags], {
     cwd: `${import.meta.dir}/..`,
     env: {
@@ -81,8 +81,13 @@ async function seed(instanceId: InstanceId, ...flags: string[]) {
     new Response(command.stdout).text(),
     new Response(command.stderr).text(),
   ]);
-  expect(code, stdout + stderr).toBe(0);
-  return stdout + stderr;
+  return { code, output: stdout + stderr };
+}
+
+async function seed(instanceId: InstanceId, ...flags: string[]) {
+  const { code, output } = await runSeed(instanceId, ...flags);
+  expect(code, output).toBe(0);
+  return output;
 }
 
 const ownersOf = (instanceId: InstanceId): Promise<readonly { userId: UserId }[]> =>
@@ -153,4 +158,28 @@ test("one flag never makes the other default unlimited", async () => {
   const output = await seed(instanceId, "--limit", "5GiB");
   expect(output).toContain("needs both");
   expect(await savedDefaults()).toEqual([]);
+});
+
+test("the seed refuses an Instance that is being deleted and does not route its Domain again", async () => {
+  const instanceId = newInstance();
+  await seed(instanceId, "--limit", "10GiB", "--mail-account-default", "1GiB");
+  const deletion = await api.request(
+    {
+      path: `/v1/instances/${instanceId}?confirm=${instanceId.replace("_", "-")}.example.test`,
+      method: "DELETE",
+    },
+    api.administrator.fullKey,
+  );
+  // This API has no Compute to reach, so the deletion stops after it ended the routing.
+  expect(deletion.status).toBe(503);
+
+  const { code, output } = await runSeed(instanceId);
+  expect(code).toBe(1);
+  expect(output).toContain("The Instance is being deleted");
+  const routes = await api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry.select().from(domains).where(eq(domains.instanceId, instanceId)),
+    ),
+  );
+  expect(routes).toEqual([]);
 });

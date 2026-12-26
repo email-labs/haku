@@ -8,7 +8,7 @@ import {
 } from "@haku/contract/domains";
 import type { listQuery } from "@haku/contract/lists";
 import { managementApi } from "@haku/contract/management-api";
-import { Conflict, NotFound } from "@haku/contract/problems";
+import { Conflict, InstanceIsDeleting, NotFound } from "@haku/contract/problems";
 import { DomainId, InstanceId } from "@haku/id";
 import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { Context, Data, Effect, Layer, Schema } from "effect";
@@ -76,6 +76,18 @@ export class DomainNotFound extends Data.TaggedError("DomainNotFound")<{
   readonly message: string;
 }> {}
 
+/** The Instance does not exist, or its deletion finished during the operation. */
+export class InstanceNotFound extends Data.TaggedError("InstanceNotFound")<{
+  readonly instanceId: InstanceId;
+  readonly message: string;
+}> {}
+
+/** The Instance's deletion has started, so no Domain can be added, checked or admitted. */
+export class InstanceDeletionStarted extends Data.TaggedError("InstanceDeletionStarted")<{
+  readonly instanceId: InstanceId;
+  readonly message: string;
+}> {}
+
 /** A concurrent request saved another ownership token while Compute was checking records. */
 export class DomainTokenChanged extends Data.TaggedError("DomainTokenChanged")<{
   readonly instanceId: InstanceId;
@@ -105,6 +117,8 @@ export class DomainAlreadyAdded extends Data.TaggedError("DomainAlreadyAdded")<{
 /** Typed failures returned when adding a Domain. */
 export type DomainAddError =
   | DomainAlreadyOwned
+  | InstanceNotFound
+  | InstanceDeletionStarted
   | DomainTokenChanged
   | InvalidDomainName
   | ComputeUnavailable
@@ -267,6 +281,38 @@ export const domainStatus = sql<boolean>`exists (select 1 from ${domains} where 
   eq(domains.instanceId, domainClaims.instanceId),
 )})`.mapWith((admitted) => (admitted ? ("admitted" as const) : ("pending" as const)));
 
+type DeletionRow = Pick<typeof instances.$inferSelect, "deletionStartedAt">;
+
+/** Selects when an Instance's deletion started, for `refuseDeletion`. */
+export const readDeletion = (
+  registry: Pick<Context.Service.Shape<typeof Registry>, "select">,
+  instanceId: InstanceId,
+) =>
+  registry
+    .select({ deletionStartedAt: instances.deletionStartedAt })
+    .from(instances)
+    .where(eq(instances.id, instanceId));
+
+/**
+ * Fails with `InstanceDeletionStarted` when `readDeletion` found a deletion. The answer holds until
+ * the commit only when the row was read `for("no key update")`, the lock a deletion takes too.
+ */
+export const refuseDeletion = (instanceId: InstanceId, { deletionStartedAt }: DeletionRow) =>
+  deletionStartedAt === null
+    ? Effect.void
+    : Effect.fail(
+        new InstanceDeletionStarted({ instanceId, message: "The Instance is being deleted" }),
+      );
+
+/** Like `refuseDeletion`, and fails with `InstanceNotFound` when there is no Instance to read. */
+const requireNotDeleted = (
+  instanceId: InstanceId,
+  [instance]: readonly DeletionRow[],
+): Effect.Effect<void, InstanceNotFound | InstanceDeletionStarted> =>
+  instance === undefined
+    ? Effect.fail(new InstanceNotFound({ instanceId, message: "The Instance does not exist" }))
+    : refuseDeletion(instanceId, instance);
+
 const claimFilter = ({ domain, instanceId }: DomainTarget) =>
   and(eq(domainClaims.domain, domain), eq(domainClaims.instanceId, instanceId));
 
@@ -359,13 +405,13 @@ const makeDomains = (config: ComputeConfig) =>
       return yield* registry
         .transaction((transaction) =>
           Effect.gen(function* () {
+            // Deleting the Instance takes this lock too: it either sees this Domain and its route, or
+            // has started, or even finished, and refuses them here.
+            yield* requireNotDeleted(
+              target.instanceId,
+              yield* readDeletion(transaction, target.instanceId).for("no key update"),
+            );
             if (newClaim) {
-              // Deleting the Instance takes this lock too, so it cannot miss a Domain being added.
-              yield* transaction
-                .select({ id: instances.id })
-                .from(instances)
-                .where(eq(instances.id, target.instanceId))
-                .for("no key update");
               const domainId = yield* Effect.sync(DomainId.make);
               yield* transaction
                 .insert(domainClaims)
@@ -432,6 +478,8 @@ const makeDomains = (config: ComputeConfig) =>
         .pipe(
           Effect.mapError((cause) =>
             cause instanceof DomainAlreadyOwned ||
+            cause instanceof InstanceNotFound ||
+            cause instanceof InstanceDeletionStarted ||
             cause instanceof DomainTokenChanged ||
             cause instanceof DomainOperationFailed
               ? cause
@@ -440,7 +488,20 @@ const makeDomains = (config: ComputeConfig) =>
         );
     });
 
+    /** Refuses early, so that the answer is the same Conflict every time and Compute is not asked. */
+    const requireNotDeleting = Effect.fn("requireInstanceNotDeleting")(function* (
+      instanceId: InstanceId,
+    ) {
+      const found = yield* readDeletion(registry, instanceId).pipe(
+        Effect.mapError(
+          (cause) => new DomainOperationFailed({ message: "Could not read the Instance", cause }),
+        ),
+      );
+      yield* requireNotDeleted(instanceId, found);
+    });
+
     const addOnce = Effect.fn("addDomainOnce")(function* (target: DomainTarget) {
+      yield* requireNotDeleting(target.instanceId);
       const saved = yield* readClaim(target);
       if (saved !== undefined) {
         return yield* new DomainAlreadyAdded({
@@ -457,6 +518,7 @@ const makeDomains = (config: ComputeConfig) =>
       target: DomainTarget,
       admitIfOwned: boolean,
     ) {
+      yield* requireNotDeleting(target.instanceId);
       yield* readAdmission(registry, target);
       const saved = yield* readClaim(target);
       if (saved === undefined) {
@@ -767,6 +829,8 @@ export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (ha
         Effect.catchTags({
           DomainAlreadyAdded: ({ id }) => Effect.fail(domainAlreadyOnInstance(id)),
           DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
+          InstanceNotFound: () => Effect.fail(new NotFound()),
+          InstanceDeletionStarted: () => Effect.fail(new InstanceIsDeleting()),
           DomainTokenChanged: operationFailed,
           InvalidDomainName: (failure) => Effect.fail(invalidDomain(failure.message)),
           ComputeUnavailable: computeErrors.ComputeUnavailable,
@@ -790,6 +854,8 @@ export const domainHandlers = HttpApiBuilder.group(managementApi, "domains", (ha
         Effect.catchTags({
           DomainAlreadyOwned: () => Effect.fail(domainAlreadyAdmitted()),
           DomainNotFound: () => Effect.fail(new NotFound()),
+          InstanceNotFound: () => Effect.fail(new NotFound()),
+          InstanceDeletionStarted: () => Effect.fail(new InstanceIsDeleting()),
           DomainTokenChanged: operationFailed,
           InvalidDomainName: operationFailed,
           ComputeUnavailable: computeErrors.ComputeUnavailable,

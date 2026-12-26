@@ -50,6 +50,16 @@ export class Conflict extends HttpApiError.Problem<Conflict>()(
   },
 ) {}
 
+/** The Instance's deletion has started, so its resources cannot be added or changed. Repeat the deletion to finish it. */
+export class InstanceIsDeleting extends HttpApiError.Problem<InstanceIsDeleting>()(
+  "InstanceIsDeleting",
+  {
+    type: problemType("instance-is-deleting"),
+    status: 409,
+    title: "The Instance is being deleted",
+  },
+) {}
+
 /** The caller, or what it asked about, reached a limit on how often it may ask. */
 export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()("TooManyRequests", {
   type: problemType("too-many-requests"),

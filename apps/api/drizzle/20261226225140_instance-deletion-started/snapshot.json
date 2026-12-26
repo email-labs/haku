@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "ec6b0c01-fc8a-4288-a823-c54ed76802f5",
+  "prevIds": [
+    "d08ae030-4f67-46e8-9fad-1e5f6790afa8"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "instances",
+        "deletion_started_at"
+      ],
+      "writes": [
+        "s|col|public.instances.deletion_started_at",
+        "n|col|public.instances.deletion_started_at",
+        "e|col|public.instances.deletion_started_at"
+      ],
+      "reads": [
+        "n|tbl|public.instances",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "instances",
+        "name": "deletion_started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

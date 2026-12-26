@@ -290,6 +290,23 @@ test("a domain that could not be added stays typed, to try again", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("a deletion that did not finish is why its domains cannot be linked to or checked", async () => {
+  serve({
+    [`GET ${domainsPath}`]: () => list(domain),
+    [`POST ${domainsPath}`]: () => problem(409, "instance-is-deleting"),
+    [readDomain]: () => Response.json(domain),
+    [checkRecords]: () => problem(409, "instance-is-deleting"),
+  });
+  open(domainPath);
+  await screen.findByText(/^This domain and those linked to it are being deleted\./);
+  cleanup();
+
+  open(`/${organizationId}/${first.id}/domains`);
+  const { dialog } = await submitSecond("Link domain");
+  await within(dialog).findByText("The domains here are being deleted");
+  expect(within(dialog).queryByText(/already in use/)).toBeNull();
+});
+
 test("a domain whose page does not open is not added again", async () => {
   const add = vi.fn(() => {
     serve({ ...answers, ...secondAdded });
