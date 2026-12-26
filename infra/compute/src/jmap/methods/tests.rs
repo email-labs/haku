@@ -383,6 +383,45 @@ async fn mailbox_set_create_update_query_and_destroy_work_end_to_end() -> Result
 }
 
 #[tokio::test]
+async fn mailbox_rights_protect_only_inbox_and_match_between_set_and_get() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let account = fixture.account();
+    let responses = fixture
+        .request(json!([
+            ["Mailbox/set", {"accountId": account, "create": {"work": {"name": "Work"}}}, "s"],
+            ["Mailbox/get", {"accountId": account, "properties": ["role", "myRights"]}, "g"]
+        ]))
+        .await?;
+
+    let rights = |may_rename_and_delete: bool| {
+        json!({
+            "mayReadItems": true,
+            "mayAddItems": true,
+            "mayRemoveItems": true,
+            "maySetSeen": true,
+            "maySetKeywords": true,
+            "mayCreateChild": true,
+            "mayRename": may_rename_and_delete,
+            "mayDelete": may_rename_and_delete,
+            "maySubmit": true,
+        })
+    };
+    let created = &responses[0][1]["created"]["work"];
+    assert_eq!(created["myRights"], rights(true));
+    let mailboxes = responses[1][1]["list"].as_array().context("list")?;
+    assert_eq!(mailboxes.len(), 2);
+    let with_role = |role: Value| {
+        mailboxes
+            .iter()
+            .find(|mailbox| mailbox["role"] == role)
+            .context("a Mailbox with this role")
+    };
+    assert_eq!(with_role(json!("inbox"))?["myRights"], rights(false));
+    assert_eq!(with_role(Value::Null)?["myRights"], rights(true));
+    Ok(())
+}
+
+#[tokio::test]
 async fn recreating_a_mailbox_restores_its_subscription_unless_the_client_refuses_it() -> Result<()>
 {
     let fixture = Fixture::new().await?;

@@ -737,7 +737,6 @@ fn get_response(
 }
 
 fn mailbox_object(row: &MailboxRow) -> Value {
-    let is_inbox = row.role.as_deref() == Some("inbox");
     json!({
         "id": row.id,
         "name": row.name,
@@ -748,18 +747,24 @@ fn mailbox_object(row: &MailboxRow) -> Value {
         "unreadEmails": row.unread_emails,
         "totalThreads": row.total_threads,
         "unreadThreads": row.unread_threads,
-        "myRights": {
-            "mayReadItems": true,
-            "mayAddItems": true,
-            "mayRemoveItems": true,
-            "maySetSeen": true,
-            "maySetKeywords": true,
-            "mayCreateChild": true,
-            "mayRename": !is_inbox,
-            "mayDelete": !is_inbox,
-            "maySubmit": true,
-        },
+        "myRights": mailbox_rights(row.role.as_deref()),
         "isSubscribed": row.is_subscribed,
+    })
+}
+
+/// Returns the `myRights` of a Mailbox with this role (RFC 8621 section 2).
+fn mailbox_rights(role: Option<&str>) -> Value {
+    let is_inbox = role == Some("inbox");
+    json!({
+        "mayReadItems": true,
+        "mayAddItems": true,
+        "mayRemoveItems": true,
+        "maySetSeen": true,
+        "maySetKeywords": true,
+        "mayCreateChild": true,
+        "mayRename": !is_inbox,
+        "mayDelete": !is_inbox,
+        "maySubmit": true,
     })
 }
 
