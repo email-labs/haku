@@ -60,6 +60,10 @@ await test(
   async () => {
     const { users, billing, instance, mailAccountId } = clients();
     try {
+      await users.updateInstance({
+        params: { instanceId: instance },
+        payload: { mailAccountDefaultBytes: null },
+      });
       await billing.setPlanLimit(instance, "5000");
       assert.deepEqual(await users.readInstance({ params: { instanceId: instance } }), {
         limitBytes: "5000",

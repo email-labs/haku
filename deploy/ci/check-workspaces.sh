@@ -84,6 +84,8 @@ run_check() {
   if [ "$script" = test ] && jq -e '.scripts.test | startswith("vitest")' "$dir/package.json" >/dev/null; then
     args=(--pool=threads --maxWorkers=2 --testTimeout=15000)
   fi
+  # Give loopback prerender fetches headroom past Node's 250ms Happy Eyeballs timeout under load.
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--network-family-autoselection-attempt-timeout=2000"
   cd "$dir"
   bun run "$script" "${args[@]}"
 }
