@@ -69,6 +69,9 @@ services:
     stop_grace_period: 1s
     environment:
       SSL_CERT_FILE: /test-trust/ca.pem
+      # A refresh would undo the catalog age that 01-sending-core sets. Still below the 120 seconds
+      # after which `haku sending` calls the catalog stale.
+      HAKU_WORKER_CATALOG_REFRESH_SECONDS: 100
     volumes:
       - ${HAKU_SMTP_FIXTURES:?set HAKU_SMTP_FIXTURES}/ca.pem:/test-trust/ca.pem:ro
     depends_on:
