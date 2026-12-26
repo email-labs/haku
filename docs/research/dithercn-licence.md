@@ -1,6 +1,6 @@
 # dithercn licence and use in AGPL-3.0 Haku
 
-> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [roadmap](../roadmap.md).
+> Point-in-time evidence, not a decision. What Haku decided is in the [ADRs](../adr/), the [architecture](../architecture.md) and the [stack](../stack.md); what is still open is in the [issues](https://github.com/email-labs/haku/issues) and [milestones](https://github.com/email-labs/haku/milestones).
 
 Research date: 2026-12-09. Question: under what licence is dithercn published, can Haku (AGPL-3.0-only) copy and ship its registry code in `packages/ui`, and what notice obligations follow. This is a reading of the licence texts, not legal advice.
 

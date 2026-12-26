@@ -249,8 +249,15 @@ pub const DELIVER_MESSAGE_PATH: &str = "/internal/messages";
 /// The header naming a delivery's recipients, separated by commas.
 ///
 /// Each recipient is written `<instance id>:<address>`, so Compute stores the message without
-/// reading the platform registry. Dot-atom addresses, the only form Compute accepts, contain
-/// neither a comma nor a colon.
+/// reading the platform registry. The storage limits Edge observed, in bytes, follow the
+/// instance ID after semicolons:
+///
+/// - `<instance id>;<mail account limit>:<address>` when only the mail account has a limit.
+/// - `<instance id>;<mail account limit>;<instance limit>:<address>` when the instance has one.
+///   The mail account limit is left empty when there is none, as in
+///   `<instance id>;;<instance limit>:<address>`.
+///
+/// Dot-atom addresses, the only form Compute accepts, contain neither a comma nor a colon.
 pub const RECIPIENTS_HEADER: &str = "haku-recipients";
 
 /// The header carrying the SMTP client's IP address.
