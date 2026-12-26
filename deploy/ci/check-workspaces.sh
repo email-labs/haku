@@ -4,10 +4,28 @@
 # the package has. A new workspace is checked without editing this file or a workflow.
 #
 # Each check prints its output in one piece when it ends, and HAKU_CI_CHECK_JOBS
-# (default: one per CPU) bounds how many run at once.
+# (default: one per CPU) bounds how many run at once. `--list` only prints the workspaces' directories.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+
+list_workspaces() {
+  local patterns pattern dir
+  patterns=$(jq -er '.workspaces[]' package.json) || return 1
+  while IFS= read -r pattern; do
+    # Unquoted, because a workspace entry can be a glob.
+    for dir in $pattern; do
+      if [ -f "$dir/package.json" ]; then
+        echo "$dir"
+      fi
+    done
+  done <<<"$patterns"
+}
+
+if [ "${1:-}" = "--list" ]; then
+  list_workspaces
+  exit
+fi
 
 JOBS=${HAKU_CI_CHECK_JOBS:-$(nproc)}
 REQUIRED=(format:check lint typecheck test)
@@ -89,15 +107,10 @@ finish_one() {
   fi
 }
 
-patterns=$(jq -er '.workspaces[]' package.json)
-while IFS= read -r pattern; do
-  # Unquoted, because a workspace entry can be a glob.
-  for dir in $pattern; do
-    if [ -f "$dir/package.json" ]; then
-      queue_workspace "$dir"
-    fi
-  done
-done <<<"$patterns"
+workspaces=$(list_workspaces)
+while IFS= read -r dir; do
+  queue_workspace "$dir"
+done <<<"$workspaces"
 
 for entry in "${slow[@]}" "${fast[@]}"; do
   read -r dir name script <<<"$entry"
