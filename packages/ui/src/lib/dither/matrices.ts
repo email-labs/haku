@@ -1,32 +1,17 @@
 // Derived from dithercn (MIT). See THIRD_PARTY_NOTICES.md.
-import { BLUE_NOISE_64_BASE64 } from "@haku/ui/lib/dither/blue-noise";
-
 /**
- * Threshold maps for ordered dithering. A cell is inked when the tone at
+ * The threshold map for ordered dithering. A cell is inked when the tone at
  * that cell is above its threshold, so a tone of 0.25 inks a quarter of the
  * cells. Thresholds sit halfway between steps, `(rank + 0.5) / cells`, so no
  * tone ever lands exactly on one.
  */
 
-export type DitherMatrix = "bayer2" | "bayer4" | "bayer8" | "blue-noise";
-
-export interface ThresholdMap {
+interface ThresholdMap {
   /** Width and height in cells. The map tiles in both directions. */
   readonly size: number;
   /** Row-major thresholds in (0, 1). */
   readonly thresholds: Float32Array;
-  /** Row-major ranks, 0 to `size * size - 1` (0 to 255 for blue noise). */
-  readonly ranks: Uint8Array;
-  /** Distinct thresholds, so `levels` tones fill it from paper to ink. */
-  readonly steps: number;
 }
-
-const fromRanks = (size: number, ranks: Uint8Array, steps: number) => ({
-  ranks,
-  size,
-  steps,
-  thresholds: Float32Array.from(ranks, (rank) => (rank + 0.5) / steps),
-});
 
 // Bayer ranks: interleave the bits of (x xor y) and y, least significant
 // first, so each 2x2 block of the previous size splits into four.
@@ -46,35 +31,8 @@ const bayerRanks = (size: number): Uint8Array => {
   return ranks;
 };
 
-const decodeBase64 = (value: string): Uint8Array => {
-  const binary = atob(value);
-  return Uint8Array.from(binary, (char) => char.codePointAt(0) ?? 0);
-};
-
-export const BAYER_2: ThresholdMap = fromRanks(2, bayerRanks(2), 4);
-export const BAYER_4: ThresholdMap = fromRanks(4, bayerRanks(4), 16);
-export const BAYER_8: ThresholdMap = fromRanks(8, bayerRanks(8), 64);
-
-/** 64x64 void-and-cluster blue noise, 256 levels of 16 cells each. */
-export const BLUE_NOISE_64: ThresholdMap = fromRanks(64, decodeBase64(BLUE_NOISE_64_BASE64), 256);
-
-export const getThresholdMap = (matrix: DitherMatrix): ThresholdMap => {
-  switch (matrix) {
-    case "bayer2": {
-      return BAYER_2;
-    }
-    case "bayer4": {
-      return BAYER_4;
-    }
-    case "bayer8": {
-      return BAYER_8;
-    }
-    case "blue-noise": {
-      return BLUE_NOISE_64;
-    }
-    default: {
-      const exhaustive: never = matrix;
-      return exhaustive;
-    }
-  }
+/** The 4x4 Bayer matrix, 16 levels of one cell each. */
+export const BAYER_4: ThresholdMap = {
+  size: 4,
+  thresholds: Float32Array.from(bayerRanks(4), (rank) => (rank + 0.5) / 16),
 };

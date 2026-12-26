@@ -220,7 +220,6 @@
     --dither-color-orange: oklch(0.64 0.17 52);
     --dither-color-red: oklch(0.55 0.21 27);
     --dither-color-grey: oklch(0.55 0 0);
-    --dither-bloom: 0.6;
   }
   .dark {
     --dither-ink: var(--primary);
@@ -233,7 +232,6 @@
     --dither-color-orange: oklch(0.79 0.15 62);
     --dither-color-red: oklch(0.68 0.2 25);
     --dither-color-grey: oklch(0.66 0 0);
-    --dither-bloom: 1;
   }
 }
 

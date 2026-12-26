@@ -1,16 +1,14 @@
 // Derived from dithercn (MIT). See THIRD_PARTY_NOTICES.md.
 import type { CSSProperties } from "react";
 
-import { getThresholdMap } from "@haku/ui/lib/dither/matrices";
-import type { DitherMatrix } from "@haku/ui/lib/dither/matrices";
+import { BAYER_4 } from "@haku/ui/lib/dither/matrices";
 import { ditherMask } from "@haku/ui/lib/dither/pattern";
 import { cssColor } from "@haku/ui/lib/dither/tokens";
 import type { DitherColor, DitherColorName } from "@haku/ui/lib/dither/tokens";
 
 /**
- * The style kit: fill variants, bloom and the default series palette.
- * Everything here is pure and server-safe. The SVG pieces that use it
- * (`FillPattern`) live in `fill.tsx`.
+ * The style kit: fill variants and the default series palette.
+ * Everything here is pure and server-safe.
  */
 
 /**
@@ -20,15 +18,10 @@ import type { DitherColor, DitherColorName } from "@haku/ui/lib/dither/tokens";
  * `hatched`: diagonal lines one cell wide.
  * `solid`: flat colour.
  */
-export const FILL_VARIANTS = ["gradient", "dotted", "hatched", "solid"] as const;
-export type FillVariant = (typeof FILL_VARIANTS)[number];
+export type FillVariant = "gradient" | "dotted" | "hatched" | "solid";
 
 /** The side of a shape where a gradient fill is densest. */
-export type FillEdge = "top" | "bottom" | "left" | "right";
-
-/** A soft glow in the fill's colour behind it. */
-export const BLOOMS = ["off", "low", "high"] as const;
-export type Bloom = (typeof BLOOMS)[number];
+type FillEdge = "top" | "bottom" | "left" | "right";
 
 /**
  * Series colours in order: distinct hues, so two or more series never
@@ -68,7 +61,7 @@ const cellsPath = (width: number, height: number, inked: (x: number, y: number) 
 };
 
 /** One tile of a texture: its side in cells and the inked cells as a path. */
-export interface FillTile {
+interface FillTile {
   size: number;
   path: string;
 }
@@ -86,25 +79,21 @@ const HATCHED: FillTile = {
 };
 
 /** The repeating tile of a textured variant. */
-export const fillTile = (variant: "dotted" | "hatched"): FillTile =>
+const fillTile = (variant: "dotted" | "hatched"): FillTile =>
   variant === "dotted" ? DOTTED : HATCHED;
 
-export interface RampOptions {
+interface RampOptions {
   /** Side where the ramp is densest. */
   edge: FillEdge;
   /** Length of the fade in cells. */
   length: number;
-  /** Total length of the tile in cells, at least `length`. Past the fade it holds `to`. */
-  extent?: number;
   /** Coverage at the edge, 0 to 1. */
   from: number;
   /** Coverage at the far end of the fade, 0 to 1. */
   to: number;
-  /** Threshold matrix. Default `bayer4`. */
-  matrix?: DitherMatrix;
 }
 
-export interface RampTile {
+interface RampTile {
   /** Tile width in cells. */
   width: number;
   /** Tile height in cells. */
@@ -118,24 +107,17 @@ const rampCache = new Map<string, RampTile>();
  * A dithered ramp: coverage falls linearly from `from` at `edge` to `to`
  * over `length` cells, then holds. The tile is one matrix wide across the
  * ramp, and its length is rounded up to whole matrices so it lines up with
- * a plain dither of the same matrix.
+ * a plain dither.
  */
-export const ditherRamp = ({
-  edge,
-  length,
-  extent = length,
-  from,
-  to,
-  matrix = "bayer4",
-}: RampOptions): RampTile => {
-  const key = `${edge}:${length}:${extent}:${from}:${to}:${matrix}`;
+const ditherRamp = ({ edge, length, from, to }: RampOptions): RampTile => {
+  const key = `${edge}:${length}:${from}:${to}`;
   const cached = rampCache.get(key);
   if (cached !== undefined) {
     return cached;
   }
-  const { size, thresholds } = getThresholdMap(matrix);
+  const { size, thresholds } = BAYER_4;
   const fade = Math.max(1, Math.round(length));
-  const along = Math.ceil(Math.max(fade, extent) / size) * size;
+  const along = Math.ceil(Math.max(fade, length) / size) * size;
   const vertical = edge === "top" || edge === "bottom";
   const width = vertical ? size : along;
   const height = vertical ? along : size;
@@ -168,7 +150,7 @@ const EDGE_POSITION = {
   top: "left top",
 } as const satisfies Record<FillEdge, string>;
 
-export interface FillStyleOptions {
+interface FillStyleOptions {
   /** Colour, a palette name or any CSS colour. Default `ink`. */
   color?: DitherColor;
   /** Cell size: CSS pixels or any CSS length. Default `var(--dither-cell)`. */
@@ -181,8 +163,6 @@ export interface FillStyleOptions {
   from?: number;
   /** Gradient only: coverage past the fade. Default 0.0625 (one cell in 16). */
   to?: number;
-  /** Gradient only: threshold matrix. Default `bayer4`. */
-  matrix?: DitherMatrix;
 }
 
 const times = (cell: number | string, count: number) =>
@@ -206,7 +186,6 @@ export const fillStyle = (
     length = 24,
     from = 1,
     to = 0.0625,
-    matrix = "bayer4",
   }: FillStyleOptions = {},
 ): CSSProperties => {
   const backgroundColor = cssColor(color);
@@ -227,9 +206,9 @@ export const fillStyle = (
   }
   // A ramp along the edge, unioned with the plain floor level. Bayer sets
   // nest, so the union is exact where both are anchored to the same edge.
-  const ramp = ditherRamp({ edge, from, length, matrix, to });
-  const { size } = getThresholdMap(matrix);
-  const image = `${svgUrl(ramp.width, ramp.height, ramp.path)}, ${ditherMask(to, { matrix })}`;
+  const ramp = ditherRamp({ edge, from, length, to });
+  const { size } = BAYER_4;
+  const image = `${svgUrl(ramp.width, ramp.height, ramp.path)}, ${ditherMask(to)}`;
   const size2 = `${times(cell, ramp.width)} ${times(cell, ramp.height)}, ${times(cell, size)}`;
   const repeat = `${edge === "top" || edge === "bottom" ? "repeat-x" : "repeat-y"}, repeat`;
   const position = `${EDGE_POSITION[edge]}, ${EDGE_POSITION[edge]}`;
@@ -244,24 +223,4 @@ export const fillStyle = (
     maskRepeat: repeat,
     maskSize: size2,
   };
-};
-
-/** Blur radius and strength of each bloom level. */
-export const BLOOM_LEVELS = {
-  high: { blur: 18, strength: 0.55 },
-  low: { blur: 10, strength: 0.3 },
-} as const satisfies Record<Exclude<Bloom, "off">, { blur: number; strength: number }>;
-
-/**
- * A CSS `filter` that glows around an element in `color`, for DOM pieces
- * (buttons, bars) where a copy of the fill is not handy. `undefined` when off.
- */
-export const bloomFilter = (color: DitherColor, bloom: Bloom): string | undefined => {
-  if (bloom === "off") {
-    return undefined;
-  }
-  const { blur, strength } = BLOOM_LEVELS[bloom];
-  const tint = (share: number) =>
-    `color-mix(in oklab, ${cssColor(color)} calc(var(--dither-bloom, 1) * ${Math.round(share * 100)}%), transparent)`;
-  return `drop-shadow(0 0 ${Math.round(blur / 3)}px ${tint(strength * 1.4)}) drop-shadow(0 0 ${blur}px ${tint(strength)})`;
 };
