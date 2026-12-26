@@ -40,6 +40,7 @@ haku-jobs = { path = "crates/jobs" }
 haku-protocol = { path = "crates/protocol" }
 haku-storage = { path = "crates/storage" }
 haku-telemetry = { path = "crates/telemetry" }
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
 hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
 # The IMAP libraries are pinned exactly: their behavior is Haku's protocol behavior.
 hmac = "0.13"
