@@ -246,13 +246,18 @@ await test("an Instance deletion refused for its Domains rejects with InstanceDo
   }
 });
 
-await test("a Domain refused by an Instance being deleted rejects with InstanceIsDeletingError", async () => {
+await test("a Domain or Mail Account refused by an Instance being deleted rejects with InstanceIsDeletingError", async () => {
   const api = await answering(409, problem("instance-is-deleting", 409));
   try {
-    const { domains } = managementClient(api.origin, "key");
+    const { domains, mailAccounts } = managementClient(api.origin, "key");
     for (const refused of [
       () => domains.create({ params: { instanceId: instance }, payload: { name: "example.test" } }),
       () => domains.checkRecords({ params: { domainId: DomainId.make() } }),
+      () =>
+        mailAccounts.create({
+          params: { instanceId: instance },
+          payload: { address: "alex@example.test" },
+        }),
     ]) {
       await assert.rejects(
         refused(),

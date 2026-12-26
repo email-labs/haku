@@ -82,7 +82,10 @@ export class InstanceNotFound extends Data.TaggedError("InstanceNotFound")<{
   readonly message: string;
 }> {}
 
-/** The Instance's deletion has started, so no Domain can be added, checked or admitted. */
+/**
+ * The Instance's deletion has started, so no Domain can be added, checked or admitted, and no Mail
+ * Account created.
+ */
 export class InstanceDeletionStarted extends Data.TaggedError("InstanceDeletionStarted")<{
   readonly instanceId: InstanceId;
   readonly message: string;
@@ -305,7 +308,7 @@ export const refuseDeletion = (instanceId: InstanceId, { deletionStartedAt }: De
       );
 
 /** Like `refuseDeletion`, and fails with `InstanceNotFound` when there is no Instance to read. */
-const requireNotDeleted = (
+export const requireNotDeleted = (
   instanceId: InstanceId,
   [instance]: readonly DeletionRow[],
 ): Effect.Effect<void, InstanceNotFound | InstanceDeletionStarted> =>

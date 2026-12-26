@@ -1,7 +1,7 @@
 /** Creating a Mail Account: the form that asks for its address and its limit. */
 import { mailAccountAddress } from "@haku/contract/mail-accounts";
 import type { InstanceId } from "@haku/id";
-import { BadRequestError, ConflictError } from "@haku/sdk/errors";
+import { BadRequestError, ConflictError, InstanceIsDeletingError } from "@haku/sdk/errors";
 import type { Domain, MailAccount } from "@haku/sdk/management";
 import { Alert, AlertDescription, AlertTitle } from "@haku/ui/components/alert";
 import { Button } from "@haku/ui/components/button";
@@ -78,7 +78,7 @@ function mistakeBehind(
   if (error instanceof BadRequestError) {
     return invalid;
   }
-  if (!(error instanceof ConflictError)) {
+  if (!(error instanceof ConflictError) || error instanceof InstanceIsDeletingError) {
     return undefined;
   }
   // Only a taken address names what already has it. The other conflict is about the Domain.
@@ -285,6 +285,16 @@ function Failure({ error, address }: { readonly error: Error; readonly address: 
         <AlertDescription>
           Nothing was sent, because your browser is offline. What you typed is still here. Try again
           once you are connected.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  if (error instanceof InstanceIsDeletingError) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>The domains here are being deleted</AlertTitle>
+        <AlertDescription>
+          No mail account can be created on them. Finish deleting them in Settings.
         </AlertDescription>
       </Alert>
     );

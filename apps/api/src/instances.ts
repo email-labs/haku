@@ -329,9 +329,9 @@ const stopRouting = Effect.fn("stopRouting")(function* (
 /**
  * Deletes an Instance with its Domains, Mail Accounts and mail, if `confirm` names its Primary
  * Domain and `expectedDomainIds`, when given, are all its Domains. Routing stops first, and no Domain
- * can be added or admitted from then on, so no mail arrives or leaves while Compute deletes the
- * data. The Instance and its Domains stay until Compute is done: a deletion that failed can then be
- * found, confirmed and repeated, and every step can run again.
+ * can be added or admitted and no Mail Account created from then on, so no mail arrives or leaves
+ * while Compute deletes the data. The Instance and its Domains stay until Compute is done: a
+ * deletion that failed can then be found, confirmed and repeated, and every step can run again.
  */
 export const deleteInstance = Effect.fn("deleteInstance")(function* (
   config: ComputeConfig,

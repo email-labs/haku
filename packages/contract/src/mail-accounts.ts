@@ -12,7 +12,7 @@ import {
 
 import { Authorization } from "./authorization";
 import { listOf, listQuery } from "./lists";
-import { Conflict, NotFound, ServerError, Unavailable } from "./problems";
+import { Conflict, InstanceIsDeleting, NotFound, ServerError, Unavailable } from "./problems";
 import { limitBytes, mailAccountStorageQuota } from "./storage-quotas";
 
 const label = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
@@ -85,10 +85,17 @@ export const mailAccountsGroup = HttpApiGroup.make("mailAccounts")
       params: { instanceId: InstanceId.schema },
       payload: mailAccountCreate,
       success: mailAccountCreated.pipe(HttpApiSchema.status(201)),
-      error: [HttpApiError.BadRequestProblem, NotFound, Conflict, Unavailable, ServerError],
+      error: [
+        HttpApiError.BadRequestProblem,
+        NotFound,
+        Conflict,
+        InstanceIsDeleting,
+        Unavailable,
+        ServerError,
+      ],
     }).annotate(
       OpenApi.Description,
-      "Creates a Mail Account on an admitted Domain of the Instance and returns its generated password once.",
+      "Creates a Mail Account on an admitted Domain of the Instance and returns its generated password once. Refused once the Instance's deletion has started.",
     ),
     HttpApiEndpoint.get("read", "/v1/mail-accounts/:mailAccountId", {
       params: { mailAccountId: MailAccountId.schema },
