@@ -61,7 +61,7 @@ Dependabot cannot follow these conventions, so the `conventions` workflow does n
 
 ## Checks
 
-CI runs on every pull request. Besides the conventions in this document, it runs these checks as each workspace is added:
+CI runs on every pull request, and on `main` to fill the caches that pull requests start from. Besides the conventions in this document, it runs these checks as each workspace is added:
 
 - `rustfmt`, Clippy, Cargo tests and native builds of Edge and Compute.
 - The `wasm32-unknown-unknown` build of `crates/core`, `crates/protocol`, and `crates/id` without its default `generate` feature.
@@ -74,9 +74,9 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 
 The workflows take each tool version from the file that owns it: Rust from [`rust-toolchain.toml`](rust-toolchain.toml), Bun from `packageManager` in the root [`package.json`](package.json), and the JMAP suite from [`jmap-test-suite.commit`](deploy/docker/jmap-test-suite.commit). They share their tool setup and caches through the actions in [`.github/actions`](.github/actions), whose cache keys come from [`deploy/ci/cache-key.sh`](deploy/ci/cache-key.sh). When a build starts to read a new file, add the file there.
 
-A failing check blocks the merge. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
+A failing check blocks the merge. In the [CI workflow](.github/workflows/ci.yml), the `ci-ok` job passes only when every other job has, so it is the one check of that workflow to require. A new job there is added to the `needs` of `ci-ok`. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
 
-The [Rust workflow](.github/workflows/rust.yml) contains the commands to run the Rust checks locally, including the pinned `cargo-deny` installation command. [`deny.toml`](deny.toml) holds the workspace policy and [`deny-portable.toml`](deny-portable.toml) holds the portable dependency bans.
+The [CI workflow](.github/workflows/ci.yml) contains the commands to run the Rust checks locally, including the pinned `cargo-deny` installation command. [`deny.toml`](deny.toml) holds the workspace policy and [`deny-portable.toml`](deny-portable.toml) holds the portable dependency bans.
 
 ## Issues
 

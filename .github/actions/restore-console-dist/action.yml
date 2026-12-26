@@ -1,7 +1,7 @@
 name: Restore the Console bundle
 description: >-
-  Restores the Console's client build that the Registry workflow made from the same inputs. To save
-  the bundle, pass `path` and `key` to actions/cache/save.
+  Restores the Console's client build that the `ts-checks` job of ci.yml made from the same inputs. To
+  save the bundle, pass `path` and `key` to actions/cache/save.
 
 outputs:
   cache-hit:
