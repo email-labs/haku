@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@haku/id": "workspace:*",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
