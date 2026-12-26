@@ -104,6 +104,21 @@ test("a Domain that is no longer verified is marked beside the choice", async ()
   expect(form.getByRole("combobox", { name: "Domain" }).getAttribute("aria-invalid")).toBe("true");
 });
 
+test("a deletion that did not finish is why no Mail Account can be created", async () => {
+  serve({
+    [listDomains]: () => list([domain]),
+    [listMailAccounts]: () => list([]),
+    [createMailAccount]: () => problem(409, "instance-is-deleting"),
+  });
+  open(page);
+  const { form, field } = await submit("alex");
+  await form.findByText("The domains here are being deleted");
+  expect(form.queryByText(/not verified any more|already exists/)).toBeNull();
+  expect(field.value).toBe("alex");
+  expect(field.getAttribute("aria-invalid")).toBe("false");
+  expect(form.getByRole("combobox", { name: "Domain" }).getAttribute("aria-invalid")).toBe("false");
+});
+
 test("the generated password is shown once and never enters a cache", async () => {
   const held: string[] = [];
   const password = "generated-password-for-this-test";

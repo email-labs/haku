@@ -9,7 +9,8 @@ import {
   mailAccountPasswordReset as mailAccountPasswordResetSchema,
 } from "@haku/contract/mail-accounts";
 import { DomainId, InstanceId, MailAccountId, OrganizationId } from "@haku/id";
-import { Schema } from "effect";
+import { sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
 
 import { Registry } from "../src/database";
 import { deploymentSettings } from "../src/schema";
@@ -48,6 +49,8 @@ const BatchUsageRequest = Schema.Struct({
   addresses: Schema.Array(Schema.String),
 });
 
+const DeleteInstanceRequest = Schema.Struct({ instance_id: InstanceId.schema });
+
 type StoredComputeAccount = {
   readonly id: MailAccountId;
   password: string;
@@ -63,12 +66,17 @@ let failNextUsage = false;
 let batchUsageCalls = 0;
 /** How the next removal fails: before Compute removes anything, or with its answer lost after. */
 let failNextRemoval: "before" | "after" | undefined;
-const beforeProvisionReply = new Map<string, () => Promise<void>>();
+/** Runs before Compute stores the account. The status it returns, if any, refuses it instead. */
+const beforeProvisionReply = new Map<string, () => Promise<number | void>>();
 /** Delays Compute's answer after it stored or refused the account, to order overlapping creates. */
 const afterProvision = new Map<
   string,
   (outcome: { readonly created: boolean; readonly replaced: boolean }) => Promise<void>
 >();
+/** Addresses of the accounts Compute was asked to create, in order. */
+const provisionedAddresses: string[] = [];
+/** Runs while Compute deletes an Instance's data. The status it returns, if any, fails that. */
+const duringInstanceDeletion = new Map<InstanceId, () => Promise<number | void>>();
 
 const compute = startCompute({
   "/internal/check-records": (request) =>
@@ -81,7 +89,9 @@ const compute = startCompute({
       return answer(503);
     }
     const body = Schema.decodeUnknownSync(CreateComputeRequest)(request);
-    await beforeProvisionReply.get(body.address)?.();
+    provisionedAddresses.push(body.address);
+    const refusal = await beforeProvisionReply.get(body.address)?.();
+    if (refusal !== undefined) return answer(refusal);
     const key = computeAccountKey(body.instance_id, body.address);
     const existing = computeAccounts.get(key);
     if (existing !== undefined) {
@@ -118,6 +128,15 @@ const compute = startCompute({
       computeAccounts.delete(key);
     }
     return answer(failure === "after" ? 503 : 204);
+  },
+  "/internal/instances/delete": async (request) => {
+    const { instance_id: instanceId } = Schema.decodeUnknownSync(DeleteInstanceRequest)(request);
+    const failure = await duringInstanceDeletion.get(instanceId)?.();
+    if (failure !== undefined) return answer(failure);
+    for (const key of computeAccounts.keys()) {
+      if (key.startsWith(computeAccountKey(instanceId, ""))) computeAccounts.delete(key);
+    }
+    return answer(204);
   },
   "/internal/storage-usage": (request) => {
     if (failNextUsage) {
@@ -754,6 +773,159 @@ test("a Mail Account is not created on a Domain deleted while Compute provisions
     beforeProvisionReply.delete(address);
   }
   expect((await listMailAccounts(owner, instance.id)).data).toEqual([]);
+});
+
+const deleteInstance = (owner: TestUser, { id, primaryDomain }: typeof instanceSchema.Type) =>
+  api.request(
+    { path: `/v1/instances/${id}?confirm=${primaryDomain.name}`, method: "DELETE" },
+    owner.session,
+  );
+
+test("an Instance being deleted refuses new Mail Accounts, without asking Compute", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const existing = await createMailAccountFor(owner, instance.id, {
+    address: `existing@${domain.name}`,
+  });
+  const refusesMailAccounts = async () => {
+    const asked = provisionedAddresses.length;
+    // Neither an address that is taken nor a Domain that is not admitted is the reason any more.
+    for (const address of [`new@${domain.name}`, existing.address, `new@${newDomain()}`]) {
+      await expectProblem(
+        await requestMailAccount(owner, instance.id, address),
+        409,
+        "instance-is-deleting",
+      );
+    }
+    expect(provisionedAddresses).toHaveLength(asked);
+  };
+
+  duringInstanceDeletion.set(instance.id, async () => {
+    await refusesMailAccounts();
+    return 503;
+  });
+  await expectProblem(await deleteInstance(owner, instance), 503, "unavailable");
+  await refusesMailAccounts();
+
+  // Repeating the deletion does not lift the refusal while Compute works on it.
+  duringInstanceDeletion.set(instance.id, refusesMailAccounts);
+  expect((await deleteInstance(owner, instance)).status).toBe(204);
+
+  const other = await createInstanceWithAdmittedDomain(owner, organizationId, domain.name);
+  await createMailAccountFor(owner, other.instance.id, { address: `new@${domain.name}` });
+});
+
+// A deletion makes Compute refuse an account with 404 once its Domain does not route any more, and
+// with 500 when the Instance's data went after Compute had looked the route up.
+for (const refusal of [undefined, 404, 500]) {
+  const reply = refusal === undefined ? "stores it" : `answers ${refusal}`;
+
+  test(`a Mail Account is refused when the deletion starts before Compute ${reply}`, async () => {
+    const owner = await api.createUser();
+    const organizationId = await api.createOrganization(owner);
+    const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+    const address = `alice@${domain.name}`;
+    duringInstanceDeletion.set(instance.id, () => Promise.resolve(503));
+    beforeProvisionReply.set(address, async () => {
+      await expectProblem(await deleteInstance(owner, instance), 503, "unavailable");
+      return refusal;
+    });
+
+    await expectProblem(
+      await requestMailAccount(owner, instance.id, address),
+      409,
+      "instance-is-deleting",
+    );
+    expect((await listMailAccounts(owner, instance.id)).data).toEqual([]);
+
+    duringInstanceDeletion.delete(instance.id);
+    expect((await deleteInstance(owner, instance)).status).toBe(204);
+  });
+
+  test(`a Mail Account is not found when the deletion finishes before Compute ${reply}`, async () => {
+    const owner = await api.createUser();
+    const organizationId = await api.createOrganization(owner);
+    const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+    const address = `alice@${domain.name}`;
+    beforeProvisionReply.set(address, async () => {
+      expect((await deleteInstance(owner, instance)).status).toBe(204);
+      return refusal;
+    });
+
+    await expectProblem(await requestMailAccount(owner, instance.id, address), 404, "not-found");
+  });
+}
+
+test("a deletion that finishes while a password is replaced waits, and the Mail Account is refused", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+  const address = `alice@${domain.name}`;
+  // From a create that failed halfway, so that the address is reserved while Compute is asked again.
+  computeAccounts.set(computeAccountKey(instance.id, address), {
+    id: MailAccountId.make(),
+    password: "unseen",
+    usageBytes: "0",
+  });
+  const deletions: Promise<Response>[] = [];
+  afterProvision.set(address, async ({ replaced }) => {
+    if (!replaced) return;
+    const deletion = deleteInstance(owner, instance);
+    deletions.push(deletion);
+    // One that did not wait would have answered by itself.
+    await Promise.race([registryLockWaits(api, 1), deletion]);
+  });
+
+  await expectProblem(
+    await requestMailAccount(owner, instance.id, address),
+    409,
+    "instance-is-deleting",
+  );
+  expect((await Promise.all(deletions)).map(({ status }) => status)).toEqual([204]);
+});
+
+test("a deletion waits for a Mail Account that is being saved, and then deletes it", async () => {
+  const owner = await api.createUser();
+  const organizationId = await api.createOrganization(owner);
+  const { instance, domain } = await createInstanceWithAdmittedDomain(owner, organizationId);
+
+  // The create has locked the route, but cannot save its limit and commit until `release`.
+  const release = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<void>();
+  const holding = api.runtime.runPromise(
+    Registry.use((registry) =>
+      registry.transaction((transaction) =>
+        Effect.gen(function* () {
+          yield* transaction.execute(sql`LOCK TABLE mail_account_storage_limits IN SHARE MODE`);
+          locked.resolve();
+          yield* Effect.promise(() => release.promise);
+        }),
+      ),
+    ),
+  );
+  await locked.promise;
+  const creating = createMailAccountFor(owner, instance.id, {
+    address: `alice@${domain.name}`,
+    storageLimitBytes: "2048",
+  });
+  let deletion: Promise<Response>;
+  try {
+    await registryLockWaits(api, 1);
+    deletion = deleteInstance(owner, instance);
+    await Promise.race([registryLockWaits(api, 2), deletion]);
+  } finally {
+    release.resolve();
+    await holding;
+  }
+
+  const created = await creating;
+  expect((await deletion).status).toBe(204);
+  await expectProblem(
+    await api.request({ path: `/v1/mail-accounts/${created.id}` }, owner.session),
+    404,
+    "not-found",
+  );
 });
 
 accessTests(api, "DELETE /v1/mail-accounts/{id}", async (owner) => {

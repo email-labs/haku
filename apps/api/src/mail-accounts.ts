@@ -3,11 +3,11 @@
 import type { listQuery } from "@haku/contract/lists";
 import { mailAccountAddress, type mailAccountCreate } from "@haku/contract/mail-accounts";
 import { managementApi } from "@haku/contract/management-api";
-import { Conflict, NotFound, ServerError } from "@haku/contract/problems";
+import { Conflict, InstanceIsDeleting, NotFound, ServerError } from "@haku/contract/problems";
 import { storageBytes } from "@haku/contract/storage-quotas";
 import { type InstanceId, MailAccountId } from "@haku/id";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { Effect, Redacted, Schema } from "effect";
+import { type Context, Effect, Redacted, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { Base64Url } from "effect/encoding";
 import { HttpApiBuilder } from "effect/http-api";
@@ -22,6 +22,7 @@ import {
   missingOnCompute,
 } from "./compute";
 import { Registry } from "./database";
+import { readDeletion, refuseDeletion, requireNotDeleted } from "./domains";
 import { operationFailed } from "./failures";
 import { page } from "./lists";
 import { domains, instances, mailAccounts, mailAccountStorageLimits } from "./schema";
@@ -47,9 +48,20 @@ const mailAccountAlreadyExists = (existingId: MailAccountId) =>
     existingId,
   });
 
+/**
+ * Fails when the Instance's deletion has started or finished. Read it after the route was found
+ * missing: a deletion marks the Instance in the transaction that removes its routes.
+ */
+const requireInstanceKept = Effect.fn("requireInstanceKept")(function* (
+  registry: Pick<Context.Service.Shape<typeof Registry>, "select">,
+  instanceId: InstanceId,
+) {
+  yield* requireNotDeleted(instanceId, yield* readDeletion(registry, instanceId));
+});
+
 const escapeLikePattern = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 
-const provisionMailAccountOnCompute = (
+const provisionMailAccountOnCompute = Effect.fn("provisionMailAccountOnCompute")(function* (
   config: ComputeConfig,
   {
     instanceId,
@@ -64,8 +76,9 @@ const provisionMailAccountOnCompute = (
     readonly password: Redacted.Redacted<string>;
     readonly replacePassword: boolean;
   },
-) =>
-  askCompute(
+) {
+  const registry = yield* Registry;
+  return yield* askCompute(
     config,
     {
       path: "/internal/mail-accounts",
@@ -80,9 +93,17 @@ const provisionMailAccountOnCompute = (
     Schema.Struct({ created: Schema.Boolean, id: MailAccountId.schema }),
   ).pipe(
     Effect.catchTag("ComputeRefused", (refusal) =>
-      Effect.fail(refusal.status === 404 || refusal.status === 412 ? domainNotAdmitted() : refusal),
+      Effect.gen(function* () {
+        // A deletion can be behind any refusal: Compute answers 500 when the Instance's data went
+        // after it had looked the route up.
+        yield* requireInstanceKept(registry, instanceId);
+        return yield* refusal.status === 404 || refusal.status === 412
+          ? domainNotAdmitted()
+          : refusal;
+      }),
     ),
   );
+});
 
 const readMailAccountsStorageUsage = Effect.fn("readMailAccountsStorageUsage")(function* (
   config: ComputeConfig,
@@ -135,6 +156,13 @@ const commitMailAccount = Effect.fn("commitMailAccount")(function* <E, R>({
   const registry = yield* Registry;
   yield* registry.transaction((transaction) =>
     Effect.gen(function* () {
+      // The lock that the insert's foreign key takes, so that a deletion which has finished is
+      // found here. It lets one start, which the route's lock below settles. A stronger lock would
+      // make deletions wait for `beforeCommit`.
+      yield* requireNotDeleted(
+        instanceId,
+        yield* readDeletion(transaction, instanceId).for("key share"),
+      );
       // Reserves the address: another create's insert waits here until this one commits or fails.
       const [inserted] = yield* transaction
         .insert(mailAccounts)
@@ -152,13 +180,15 @@ const commitMailAccount = Effect.fn("commitMailAccount")(function* <E, R>({
         return yield* new ServerError();
       }
       yield* beforeCommit;
-      // Locked against deletion of the Domain, which is refused once this Mail Account exists.
+      // Locked against deletion of the Domain, which is refused once this Mail Account exists, and
+      // against the start of the Instance's deletion, which removes the route.
       const [admitted] = yield* transaction
         .select({ name: domains.name })
         .from(domains)
         .where(and(eq(domains.name, domain), eq(domains.instanceId, instanceId)))
         .for("share");
       if (admitted === undefined) {
+        yield* requireInstanceKept(transaction, instanceId);
         return yield* domainNotAdmitted();
       }
       if (storageLimitBytes !== undefined && storageLimitBytes !== null) {
@@ -255,6 +285,10 @@ export const listMailAccounts = Effect.fn("listMailAccounts")(function* (
  * once. Provisions Compute before indexing in the registry, so a create that failed halfway is
  * never listed and can be repeated. Of overlapping creates for one address, only the one that
  * commits in the registry succeeds, and no other changes the password it returns.
+ *
+ * Fails with `InstanceDeletionStarted` once the Instance's deletion has started, before Compute is
+ * asked, and with `InstanceNotFound` when the deletion finishes meanwhile. What Compute stored for a
+ * create that lost to a deletion goes with the Instance's data.
  */
 export const createMailAccount = Effect.fn("createMailAccount")(function* (
   config: ComputeConfig,
@@ -264,6 +298,7 @@ export const createMailAccount = Effect.fn("createMailAccount")(function* (
   const registry = yield* Registry;
   const random = yield* SecureRandom.SecureRandom;
   const instance = yield* readOwnedInstance(instanceId);
+  yield* refuseDeletion(instanceId, instance);
   const { address, domain } = canonicalizeAddress(payload.address);
 
   const [admitted] = yield* registry
@@ -271,6 +306,7 @@ export const createMailAccount = Effect.fn("createMailAccount")(function* (
     .from(domains)
     .where(and(eq(domains.name, domain), eq(domains.instanceId, instanceId)));
   if (admitted === undefined) {
+    yield* requireInstanceKept(registry, instanceId);
     return yield* domainNotAdmitted();
   }
 
@@ -437,7 +473,12 @@ export function mailAccountHandlers(config: ComputeConfig) {
       )
       .handle("create", ({ params, payload }) =>
         createMailAccount(config, params.instanceId, payload).pipe(
-          Effect.catchTags({ ...mailAccountReadErrors, SqlError: operationFailed }),
+          Effect.catchTags({
+            ...mailAccountReadErrors,
+            InstanceNotFound: () => Effect.fail(new NotFound()),
+            InstanceDeletionStarted: () => Effect.fail(new InstanceIsDeleting()),
+            SqlError: operationFailed,
+          }),
         ),
       )
       .handle("read", ({ params }) =>

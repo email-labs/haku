@@ -3351,11 +3351,18 @@
             }
           },
           "409": {
-            "description": "The request conflicts with the current state",
+            "description": "The request conflicts with the current state | The Instance is being deleted",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InstanceIsDeletingEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -3388,7 +3395,7 @@
             }
           }
         },
-        "description": "Creates a Mail Account on an admitted Domain of the Instance and returns its generated password once.",
+        "description": "Creates a Mail Account on an admitted Domain of the Instance and returns its generated password once. Refused once the Instance's deletion has started.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4709,6 +4716,39 @@
         ],
         "additionalProperties": false
       },
+      "InstanceIsDeletingEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://haku.example/problems/instance-is-deleting"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              409
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "The Instance is being deleted"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
       "ConflictEncoded": {
         "type": "object",
         "properties": {
@@ -4836,39 +4876,6 @@
             "type": "string",
             "enum": [
               "The Domain has Mail Accounts. Delete them first"
-            ]
-          }
-        },
-        "required": [
-          "type"
-        ],
-        "additionalProperties": false
-      },
-      "InstanceIsDeletingEncoded": {
-        "type": "object",
-        "properties": {
-          "detail": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "https://haku.example/problems/instance-is-deleting"
-            ]
-          },
-          "status": {
-            "type": "number",
-            "enum": [
-              409
-            ]
-          },
-          "title": {
-            "type": "string",
-            "enum": [
-              "The Instance is being deleted"
             ]
           }
         },
