@@ -70,11 +70,12 @@ CI runs on every pull request, and on `main` to fill the caches that pull reques
 - The Drizzle migrations, with the Rust services' PostgreSQL queries checked against the migrated schema.
 - Rust dependency licenses, advisories and bans with `cargo-deny`, including dependency bans specific to the portable crates.
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh), [`deploy/docker/test-console.sh`](deploy/docker/test-console.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).
+- The agreement between CI and the repository, with [`deploy/ci/check-ci-invariants.py`](deploy/ci/check-ci-invariants.py): every crate, package, browser spec and Compose scenario is covered, the Dockerfiles copy every workspace they need, and each version and list matches the file that owns it. It runs locally in under a second, and its tests are in [`test_check_ci_invariants.py`](deploy/ci/test_check_ci_invariants.py).
 - When a change touches Dockerfiles, manifests, lockfiles or Compose definitions, a build of the production images, checked with [`deploy/docker/smoke-images.sh`](deploy/docker/smoke-images.sh).
 
 The workflows take each tool version from the file that owns it: Rust from [`rust-toolchain.toml`](rust-toolchain.toml), Bun from `packageManager` in the root [`package.json`](package.json), and the JMAP suite from [`jmap-test-suite.commit`](deploy/docker/jmap-test-suite.commit). They share their tool setup and caches through the actions in [`.github/actions`](.github/actions), whose cache keys come from [`deploy/ci/cache-key.sh`](deploy/ci/cache-key.sh). When a build starts to read a new file, add the file there.
 
-A failing check blocks the merge. In the [CI workflow](.github/workflows/ci.yml), the `ci-ok` job passes only when every other job has, so it is the one check of that workflow to require. A new job there is added to the `needs` of `ci-ok`. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
+A failing check blocks the merge. In the [CI workflow](.github/workflows/ci.yml), the `ci-ok` job passes only when every other job has, so it is the one check of that workflow to require. A new job there is added to the `needs` of `ci-ok`, or the invariant check fails. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
 
 The [CI workflow](.github/workflows/ci.yml) contains the commands to run the Rust checks locally, including the pinned `cargo-deny` installation command. [`deny.toml`](deny.toml) holds the workspace policy and [`deny-portable.toml`](deny-portable.toml) holds the portable dependency bans.
 

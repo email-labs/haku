@@ -43,6 +43,9 @@ jobs:
           fi
           echo "${files:-No packaging changes}"
           echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      # Here because this job is the first to finish, and another would count towards the limit above.
+      - name: Check that CI covers the whole repository and agrees with it
+        run: python3 deploy/ci/check-ci-invariants.py
 
   check-and-crates:
     runs-on: ubuntu-24.04
@@ -56,7 +59,7 @@ jobs:
           toolchain: full
           tools: nextest,cargo-deny@0.22.3
           save-cache: ${{ github.event_name == 'push' }}
-      - name: Formatting, dependency policy and the modification time sync
+      - name: Formatting, dependency policy and the tests of the CI scripts
         run: |
           set -euo pipefail
           cargo fmt --all -- --check &
@@ -70,10 +73,13 @@ jobs:
           p2=$!
           python3 deploy/ci/test_sync_cargo_mtimes.py &
           p3=$!
+          python3 deploy/ci/test_check_ci_invariants.py &
+          p4=$!
           s=0
           wait "$p1" || s=1
           wait "$p2" || s=1
           wait "$p3" || s=1
+          wait "$p4" || s=1
           exit "$s"
       - name: Build the portable crates for WebAssembly
         run: |
@@ -1074,7 +1080,8 @@ jobs:
               assert db.execute("SELECT max(uid) FROM mailbox_messages").fetchone() == (2,)
           PYTHON
 
-  # The one check that branch protection requires. `needs` must name every other job of this file.
+  # The one check that branch protection requires. `needs` must name every other job of this file,
+  # which check-ci-invariants.py checks.
   ci-ok:
     # Without this, a failed job would skip the gate, and GitHub counts a skipped check as passed.
     if: always()
