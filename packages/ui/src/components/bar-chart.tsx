@@ -125,18 +125,19 @@ export const BarChart = ({
   const showLegend = legend ?? stacked;
   const axis = new Intl.NumberFormat("en", format);
 
-  const config: ChartConfig = {};
-  const resolved = series.map((s, index) => {
-    config[s.key] = { color: cssColor(seriesColor(s.color, index)), label: s.label };
-    return s;
-  });
+  const config: ChartConfig = Object.fromEntries(
+    series.map((s, index) => [
+      s.key,
+      { color: cssColor(seriesColor(s.color, index)), label: s.label },
+    ]),
+  );
 
   const rows: Record<string, number | string>[] = data.map((d) => ({
     label: d.label,
-    ...Object.fromEntries(resolved.map((s) => [s.key, Math.max(0, d.values[s.key] ?? 0)])),
+    ...Object.fromEntries(series.map((s) => [s.key, Math.max(0, d.values[s.key] ?? 0)])),
   }));
   const totals = data.map((d) =>
-    resolved.reduce((sum, s) => sum + Math.max(0, d.values[s.key] ?? 0), 0),
+    series.reduce((sum, s) => sum + Math.max(0, d.values[s.key] ?? 0), 0),
   );
   const peak = Math.max(0, ...totals);
   const ticks = niceTicks(peak);
@@ -166,7 +167,7 @@ export const BarChart = ({
         >
           <defs>
             {tile
-              ? resolved.map((s) => (
+              ? series.map((s) => (
                   <pattern
                     key={s.key}
                     id={patternId(s.key)}
@@ -211,7 +212,7 @@ export const BarChart = ({
           {showLegend ? (
             <ChartLegend itemSorter={null} content={<ChartLegendContent className="pl-10" />} />
           ) : null}
-          {resolved.map((s) => {
+          {series.map((s) => {
             const color = `var(--color-${s.key})`;
             return (
               <Bar
