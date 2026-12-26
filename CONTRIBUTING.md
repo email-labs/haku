@@ -65,7 +65,8 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 
 - `rustfmt`, Clippy, Cargo tests and native builds of Edge and Compute.
 - The `wasm32-unknown-unknown` build of `crates/core`, `crates/protocol`, and `crates/id` without its default `generate` feature.
-- oxfmt, oxlint and the TypeScript type check.
+- oxfmt, oxlint, the TypeScript type check, unit tests and builds of every workspace in the root `package.json`, with [`deploy/ci/check-workspaces.sh`](deploy/ci/check-workspaces.sh). A new workspace needs `format:check`, `lint`, `typecheck` and `test` scripts.
+- The management API's tests. Those in [`apps/api/tests/live`](apps/api/tests/live) need a running deployment with Compute: they skip locally without its settings, and fail in CI.
 - The Drizzle migrations, with the Rust services' PostgreSQL queries checked against the migrated schema.
 - Rust dependency licenses, advisories and bans with `cargo-deny`, including dependency bans specific to the portable crates.
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh), [`deploy/docker/test-console.sh`](deploy/docker/test-console.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).

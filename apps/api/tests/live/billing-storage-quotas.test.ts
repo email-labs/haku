@@ -7,7 +7,8 @@ import { InstanceId, MailAccountId } from "@haku/id";
 import { BillingManagedError } from "@haku/sdk/errors";
 import { managementClient } from "@haku/sdk/management";
 
-import { billingStorageQuotaClient } from "../src/billing-storage-quotas-client";
+import { billingStorageQuotaClient } from "../../src/billing-storage-quotas-client";
+import { skipWithoutLiveCompute } from "./settings";
 
 const {
   HAKU_STORAGE_API_URL,
@@ -19,13 +20,14 @@ const {
   HAKU_TEST_STORAGE_USAGE = "0",
 } = process.env;
 
-const skip =
-  !HAKU_STORAGE_API_URL ||
-  !HAKU_MANAGEMENT_API_KEY ||
-  !HAKU_CONTROL_PLANE_SECRET ||
-  !HAKU_BILLING_SECRET ||
-  !HAKU_SEED_INSTANCE_ID ||
-  !HAKU_SEED_MAIL_ACCOUNT_ID;
+const skip = skipWithoutLiveCompute({
+  HAKU_STORAGE_API_URL,
+  HAKU_MANAGEMENT_API_KEY,
+  HAKU_CONTROL_PLANE_SECRET,
+  HAKU_BILLING_SECRET,
+  HAKU_SEED_INSTANCE_ID,
+  HAKU_SEED_MAIL_ACCOUNT_ID,
+});
 
 const clients = () => {
   assert.ok(
