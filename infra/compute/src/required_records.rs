@@ -298,11 +298,11 @@ mod tests {
     use haku_storage::NewSelector;
     use secrecy::SecretString;
     use serde_json::{Value, json};
-    use sqlx::{postgres::PgPoolOptions, types::Text};
+    use sqlx::types::Text;
 
     use crate::{
         Compute, router,
-        tests::{EDGE_HOSTNAME, post},
+        tests::{EDGE_HOSTNAME, post, registry_compute},
     };
 
     const OWNERSHIP_NAME: &str = "_haku.example.test";
@@ -310,25 +310,6 @@ mod tests {
     const DOMAIN: &str = "example.test";
     const CLAIM_INSTANCE: InstanceId = InstanceId::from_u128(1);
     const DKIM_KEK_ID: &str = "test-kek";
-
-    async fn record_check_compute() -> anyhow::Result<Option<(tempfile::TempDir, Compute)>> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
-            return Ok(None);
-        };
-        let (directory, compute) = crate::delivery::tests::test_compute(1024).await?;
-        let mut compute = Arc::into_inner(compute).expect("the only handle to Compute");
-        compute.registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::raw_sql(
-            "CREATE TEMP TABLE domains (LIKE public.domains INCLUDING ALL);
-             CREATE TEMP VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;",
-        )
-        .execute(&compute.registry)
-        .await?;
-        Ok(Some((directory, compute)))
-    }
 
     async fn serve_record_checks(
         compute: Arc<Compute>,
@@ -381,7 +362,7 @@ mod tests {
     }
 
     async fn check_records(dns: FakeDns) -> anyhow::Result<Option<Value>> {
-        let Some((_directory, compute)) = record_check_compute().await? else {
+        let Some((_directory, compute)) = registry_compute().await? else {
             return Ok(None);
         };
         let address = serve_record_checks(Arc::new(compute), dns).await?;
@@ -447,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn record_checks_report_dkim_selectors_that_should_be_published_by_the_owner()
     -> anyhow::Result<()> {
-        let Some((_directory, compute)) = record_check_compute().await? else {
+        let Some((_directory, compute)) = registry_compute().await? else {
             return Ok(());
         };
         seed_selector_history(&compute).await?;

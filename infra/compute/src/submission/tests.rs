@@ -19,9 +19,9 @@ use uuid::Uuid;
 
 use super::*;
 
-const DOMAIN: &str = "example.test";
+pub(crate) const DOMAIN: &str = "example.test";
 const ADDRESS: &str = "mail@example.test";
-const NOW: i64 = 1_798_000_000;
+pub(crate) const NOW: i64 = 1_798_000_000;
 const MESSAGE: &[u8] = b"From: mail@example.test\r\nBcc: blind@external.test\r\n\r\nsynthetic\xff";
 
 const SIGNING_KEK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -950,11 +950,10 @@ async fn publication_failures_log_a_fixed_reason_and_only_the_sqlstate() -> Resu
         .await;
     assert_eq!(outcome, Ok(SubmissionOutcome::Accepted(id)));
     // Give up on a held publication lock quickly.
-    let options: PgConnectOptions = std::env::var("HAKU_TEST_REGISTRY_URL")?.parse()?;
-    fixture.compute.registry = PgPool::connect_with(options.options([
-        ("search_path", format!("{},public", fixture.schema)),
-        ("lock_timeout", "100ms".to_owned()),
-    ]))
+    let options = fixture.compute.registry.connect_options();
+    fixture.compute.registry = PgPool::connect_with(
+        PgConnectOptions::clone(&options).options([("lock_timeout", "100ms")]),
+    )
     .await?;
     let compute = &fixture.compute;
 
@@ -1230,6 +1229,7 @@ async fn missing_current_flag_refuses_before_creating_an_outbox_entry() -> Resul
     fixture.cleanup().await
 }
 
+/// A Compute that sends for [`DOMAIN`], with a registry schema of its own.
 pub(crate) struct Fixture {
     directory: TempDir,
     registry: PgPool,
@@ -1240,7 +1240,7 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) async fn new(sending_limits: SendingLimits) -> Result<Option<Self>> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some(url) = haku_jobs::testing::registry_url() else {
             return Ok(None);
         };
         let registry = PgPool::connect(&url).await?;
@@ -1250,9 +1250,9 @@ impl Fixture {
             .execute(&registry)
             .await?;
         let options: PgConnectOptions = url.parse()?;
+        // Without `public` in the path, no query can reach a table that other tests share.
         let scoped =
-            PgPool::connect_with(options.options([("search_path", format!("{schema},public"))]))
-                .await?;
+            PgPool::connect_with(options.options([("search_path", schema.as_str())])).await?;
         for table in [
             "domains",
             "instances",
@@ -1280,9 +1280,17 @@ impl Fixture {
         )))
         .execute(&scoped)
         .await?;
-        sqlx::query("CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains")
-            .execute(&scoped)
-            .await?;
+        sqlx::raw_sql(
+            "CREATE VIEW domain_routes AS SELECT name AS domain, instance_id FROM domains;
+             CREATE FUNCTION lock_sending_domain(domain_name text) RETURNS text LANGUAGE sql
+               AS $$ SELECT instance_id FROM domains WHERE name = domain_name FOR SHARE $$;
+             CREATE DOMAIN sending_connection_kind AS public.sending_connection_kind;
+             CREATE SEQUENCE outbox_flag_version;
+             ALTER TABLE instance_outbox_flags
+               ALTER version SET DEFAULT nextval('outbox_flag_version');",
+        )
+        .execute(&scoped)
+        .await?;
         sqlx::query(
             "INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000')",
         )

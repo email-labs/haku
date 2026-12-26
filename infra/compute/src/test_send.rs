@@ -209,6 +209,7 @@ fn registry_error(error: &JobRegistryError) -> StatusCode {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use axum::{
         Json,
         body::{Body, to_bytes},
@@ -217,12 +218,13 @@ mod tests {
         response::{IntoResponse, Response},
     };
     use haku_contract::PrepareTestSendRequest;
-    use haku_id::{InstanceId, TestSendId, WorkerId};
-    use haku_storage::{DkimMode, NewSelector, SendingLimits};
-    use sqlx::{postgres::PgPoolOptions, types::Text};
+    use haku_core::email_address::EmailAddress;
+    use haku_id::{TestSendId, WorkerId};
+    use haku_storage::{DkimMode, SendingLimits};
+    use sqlx::types::Text;
 
     use super::{prepare, queue};
-    use crate::submission::tests::Fixture;
+    use crate::submission::tests::{DOMAIN, Fixture, NOW};
 
     async fn answer(response: Response) -> anyhow::Result<(StatusCode, Vec<u8>)> {
         let status = response.status();
@@ -230,108 +232,63 @@ mod tests {
         Ok((status, body.to_vec()))
     }
 
-    #[tokio::test]
-    async fn haku_managed_dkim_without_a_kek_is_temporarily_refused() -> anyhow::Result<()> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
-            return Ok(());
-        };
-        let (_directory, compute) = crate::delivery::tests::test_compute(1024).await?;
-        let mut compute = std::sync::Arc::into_inner(compute).expect("the only handle");
-        // The temporary catalog is visible only to this endpoint's registry connection.
-        compute.registry = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await?;
-        sqlx::raw_sql(
-            r#"CREATE TEMP TABLE sending_catalog (LIKE public.sending_catalog INCLUDING ALL);
-               INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
-               VALUES ('{"provider":{"kind":"external_smtp"}}', '{}', now(), 'wkr_00000000000000000000000001');"#,
-        )
-        .execute(&compute.registry)
-        .await?;
-        let instance = InstanceId::generate();
-        let domain = format!(
-            "dkim-{}.example.test",
-            instance.to_string().replace('_', "-")
-        );
-        let from: haku_core::email_address::EmailAddress = format!("sender@{domain}").parse()?;
-        compute
-            .databases
-            .provision_mail_account(
-                instance,
-                None,
-                &from,
-                "hash",
-                haku_storage::ExistingPassword::Keep,
-            )
-            .await?;
-        let selector = NewSelector {
-            name: "mail".to_owned(),
-            public_key_spki_der: vec![1; 32],
-            private_key_nonce: vec![2; 12],
-            private_key_ciphertext: vec![3; 64],
-            kek_id: "kek".to_owned(),
-        };
-        compute
-            .databases
-            .dkim_stage(instance, &domain, &selector, 1)
-            .await?;
-        compute
-            .databases
-            .dkim_activate(instance, &domain, "mail", "kek", 2, 0)
-            .await?;
-        compute
-            .databases
-            .dkim_set_mode(instance, &domain, DkimMode::HakuManaged, "kek", 3, 0)
-            .await?;
+    /// Publishes a catalog holding only the external connection `provider`.
+    async fn add_connection(fixture: &Fixture) -> anyhow::Result<()> {
         sqlx::query(
-            "INSERT INTO organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
+            r#"INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
+               VALUES ('{"provider":{"kind":"external_smtp"}}', '{}', now(), $1)"#,
         )
-        .execute(&compute.registry)
+        .bind(Text(WorkerId::generate()))
+        .execute(&fixture.compute.registry)
         .await?;
-        sqlx::query(
-            "WITH claim AS (INSERT INTO domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
-         INSERT INTO instances (id, organization_id, primary_domain_id) VALUES ($1, 'org_00000000000000000000000000', $2)",
-    )
-    .bind(Text(instance))
-    .bind(Text(haku_id::DomainId::generate()))
-    .bind(&domain)
-            .execute(&compute.registry)
-            .await?;
-        sqlx::query("INSERT INTO domains (name, instance_id) VALUES ($1, $2)")
-            .bind(&domain)
-            .bind(Text(instance))
-            .execute(&compute.registry)
-            .await?;
-        let registry = compute.registry.clone();
+        Ok(())
+    }
 
-        let request = PrepareTestSendRequest {
+    fn request(fixture: &Fixture, from: EmailAddress) -> anyhow::Result<PrepareTestSendRequest> {
+        Ok(PrepareTestSendRequest {
             test_id: TestSendId::generate(),
-            expected_instance_id: instance,
-            domain: domain.clone(),
+            expected_instance_id: fixture.instance,
+            domain: DOMAIN.to_owned(),
             from,
             to: "recipient@example.net".parse()?,
             connection: "provider".to_owned(),
-        };
-        let response = prepare(State(std::sync::Arc::new(compute)), Ok(Json(request)))
-            .await
-            .into_response();
-        let (status, body) = answer(response).await?;
+        })
+    }
 
-        sqlx::query("DELETE FROM domains WHERE name = $1")
-            .bind(&domain)
-            .execute(&registry)
+    #[tokio::test]
+    async fn haku_managed_dkim_without_a_kek_is_temporarily_refused() -> anyhow::Result<()> {
+        let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
+            return Ok(());
+        };
+        let from = format!("sender@{DOMAIN}").parse()?;
+        fixture.mail_account(&from).await?;
+        let (kek, _public_key) = fixture.activate_signing_selector().await?;
+        fixture
+            .compute
+            .databases
+            .dkim_set_mode(
+                fixture.instance,
+                DOMAIN,
+                DkimMode::HakuManaged,
+                kek.id(),
+                NOW,
+                0,
+            )
             .await?;
-        sqlx::query("DELETE FROM instances WHERE id = $1")
-            .bind(Text(instance))
-            .execute(&registry)
-            .await?;
+        add_connection(&fixture).await?;
+
+        let refusal = queue(&fixture.compute, request(&fixture, from)?)
+            .await
+            .err()
+            .context("the Test Send was queued without a key-encryption key")?;
+        let (status, body) = answer(refusal.into_response()).await?;
+
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body)?,
             serde_json::json!({"error": "dkim_kek_missing"})
         );
-        Ok(())
+        fixture.cleanup().await
     }
 
     #[tokio::test]
@@ -359,35 +316,9 @@ mod tests {
         let Some(fixture) = Fixture::new(SendingLimits::default()).await? else {
             return Ok(());
         };
-        let instance = fixture.instance;
-        let domain = format!(
-            "test-{}.example.test",
-            instance.to_string().replace('_', "-")
-        );
-        let sender = format!("sender@{domain}").parse()?;
+        let sender = format!("sender@{DOMAIN}").parse()?;
         fixture.mail_account(&sender).await?;
         let registry = &fixture.compute.registry;
-        let mut ownership = registry.begin().await?;
-        sqlx::query(
-            "INSERT INTO public.organizations (id, name, slug) VALUES ('org_00000000000000000000000000', 'Test', 'org_00000000000000000000000000') ON CONFLICT DO NOTHING",
-        )
-        .execute(&mut *ownership)
-        .await?;
-        sqlx::query(
-            "WITH claim AS (INSERT INTO public.domain_claims (id, domain, instance_id, token) VALUES ($2, $3, $1, $2))
-         INSERT INTO public.instances (id, organization_id, primary_domain_id, storage_limit) VALUES ($1, 'org_00000000000000000000000000', $2, 0)",
-        )
-            .bind(Text(instance))
-            .bind(Text(haku_id::DomainId::generate()))
-            .bind(&domain)
-            .execute(&mut *ownership)
-            .await?;
-        sqlx::query("INSERT INTO public.domains (name, instance_id) VALUES ($1, $2)")
-            .bind(&domain)
-            .bind(Text(instance))
-            .execute(&mut *ownership)
-            .await?;
-        ownership.commit().await?;
         sqlx::query("UPDATE instances SET storage_limit = 0")
             .execute(registry)
             .await?;
@@ -396,9 +327,9 @@ mod tests {
             "INSERT INTO mail_accounts (id, instance_id, address, domain) VALUES ($1, $2, $3, $4)",
         )
         .bind(Text(account_id))
-        .bind(Text(instance))
+        .bind(Text(fixture.instance))
         .bind(sender.as_str())
-        .bind(&domain)
+        .bind(DOMAIN)
         .execute(registry)
         .await?;
         sqlx::query(
@@ -407,31 +338,9 @@ mod tests {
         .bind(Text(account_id))
         .execute(registry)
         .await?;
-        sqlx::query(
-            "INSERT INTO sending_catalog (connections, assignments, refreshed_at, worker_id)
-             VALUES ('{\"test\":{\"kind\":\"external_smtp\"}}', '{}', now(), $1)",
-        )
-        .bind(Text(WorkerId::generate()))
-        .execute(registry)
-        .await?;
-        let request = PrepareTestSendRequest {
-            test_id: TestSendId::generate(),
-            expected_instance_id: instance,
-            domain: domain.clone(),
-            from: sender.clone(),
-            to: "recipient@example.net".parse()?,
-            connection: "test".to_owned(),
-        };
+        add_connection(&fixture).await?;
 
-        let result = queue(&fixture.compute, request).await;
-        sqlx::query("DELETE FROM public.domains WHERE name = $1")
-            .bind(&domain)
-            .execute(registry)
-            .await?;
-        sqlx::query("DELETE FROM public.instances WHERE id = $1")
-            .bind(Text(instance))
-            .execute(registry)
-            .await?;
+        let result = queue(&fixture.compute, request(&fixture, sender.clone())?).await;
         assert!(matches!(result, Ok(None)));
         let databases = &fixture.compute.databases;
         assert_eq!(

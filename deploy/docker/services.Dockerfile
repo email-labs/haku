@@ -56,14 +56,11 @@ ARG CARGO_PROFILE=release
 COPY Cargo.toml Cargo.lock clippy.toml ./
 COPY crates crates
 COPY infra infra
+COPY deploy/ci/build-dkim-verifier.sh deploy/ci/build-dkim-verifier.sh
 RUN --mount=type=cache,id=cargo-registry-dkim,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git-dkim,target=/usr/local/cargo/git \
     find crates/auth crates/telemetry -type f -exec touch {} + \
-    && cargo test --locked --profile "$CARGO_PROFILE" -p haku-auth --test dkim_smtp --no-run \
-    && bin=$(find "target/$CARGO_PROFILE" -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1) \
-    && test -n "$bin" \
-    && mkdir -p /out \
-    && cp "$bin" /out/dkim-verifier
+    && deploy/ci/build-dkim-verifier.sh "$CARGO_PROFILE" /out/dkim-verifier
 
 FROM scratch AS artifacts
 COPY --from=build /out /out

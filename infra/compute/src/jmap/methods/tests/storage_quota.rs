@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use haku_id::{InstanceId, MessageId};
 use serde_json::{Value, json};
-use sqlx::{postgres::PgPoolOptions, types::Text};
+use sqlx::types::Text;
 
 use super::{Fixture, address, instance, seed_upload};
 
@@ -103,27 +103,21 @@ async fn quota_changes_reports_usage_after_delivery_and_supports_result_referenc
 
 #[tokio::test]
 async fn quota_changes_reports_registry_limit_updates_without_mail_writes() -> Result<()> {
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    let Some(registry) = crate::tests::private_registry(
+        "CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL);
+         CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL);
+         CREATE TEMP TABLE mail_account_storage_limits
+           (LIKE public.mail_account_storage_limits INCLUDING ALL);",
+    )
+    .await?
+    else {
         return Ok(());
     };
     let mut fixture = Fixture::new().await?;
-    let registry = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await?;
-    sqlx::query("CREATE TEMP TABLE instances (LIKE public.instances INCLUDING ALL)")
-        .execute(&registry)
-        .await?;
     sqlx::query(
         "INSERT INTO instances (id, organization_id, primary_domain_id, mail_account_storage_default_bytes) VALUES ($1, 'org_00000000000000000000000000', 'dom_00000000000000000000000000', 500)",
     )
         .bind(Text(instance()))
-        .execute(&registry)
-        .await?;
-    sqlx::query("CREATE TEMP TABLE mail_accounts (LIKE public.mail_accounts INCLUDING ALL)")
-        .execute(&registry)
-        .await?;
-    sqlx::query("CREATE TEMP TABLE mail_account_storage_limits (LIKE public.mail_account_storage_limits INCLUDING ALL)")
         .execute(&registry)
         .await?;
     let account_id = haku_id::MailAccountId::from_u128(1);

@@ -22,7 +22,7 @@ use super::{Checkpointed, DeliveryQueue, Instant, PgPool, SendingConfig, Submiss
 
 #[tokio::test]
 async fn local_expiry_before_handoff_leaves_the_job_to_recovery() -> Result<()> {
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    let Some(url) = haku_jobs::testing::registry_url() else {
         return Ok(());
     };
     let admin = PgPool::connect(&url).await?;
@@ -165,7 +165,7 @@ where
     F: FnOnce(PgPool) -> Fut,
     Fut: std::future::Future<Output = Result<()>> + Send + 'static,
 {
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    let Some(url) = haku_jobs::testing::registry_url() else {
         return Ok(());
     };
     let admin = PgPool::connect(&url).await?;

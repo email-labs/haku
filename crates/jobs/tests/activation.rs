@@ -59,7 +59,7 @@ async fn a_domain_without_an_activation_is_not_ready() -> Result<()> {
 
 #[tokio::test]
 async fn moving_a_domain_voids_its_activation_even_if_it_returns() -> Result<()> {
-    let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+    let Some(url) = haku_jobs::testing::registry_url() else {
         return Ok(());
     };
     let registry = PgPool::connect(&url).await?;
@@ -360,7 +360,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Option<Self>> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some(url) = haku_jobs::testing::registry_url() else {
             return Ok(None);
         };
         let registry = PgPool::connect(&url).await?;

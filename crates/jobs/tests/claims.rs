@@ -579,7 +579,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Option<Self>> {
-        let Ok(url) = std::env::var("HAKU_TEST_REGISTRY_URL") else {
+        let Some(url) = haku_jobs::testing::registry_url() else {
             return Ok(None);
         };
         let admin = PgPool::connect(&url).await?;

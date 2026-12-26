@@ -146,6 +146,8 @@ Enforced by: Clippy's `cargo` group, and review.
 
 Unit tests sit in a `tests` module next to the code. Integration tests sit in the crate's `tests/` folder and use only its public API. Fakes and helpers that other crates use in their tests are behind a `test-util` feature, so they are never compiled into a service.
 
+A test that needs PostgreSQL gets its URL from [`haku_jobs::testing`](../crates/jobs/src/testing.rs). Without `HAKU_TEST_REGISTRY_URL` it skips on a developer's machine and fails when `CI` is set. It creates its own schema or temporary tables rather than writing to the shared ones, so it can run beside any other test. Some Worker tests start a process that uses the shared tables, so [nextest](../.config/nextest.toml) runs that crate one test at a time.
+
 Enforced by: review.
 
 ## Limits and fixed values are named constants

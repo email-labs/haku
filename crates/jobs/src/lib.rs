@@ -9,6 +9,8 @@ pub mod progress;
 pub mod retry;
 pub mod submission;
 pub mod test_send;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 
 #[cfg(test)]
 mod test_registry;

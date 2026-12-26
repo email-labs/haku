@@ -57,14 +57,11 @@ jobs:
           RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          cargo nextest run --locked --all-features \
-            -p haku-core -p haku-id -p haku-protocol -p haku-storage \
-            -p haku-contract -p haku-auth -p haku-delivery \
-            -p smtp-proto -p haku-telemetry -p haku-relay -p haku-edge
-          cargo test --locked --all-features --doc \
-            -p haku-core -p haku-id -p haku-protocol -p haku-storage \
-            -p haku-contract -p haku-auth -p haku-delivery \
-            -p smtp-proto -p haku-telemetry -p haku-relay
+          # Every crate but those test-registry runs, so a new crate is tested by default.
+          cargo nextest run --locked --workspace --all-features \
+            --exclude haku-compute --exclude haku-jobs --exclude haku-worker
+          # Doc tests need no registry, so no crate is left out.
+          cargo test --locked --workspace --all-features --doc
 
   build:
     runs-on: ubuntu-24.04
@@ -103,10 +100,7 @@ jobs:
           if [ ! -x target/ci/healthcheck ] || [ deploy/docker/healthcheck.rs -nt target/ci/healthcheck ]; then
             rustc -O deploy/docker/healthcheck.rs -o target/ci/healthcheck
           fi
-          cargo test --locked --profile ci -p haku-auth --test dkim_smtp --no-run
-          dkim_bin=$(find target/ci -type f -executable -name 'dkim_smtp-*' ! -name '*.d' | head -n 1)
-          test -n "$dkim_bin"
-          cp "$dkim_bin" target/ci/dkim-verifier
+          deploy/ci/build-dkim-verifier.sh ci target/ci/dkim-verifier
       - name: Save prebuilt CI binary pack
         if: steps.bin-pack.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -205,4 +199,3 @@ jobs:
       - name: Run Compute, Jobs and Worker tests
         run: |
           cargo nextest run --locked --all-features -p haku-compute -p haku-jobs -p haku-worker
-          cargo test --locked --all-features --doc -p haku-jobs
