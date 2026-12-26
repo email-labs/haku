@@ -1,0 +1,58 @@
+name: Set up Rust
+description: >-
+  Installs the toolchain of rust-toolchain.toml and mold, restores the Cargo cache and matches the
+  checkout's modification times to it, so that only changed crates are compiled again.
+
+inputs:
+  toolchain:
+    description: >-
+      `full` installs every component and target of rust-toolchain.toml. `minimal` installs only
+      what compiles for the runner itself.
+    required: true
+  tools:
+    description: Further tools for taiki-e/install-action, separated by commas.
+    default: ""
+  shared-key:
+    description: Cargo cache shared by the jobs that give the same name. Without it, each job has its own.
+    default: ""
+  save-cache:
+    description: Whether this job saves the Cargo cache, `true` or `false`.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the toolchain of rust-toolchain.toml
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        case "$TOOLCHAIN" in
+          full)
+            rustup toolchain install --no-self-update
+            ;;
+          minimal)
+            channel=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+            rustup toolchain install "$channel" --profile minimal --no-self-update
+            # Otherwise the first cargo call installs the rest of what rust-toolchain.toml lists.
+            echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+            ;;
+          *)
+            echo "toolchain must be full or minimal, not '$TOOLCHAIN'" >&2
+            exit 1
+            ;;
+        esac
+        # Set for the runner's own target only, since these flags cannot link WebAssembly.
+        echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: mold${{ inputs.tools && format(',{0}', inputs.tools) || '' }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: v3-rust
+        shared-key: ${{ inputs.shared-key }}
+        cache-workspace-crates: true
+        save-if: ${{ inputs.save-cache }}
+    - name: Match modification times to the Cargo cache
+      shell: bash
+      run: python3 deploy/ci/sync-cargo-mtimes.py

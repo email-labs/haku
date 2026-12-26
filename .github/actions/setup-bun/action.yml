@@ -1,0 +1,9 @@
+name: Set up Bun
+description: Installs the Bun version that the root package.json names as its packageManager.
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: package.json

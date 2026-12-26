@@ -72,6 +72,8 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh), [`deploy/docker/test-console.sh`](deploy/docker/test-console.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).
 - When a change touches Dockerfiles, manifests, lockfiles or Compose definitions, a build of the production images, checked with [`deploy/docker/smoke-images.sh`](deploy/docker/smoke-images.sh).
 
+The workflows take each tool version from the file that owns it: Rust from [`rust-toolchain.toml`](rust-toolchain.toml), Bun from `packageManager` in the root [`package.json`](package.json), and the JMAP suite from [`jmap-test-suite.commit`](deploy/docker/jmap-test-suite.commit). They share their tool setup and caches through the actions in [`.github/actions`](.github/actions), whose cache keys come from [`deploy/ci/cache-key.sh`](deploy/ci/cache-key.sh). When a build starts to read a new file, add the file there.
+
 A failing check blocks the merge. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
 
 The [Rust workflow](.github/workflows/rust.yml) contains the commands to run the Rust checks locally, including the pinned `cargo-deny` installation command. [`deny.toml`](deny.toml) holds the workspace policy and [`deny-portable.toml`](deny-portable.toml) holds the portable dependency bans.

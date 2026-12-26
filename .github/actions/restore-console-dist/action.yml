@@ -1,0 +1,32 @@
+name: Restore the Console bundle
+description: >-
+  Restores the Console's client build that the Registry workflow made from the same inputs. To save
+  the bundle, pass `path` and `key` to actions/cache/save.
+
+outputs:
+  cache-hit:
+    description: "`true` when the bundle was restored."
+    value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: The cache key of the bundle for this checkout.
+    value: ${{ steps.bundle.outputs.key }}
+  path:
+    description: The directory of the bundle.
+    value: ${{ steps.bundle.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: bundle
+      shell: bash
+      run: |
+        key=$(deploy/ci/cache-key.sh console-dist)
+        {
+          echo "key=$key"
+          echo "path=apps/console/dist/client"
+        } >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.bundle.outputs.path }}
+        key: ${{ steps.bundle.outputs.key }}

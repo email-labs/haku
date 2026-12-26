@@ -45,9 +45,9 @@ updates:
     commit-message:
       prefix: "build"
 
-  # Workflows in .github/workflows.
+  # Workflows in .github/workflows, and the actions they share.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: "weekly"
     commit-message:
