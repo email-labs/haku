@@ -1,14 +1,10 @@
 //! Authenticated delivery through a configured external SMTP provider.
 
-use std::{fmt, future::Future, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{fmt, future::Future, net::SocketAddr, pin::Pin};
 
 use haku_telemetry::redact::ReplyStage;
 use mail_send::{Credentials, SmtpClient};
-use rustls::{
-    ClientConfig, RootCertStore,
-    crypto::aws_lc_rs,
-    pki_types::{DnsName, ServerName},
-};
+use rustls::pki_types::{DnsName, ServerName};
 use secrecy::{ExposeSecret, SecretString};
 use smtp_proto::{AUTH_LOGIN, AUTH_PLAIN, EXT_START_TLS, EhloResponse};
 use tokio::net::TcpStream;
@@ -20,6 +16,9 @@ use crate::{
     reply::Diagnostics,
     smtp::{self, COMMAND_TIMEOUT, close_after_rejection, greeting, pre_handoff, quit, temporary},
 };
+
+#[cfg(feature = "test-util")]
+mod testing;
 
 type TlsClient = SmtpClient<TlsStream<TcpStream>>;
 
@@ -100,33 +99,6 @@ impl ExternalSmtp {
             credentials,
             connector,
         })
-    }
-
-    /// Creates an adapter that verifies certificates against explicit trust roots.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if rustls's aws-lc-rs provider stops supporting rustls's
-    /// safe default protocol versions, which would be a bug in rustls.
-    #[must_use]
-    pub fn with_roots(
-        endpoint: SmtpEndpoint,
-        mode: ExternalTls,
-        credentials: SmtpCredentials,
-        roots: RootCertStore,
-    ) -> Self {
-        let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("aws-lc-rs's default provider supports rustls's safe default protocol versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connector = TlsConnector::from(Arc::new(config));
-        Self {
-            endpoint,
-            mode,
-            credentials,
-            connector,
-        }
     }
 
     async fn connect(

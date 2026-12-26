@@ -40,6 +40,7 @@ uuid.workspace = true
 haku-auth = { workspace = true, features = ["test-util"] }
 haku-id = { workspace = true, features = ["test-util"] }
 haku-jobs = { workspace = true, features = ["test-util"] }
+haku-storage = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 

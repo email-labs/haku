@@ -98,8 +98,6 @@ pub enum SetErrorKind {
     MailboxHasEmail,
     /// The Mailbox still has child Mailboxes not destroyed in this call.
     MailboxHasChild,
-    /// The referenced blob does not exist or has expired.
-    BlobNotFound,
     /// The imported blob could not be parsed as an RFC 5322 message.
     InvalidEmail,
 }
@@ -187,12 +185,6 @@ impl SetError {
         Self::described(SetErrorKind::MailboxHasChild, description)
     }
 
-    /// Creates a `blobNotFound` error.
-    #[must_use]
-    pub fn blob_not_found(description: impl Into<String>) -> Self {
-        Self::described(SetErrorKind::BlobNotFound, description)
-    }
-
     /// Creates an `invalidEmail` error.
     #[must_use]
     pub fn invalid_email(description: impl Into<String>) -> Self {
@@ -221,7 +213,6 @@ impl fmt::Display for SetErrorKind {
             Self::AlreadyExists => "alreadyExists",
             Self::MailboxHasEmail => "mailboxHasEmail",
             Self::MailboxHasChild => "mailboxHasChild",
-            Self::BlobNotFound => "blobNotFound",
             Self::InvalidEmail => "invalidEmail",
         };
         formatter.write_str(name)

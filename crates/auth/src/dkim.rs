@@ -68,9 +68,6 @@ const KEK_ID_CONTEXT: &[u8] = b"haku dkim key-encryption key id\0";
 /// Domain separation for the associated data that binds a sealed private key.
 const PRIVATE_KEY_BINDING_CONTEXT: &[u8] = b"haku dkim private key\0";
 
-/// The size of an RSA-2048 `SubjectPublicKeyInfo` in DER, which is what DNS carries in `p=`.
-pub const RSA_2048_SPKI_LENGTH: usize = 294;
-
 /// A DKIM selector name: a DNS label of letters, digits and interior hyphens, stored lowercase.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SelectorName(String);
@@ -536,6 +533,9 @@ mod tests {
     const KEY_HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     const OTHER_KEY_HEX: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
     const INSTANCE: &str = "ddd38c02-be36-4a2e-a537-b104ddebeea0";
+
+    /// The size of an RSA-2048 `SubjectPublicKeyInfo` in DER, which is what DNS carries in `p=`.
+    const RSA_2048_SPKI_LENGTH: usize = 294;
 
     fn split_into(record: &str, width: usize) -> Vec<Vec<u8>> {
         record

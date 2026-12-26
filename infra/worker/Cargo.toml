@@ -31,6 +31,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+haku-delivery = { workspace = true, features = ["test-util"] }
 haku-id = { workspace = true, features = ["test-util"] }
 haku-jobs = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
