@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Starts the console on empty volumes with fresh secrets and drives it in a browser. The tests
-# set Haku up themselves, so nothing here creates data.
+# set Haku up themselves, so nothing here creates data. Arguments go to Playwright, such as
+# `--project=console --shard=1/3`. HAKU_E2E_FAST_SETUP=1 sets Haku up through the API instead.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -12,7 +13,7 @@ if [ "${HAKU_CI_COMPOSE:-0}" = "1" ]; then
   export COMPOSE_FILE="${COMPOSE_FILE}:deploy/docker/ci.compose.yaml:deploy/docker/ci-test.compose.yaml"
 fi
 export HAKU_CONSOLE_PORT=${HAKU_CONSOLE_PORT:-8090}
-export HAKU_COMPUTE_TIMEOUT_SECONDS=${HAKU_COMPUTE_TIMEOUT_SECONDS:-2}
+export HAKU_COMPUTE_TIMEOUT_SECONDS=${HAKU_COMPUTE_TIMEOUT_SECONDS:-5}
 export HAKU_EDGE_HOSTNAME=mx.example.test
 for secret in HAKU_POSTGRES_PASSWORD HAKU_COMPUTE_REGISTRY_PASSWORD HAKU_WORKER_REGISTRY_PASSWORD \
   HAKU_CONTROL_PLANE_SECRET HAKU_AUTH_SECRET HAKU_WORKER_SECRET HAKU_EDGE_SECRET; do
@@ -59,8 +60,4 @@ if [ "${HAKU_TEST_SKIP_BUILD:-0}" != "1" ]; then
   docker compose build migrate compute edge
 fi
 docker compose up --no-build --wait api compute edge smtp-receiver
-if [ "$#" -gt 0 ]; then
-  bun run --cwd apps/console test:e2e -- "$@" 2>&1 | redact
-else
-  bun run --cwd apps/console test:e2e 2>&1 | redact
-fi
+bun run --cwd apps/console test:e2e "$@" 2>&1 | redact
