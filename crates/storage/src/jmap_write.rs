@@ -80,6 +80,19 @@ impl JmapWriteError {
     }
 }
 
+/// A JMAP blob upload to record. Its Message Object is already durable.
+#[derive(Clone, Copy, Debug)]
+pub struct NewUpload<'a> {
+    /// The Message Object the blob is stored as.
+    pub blob_id: &'a MessageObjectKey,
+    /// Size of the blob in octets.
+    pub size: u64,
+    /// The media type the client gave.
+    pub media_type: &'a str,
+    /// When the client uploaded it, in seconds since the Unix epoch.
+    pub uploaded_at: i64,
+}
+
 /// One Mailbox to create in `Mailbox/set`.
 #[derive(Clone, Debug)]
 pub struct CreateMailboxInput {
@@ -308,26 +321,25 @@ impl InstanceDatabases {
     /// Records a JMAP blob upload for a mail account with a 24-hour expiry.
     ///
     /// The upload counts against the Instance's Storage Quota unless its Message Object already
-    /// has a live reference. `uploaded_at` also expires the uploads that lapsed before it.
+    /// has a live reference. Its `uploaded_at` also expires the uploads that lapsed before it.
     ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened, migrated or written, or if
     /// the upload exceeds the Instance's Storage Quota.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an upload needs blob metadata and the applicable storage limit"
-    )]
     pub async fn record_upload(
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        blob_id: &MessageObjectKey,
-        size: u64,
-        media_type: &str,
-        uploaded_at: i64,
+        upload: NewUpload<'_>,
         storage_limits: StorageLimits,
     ) -> Result<(), JmapWriteError> {
+        let NewUpload {
+            blob_id,
+            size,
+            media_type,
+            uploaded_at,
+        } = upload;
         let expires_at = uploaded_at.saturating_add(UPLOAD_RETENTION_SECONDS);
         let mut connection = self.open(instance_id).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;

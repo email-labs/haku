@@ -11,7 +11,7 @@ use haku_core::{
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
 use haku_storage::{
     AppendMessage, CreateMailboxInput, DataType, ExistingPassword, InstanceDatabases,
-    MailboxSetFailure, MailboxSetRequest, NewMessage, UpdateMailboxInput,
+    MailboxSetFailure, MailboxSetRequest, MessageTransfer, NewMessage, UpdateMailboxInput,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -212,10 +212,12 @@ impl Fixture {
             .copy_messages(
                 instance(),
                 &self.account,
-                from,
-                to,
-                &[first_uid()],
-                &[MessageId::from_u128(900)],
+                MessageTransfer {
+                    source_mailbox_id: from,
+                    destination_name: to,
+                    uids: &[first_uid()],
+                    fallback_message_ids: &[MessageId::from_u128(900)],
+                },
                 StorageLimits::default(),
                 NOW,
             )
@@ -232,10 +234,12 @@ impl Fixture {
             .move_messages(
                 instance(),
                 &self.account,
-                from,
-                to,
-                &[first_uid()],
-                &[MessageId::from_u128(901)],
+                MessageTransfer {
+                    source_mailbox_id: from,
+                    destination_name: to,
+                    uids: &[first_uid()],
+                    fallback_message_ids: &[MessageId::from_u128(901)],
+                },
             )
             .await?)
     }

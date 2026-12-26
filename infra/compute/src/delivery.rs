@@ -971,10 +971,12 @@ pub(crate) mod tests {
                     .record_upload(
                         instance,
                         &account.id,
-                        &haku_storage::MessageObjectKey::of(uploaded),
-                        u64::try_from(uploaded.len())?,
-                        "application/octet-stream",
-                        1,
+                        haku_storage::NewUpload {
+                            blob_id: &haku_storage::MessageObjectKey::of(uploaded),
+                            size: u64::try_from(uploaded.len())?,
+                            media_type: "application/octet-stream",
+                            uploaded_at: 1,
+                        },
                         StorageLimits::default(),
                     )
                     .await?;

@@ -13,7 +13,8 @@ use haku_core::{
 };
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
 use haku_storage::{
-    AppendMessage, DataType, DeliveryFingerprint, InstanceDatabases, MessageDelivery, NewMessage,
+    AppendMessage, DataType, DeliveryFingerprint, FlagUpdate, InstanceDatabases, MessageDelivery,
+    MessageTransfer, NewMessage,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -273,9 +274,11 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
             &account,
             inbox.id,
             &[m1.uid],
-            FlagUpdateMode::Add,
-            false,
-            &["$seen".into(), "$Forwarded".into()],
+            FlagUpdate {
+                mode: FlagUpdateMode::Add,
+                deleted: false,
+                keywords: &["$seen".into(), "$Forwarded".into()],
+            },
         )
         .await?;
     assert!(changed);
@@ -296,10 +299,12 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         .copy_messages(
             instance(1),
             &account,
-            inbox.id,
-            "Archive",
-            &[m1.uid, m2.uid],
-            &[],
+            MessageTransfer {
+                source_mailbox_id: inbox.id,
+                destination_name: "Archive",
+                uids: &[m1.uid, m2.uid],
+                fallback_message_ids: &[],
+            },
             StorageLimits::default(),
             NOW,
         )
@@ -318,9 +323,11 @@ async fn store_flags_and_copy_isolate_deleted_per_mailbox() -> TestResult {
         &account,
         inbox.id,
         &[m1.uid],
-        FlagUpdateMode::Add,
-        true,
-        &[],
+        FlagUpdate {
+            mode: FlagUpdateMode::Add,
+            deleted: true,
+            keywords: &[],
+        },
     )
     .await?;
     let expunged = db
@@ -399,10 +406,12 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         .move_messages(
             instance(1),
             &account,
-            inbox.id,
-            "Trash",
-            &[m2.uid],
-            &[MessageId::from_u128(99)],
+            MessageTransfer {
+                source_mailbox_id: inbox.id,
+                destination_name: "Trash",
+                uids: &[m2.uid],
+                fallback_message_ids: &[MessageId::from_u128(99)],
+            },
         )
         .await?;
     assert!(matches!(
@@ -431,9 +440,11 @@ async fn move_and_delete_cleanup_orphaned_messages() -> TestResult {
         &account,
         inbox.id,
         &[m1.uid],
-        FlagUpdateMode::Replace,
-        true,
-        &[],
+        FlagUpdate {
+            mode: FlagUpdateMode::Replace,
+            deleted: true,
+            keywords: &[],
+        },
     )
     .await?;
     db.expunge_mailbox(instance(1), &account, inbox.id, Some(&[m1.uid]))
@@ -641,9 +652,11 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
             &intruder,
             owner_inbox.id,
             &[uid(1)],
-            FlagUpdateMode::Add,
-            false,
-            &["$seen".into()],
+            FlagUpdate {
+                mode: FlagUpdateMode::Add,
+                deleted: false,
+                keywords: &["$seen".into()],
+            },
         )
         .await?
         .0
@@ -658,10 +671,12 @@ async fn another_mail_account_cannot_mutate_or_search_mailbox() -> TestResult {
         db.copy_messages(
             instance(1),
             &intruder,
-            owner_inbox.id,
-            "INBOX",
-            &[uid(1)],
-            &[],
+            MessageTransfer {
+                source_mailbox_id: owner_inbox.id,
+                destination_name: "INBOX",
+                uids: &[uid(1)],
+                fallback_message_ids: &[],
+            },
             StorageLimits::default(),
             NOW,
         )
@@ -820,10 +835,12 @@ async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_
             .copy_messages(
                 instance(1),
                 &account,
-                inbox,
-                "INBOX",
-                &uids[..1],
-                &spare_message_id(),
+                MessageTransfer {
+                    source_mailbox_id: inbox,
+                    destination_name: "INBOX",
+                    uids: &uids[..1],
+                    fallback_message_ids: &spare_message_id(),
+                },
                 limits,
                 NOW,
             )
@@ -845,10 +862,12 @@ async fn a_copy_that_adds_a_message_over_a_storage_quota_is_refused_and_changes_
         .copy_messages(
             instance(1),
             &account,
-            inbox,
-            "INBOX",
-            &uids[..1],
-            &spare_message_id(),
+            MessageTransfer {
+                source_mailbox_id: inbox,
+                destination_name: "INBOX",
+                uids: &uids[..1],
+                fallback_message_ids: &spare_message_id(),
+            },
             StorageLimits {
                 mail_account: Some(400),
                 instance: Some(300),
@@ -882,10 +901,12 @@ async fn a_copy_into_another_mailbox_shares_the_message_so_a_full_mail_account_a
         .copy_messages(
             instance(1),
             &account,
-            inbox,
-            "Archive",
-            &uids,
-            &[],
+            MessageTransfer {
+                source_mailbox_id: inbox,
+                destination_name: "Archive",
+                uids: &uids,
+                fallback_message_ids: &[],
+            },
             StorageLimits {
                 mail_account: Some(300),
                 instance: Some(300),
@@ -916,10 +937,12 @@ async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_fu
     db.copy_messages(
         instance(1),
         &account,
-        inbox,
-        "Archive",
-        &uids[..1],
-        &[],
+        MessageTransfer {
+            source_mailbox_id: inbox,
+            destination_name: "Archive",
+            uids: &uids[..1],
+            fallback_message_ids: &[],
+        },
         unlimited,
         NOW,
     )
@@ -929,10 +952,12 @@ async fn a_copy_into_a_mailbox_that_already_holds_the_message_is_refused_when_fu
         .copy_messages(
             instance(1),
             &account,
-            inbox,
-            "Archive",
-            &uids[..1],
-            &spare_message_id(),
+            MessageTransfer {
+                source_mailbox_id: inbox,
+                destination_name: "Archive",
+                uids: &uids[..1],
+                fallback_message_ids: &spare_message_id(),
+            },
             StorageLimits {
                 mail_account: Some(300),
                 instance: None,
@@ -954,7 +979,16 @@ async fn a_move_is_never_refused_for_storage() -> TestResult {
     db.create_mailbox(instance(1), &account, "Archive").await?;
 
     let outcome = db
-        .move_messages(instance(1), &account, inbox, "Archive", &uids, &[])
+        .move_messages(
+            instance(1),
+            &account,
+            MessageTransfer {
+                source_mailbox_id: inbox,
+                destination_name: "Archive",
+                uids: &uids,
+                fallback_message_ids: &[],
+            },
+        )
         .await?;
 
     assert!(matches!(
@@ -1009,10 +1043,12 @@ async fn a_copied_message_stores_what_its_source_stores() -> TestResult {
         db.copy_messages(
             instance(1),
             &account,
-            inbox.id,
-            "INBOX",
-            &[uid(1)],
-            &[copy],
+            MessageTransfer {
+                source_mailbox_id: inbox.id,
+                destination_name: "INBOX",
+                uids: &[uid(1)],
+                fallback_message_ids: &[copy],
+            },
             StorageLimits::default(),
             NOW,
         )

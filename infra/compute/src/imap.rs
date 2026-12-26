@@ -26,7 +26,9 @@ use haku_core::imap::{
 };
 use haku_id::{InstanceId, MailAccountId, MessageId};
 
-use haku_storage::{self as storage, AppendMessage, InstanceDatabases};
+use haku_storage::{
+    self as storage, AppendMessage, FlagUpdate, InstanceDatabases, MessageTransfer,
+};
 
 use crate::{
     Compute, access::ACCESS_BODY_LIMIT, changes, delivery::received_at, internal_error,
@@ -230,9 +232,11 @@ pub(crate) async fn store_flags(
             &mail_account_id,
             request.mailbox_id,
             &request.uids,
-            request.mode,
-            request.deleted,
-            &request.keywords,
+            FlagUpdate {
+                mode: request.mode,
+                deleted: request.deleted,
+                keywords: &request.keywords,
+            },
         )
         .await
         .map_err(|cause| write_mail_error("cannot update message flags", &cause))?;
@@ -263,10 +267,12 @@ pub(crate) async fn copy_messages(
         .copy_messages(
             instance_id,
             &mail_account_id,
-            request.source_mailbox_id,
-            &request.destination_name,
-            &request.uids,
-            &fallback_ids,
+            MessageTransfer {
+                source_mailbox_id: request.source_mailbox_id,
+                destination_name: &request.destination_name,
+                uids: &request.uids,
+                fallback_message_ids: &fallback_ids,
+            },
             storage_limits,
             now,
         )
@@ -291,10 +297,12 @@ pub(crate) async fn move_messages(
         .move_messages(
             instance_id,
             &mail_account_id,
-            request.source_mailbox_id,
-            &request.destination_name,
-            &request.uids,
-            &fallback_ids,
+            MessageTransfer {
+                source_mailbox_id: request.source_mailbox_id,
+                destination_name: &request.destination_name,
+                uids: &request.uids,
+                fallback_message_ids: &fallback_ids,
+            },
         )
         .await
         .map_err(|cause| write_mail_error("cannot transfer messages", &cause))?;

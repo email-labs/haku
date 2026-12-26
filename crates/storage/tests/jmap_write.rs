@@ -8,8 +8,8 @@ use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, ThreadId};
 use haku_storage::{
     CreateMailboxInput, CreatedMailbox, DataType, DeliveryFingerprint, EmailPatchInput,
     EmailSetFailure, EmailSetRequest, ImportEmailInput, InstanceDatabases, MailboxSetFailure,
-    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, UPLOAD_RETENTION_SECONDS,
-    UpdateEmailInput, UpdateMailboxInput,
+    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, NewUpload,
+    UPLOAD_RETENTION_SECONDS, UpdateEmailInput, UpdateMailboxInput,
 };
 use support::make_every_change_counter_guard_lose;
 
@@ -594,10 +594,12 @@ async fn uploads_expire_after_24_hours_and_email_import_threads() -> TestResult 
         .record_upload(
             instance(1),
             &s.account,
-            &blob,
-            512,
-            "message/rfc822",
-            uploaded_at,
+            NewUpload {
+                blob_id: &blob,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at,
+            },
             StorageLimits::default(),
         )
         .await?;
@@ -745,10 +747,12 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
         .record_upload(
             instance,
             &s.account,
-            &blob,
-            512,
-            "message/rfc822",
-            now,
+            NewUpload {
+                blob_id: &blob,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at: now,
+            },
             StorageLimits::default(),
         )
         .await?;
@@ -766,10 +770,12 @@ async fn live_upload_holds_a_message_object_until_it_expires() -> TestResult {
         .record_upload(
             instance,
             &s.account,
-            &blob,
-            512,
-            "message/rfc822",
-            now - UPLOAD_RETENTION_SECONDS,
+            NewUpload {
+                blob_id: &blob,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at: now - UPLOAD_RETENTION_SECONDS,
+            },
             StorageLimits::default(),
         )
         .await?;
@@ -794,10 +800,12 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
             .record_upload(
                 instance,
                 &s.account,
-                &first,
-                512,
-                "message/rfc822",
-                now,
+                NewUpload {
+                    blob_id: &first,
+                    size: 512,
+                    media_type: "message/rfc822",
+                    uploaded_at: now,
+                },
                 limits,
             )
             .await?;
@@ -808,10 +816,12 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
         .record_upload(
             instance,
             &s.account,
-            &second,
-            512,
-            "message/rfc822",
-            now,
+            NewUpload {
+                blob_id: &second,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at: now,
+            },
             limits,
         )
         .await
@@ -840,10 +850,12 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
         .record_upload(
             instance,
             &s.account,
-            &first,
-            512,
-            "message/rfc822",
-            now - UPLOAD_RETENTION_SECONDS,
+            NewUpload {
+                blob_id: &first,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at: now - UPLOAD_RETENTION_SECONDS,
+            },
             StorageLimits::default(),
         )
         .await?;
@@ -851,10 +863,12 @@ async fn uploads_deduplicate_and_expiry_makes_room_for_new_uploads() -> TestResu
         .record_upload(
             instance,
             &s.account,
-            &second,
-            512,
-            "message/rfc822",
-            now,
+            NewUpload {
+                blob_id: &second,
+                size: 512,
+                media_type: "message/rfc822",
+                uploaded_at: now,
+            },
             limits,
         )
         .await?;

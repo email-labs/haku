@@ -31,7 +31,7 @@ use haku_protocol::jmap::{
     session::Session,
     set::SetError,
 };
-use haku_storage::MessageObjectKey;
+use haku_storage::{MessageObjectKey, NewUpload};
 use http_body_util::LengthLimitError;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -292,10 +292,12 @@ pub(crate) async fn upload(
         .record_upload(
             signed_in.instance_id,
             &signed_in.mail_account_id,
-            &key,
-            size,
-            media_type,
-            uploaded_at,
+            NewUpload {
+                blob_id: &key,
+                size,
+                media_type,
+                uploaded_at,
+            },
             storage_limits,
         )
         .await
