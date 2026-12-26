@@ -16,7 +16,6 @@ This document holds the Rust rules for Haku's mail engine: the shared crates in 
 | Clippy | Correctness, style, complexity and the stricter lints below |
 | rustc lints | Missing docs, missing `Debug`, `unsafe` |
 | `cargo-deny` | Dependency licenses against the allowlist ([ADR 0003](adr/0003-agpl-with-apache-sdk.md)), security advisories, duplicate and banned crates |
-| `cargo-udeps` | Unused dependencies |
 | `wasm32-unknown-unknown` build | Portability of `crates/core`, `crates/protocol` and `crates/id` |
 
 Every lint is set in the workspace `Cargo.toml` and is an error in CI, in tests too. There are no baseline files.
@@ -92,7 +91,7 @@ Enforced by: the `wasm32-unknown-unknown` build in CI, `cargo-deny` bans on Toki
 
 Each service reads its settings into one typed configuration struct when it starts, and passes the parts each component needs down to it. Nothing else reads environment variables. Secrets are held in a type that prints as `[redacted]`.
 
-Enforced by: Clippy's `disallowed_methods` for `std::env::var` outside each service's configuration module.
+Enforced by: review, which keeps `std::env::var` inside each service's configuration module.
 
 ## Identifiers and protocol values are newtypes
 
