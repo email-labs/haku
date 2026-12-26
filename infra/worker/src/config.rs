@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use haku_contract::{
     DEFAULT_MAX_RETRY_WINDOW_DAYS, MAX_RETRY_DELAY_SECONDS_LIMIT, MAX_RETRY_WINDOW_DAYS_LIMIT,
 };
+use haku_core::email_address::is_domain_name;
 use haku_delivery::relay::RelayClient;
 use haku_id::InstanceId;
 use haku_jobs::{
@@ -343,7 +344,7 @@ impl SendingConfig {
         for assignment in file.assignments.values() {
             ensure!(
                 assignment.domains.keys().all(|domain| {
-                    valid_dns_name(domain) && !domain.bytes().any(|byte| byte.is_ascii_uppercase())
+                    is_domain_name(domain) && !domain.bytes().any(|byte| byte.is_ascii_uppercase())
                 }),
                 "assignment Domain overrides must use canonical DNS names"
             );
@@ -417,7 +418,7 @@ impl ConnectionConfig {
             } => {
                 let dns_host = host.strip_suffix('.').unwrap_or(&host);
                 ensure!(
-                    valid_dns_name(dns_host) || host.parse::<IpAddr>().is_ok(),
+                    is_domain_name(dns_host) || host.parse::<IpAddr>().is_ok(),
                     "external_smtp host must be a DNS name or IP address"
                 );
                 ensure!(port != 0, "external_smtp port must be nonzero");
@@ -462,23 +463,6 @@ fn valid_connection_name(name: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         && name != "none"
-}
-
-fn valid_dns_name(name: &str) -> bool {
-    /// RFC 1035 §2.3.4: a name is at most 253 characters in text form, a label at most 63.
-    const DNS_NAME_LIMIT: usize = 253;
-    /// RFC 1035 §2.3.4.
-    const DNS_LABEL_LIMIT: usize = 63;
-    name.len() <= DNS_NAME_LIMIT
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= DNS_LABEL_LIMIT
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
 }
 
 fn setting(name: &str) -> Result<String> {
@@ -596,6 +580,72 @@ mod tests {
                 "{name}={value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sending_config_tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::SendingConfig;
+
+    fn read(host: &str, domain: &str) -> anyhow::Result<SendingConfig> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("password"), "synthetic")?;
+        let path = directory.path().join("sending.json");
+        let config = json!({
+            "connections": { "provider": {
+                "kind": "external_smtp", "host": host, "port": 587, "tls": "starttls",
+                "username": "sender", "password_file": "password",
+            } },
+            "assignments": { "inst_01hzy0f2m8e9rb6w4t7kq3xv5n": {
+                "domains": { domain: "provider" },
+            } },
+        });
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        SendingConfig::read(&path)
+    }
+
+    #[test]
+    fn domain_overrides_are_lowercase_names_without_a_trailing_dot() -> anyhow::Result<()> {
+        read("smtp.example.test", "example.test")?;
+        for domain in ["", "Example.test", "example.test.", "-bad.test", "a..test"] {
+            assert!(
+                read("smtp.example.test", domain)
+                    .is_err_and(|error| error.to_string().contains("Domain overrides")),
+                "{domain:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn external_smtp_host_is_a_dns_name_or_an_ip_address() -> anyhow::Result<()> {
+        for host in [
+            "smtp.example.test",
+            "Smtp.Example.Test.",
+            "192.0.2.1",
+            "2001:db8::1",
+        ] {
+            read(host, "example.test")?;
+        }
+        for host in [
+            "",
+            ".",
+            "smtp..test",
+            "-bad.test",
+            "smtp_1.test",
+            "[2001:db8::1]",
+        ] {
+            assert!(
+                read(host, "example.test")
+                    .is_err_and(|error| error.to_string().contains("external_smtp host")),
+                "{host:?}"
+            );
+        }
+        Ok(())
     }
 }
 

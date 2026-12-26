@@ -4,6 +4,7 @@ use std::{env, net::SocketAddr};
 
 use anyhow::{Context, Result, ensure};
 use haku_contract::DEFAULT_MAX_MESSAGE_SIZE;
+use haku_core::email_address::is_domain_name;
 use haku_protocol::smtp::SessionConfig;
 use haku_telemetry::logging::Logging;
 use reqwest::Url;
@@ -60,9 +61,7 @@ impl Config {
         let jmap_origin = jmap_origin(&setting("HAKU_EDGE_JMAP_ORIGIN")?)?;
         let hostname = setting("HAKU_EDGE_HOSTNAME")?;
         ensure!(
-            hostname
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.'),
+            is_domain_name(hostname.strip_suffix('.').unwrap_or(&hostname)),
             "HAKU_EDGE_HOSTNAME must be a domain name"
         );
         let compute_url: Url = setting("HAKU_COMPUTE_URL")?
