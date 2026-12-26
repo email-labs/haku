@@ -80,6 +80,33 @@ pub struct AppendMessage {
     pub keywords: Vec<String>,
 }
 
+/// The flags an IMAP `STORE` names, and how they change the flags a Message has.
+#[derive(Clone, Copy, Debug)]
+pub struct FlagUpdate<'a> {
+    /// Whether the flags replace the Message's flags, or are added to or removed from them.
+    pub mode: FlagUpdateMode,
+    /// Whether `\Deleted` is among the flags.
+    pub deleted: bool,
+    /// The keywords among the flags.
+    pub keywords: &'a [String],
+}
+
+/// The Messages an IMAP `COPY` or `MOVE` names, and the Mailbox they go to.
+#[derive(Clone, Copy, Debug)]
+pub struct MessageTransfer<'a> {
+    /// The Mailbox the Messages are in.
+    pub source_mailbox_id: MailboxId,
+    /// The path of the Mailbox they go to.
+    pub destination_name: &'a str,
+    /// The UIDs of the Messages in the source Mailbox.
+    pub uids: &'a [Uid],
+    /// Fresh IDs for the Messages the transfer has to duplicate, at least one for each UID.
+    ///
+    /// A Message is duplicated when the destination already holds it, except by a move within
+    /// one Mailbox.
+    pub fallback_message_ids: &'a [MessageId],
+}
+
 /// Result of [`InstanceDatabases::search_mailbox`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchResult {
@@ -281,21 +308,16 @@ impl InstanceDatabases {
     ///
     /// Returns an error if the database cannot be opened or written, or one for which
     /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each argument names one axis of an IMAP STORE operation"
-    )]
     pub async fn store_flags(
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
         mailbox_id: MailboxId,
         uids: &[Uid],
-        mode: FlagUpdateMode,
-        deleted: bool,
-        keywords: &[String],
+        update: FlagUpdate<'_>,
     ) -> Result<(StoreFlagsOutcome, bool), WriteMailError> {
-        let target_keywords = canonicalize_keywords(keywords);
+        let keywords = &canonicalize_keywords(update.keywords);
+        let update = FlagUpdate { keywords, ..update };
         let mailbox_id = &mailbox_id.to_string();
         let mut connection = self.open(instance_id).await?;
         write_mail_account(&mut connection, "write", mail_account_id, || {
@@ -320,56 +342,36 @@ impl InstanceDatabases {
                         false,
                     )));
                 }
-                Ok(try_store_flags(
-                    connection,
-                    &account,
-                    mailbox_id,
-                    uids,
-                    mode,
-                    deleted,
-                    &target_keywords,
-                )
-                .await?)
+                Ok(try_store_flags(connection, &account, mailbox_id, uids, update).await?)
             }
         })
         .await
     }
 
-    /// Copies the listed UIDs from `source_mailbox_id` to `destination_name`.
+    /// Copies the Messages of `transfer` to its destination.
     ///
-    /// `fallback_message_ids` provides fresh IDs when the destination already holds
-    /// the same message (such as copying into the same mailbox); its length must be
-    /// at least `uids.len()`. Such a copy adds a Message, so the guarded write checks it
-    /// against `storage_limits` and refuses it with [`TransferOutcome::OverStorageQuota`] if
-    /// it does not fit. A copy into another mailbox shares the Message and adds nothing, so it
-    /// is never refused. `now` expires uploads when the Instance's usage is read.
+    /// A copy into a mailbox that already holds the Message duplicates it, so the guarded write
+    /// checks it against `storage_limits` and refuses it with
+    /// [`TransferOutcome::OverStorageQuota`] if it does not fit. A copy into another mailbox
+    /// shares the Message and adds nothing, so it is never refused. `now` expires uploads when
+    /// the Instance's usage is read.
     ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened or written, or one for which
     /// [`WriteMailError::is_conflict`] holds if other writes kept winning.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "COPY names its mailboxes and UIDs, and carries the storage check of the Messages it adds"
-    )]
     pub async fn copy_messages(
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: MailboxId,
-        destination_name: &str,
-        uids: &[Uid],
-        fallback_message_ids: &[MessageId],
+        transfer: MessageTransfer<'_>,
         storage_limits: StorageLimits,
         now: i64,
     ) -> Result<TransferOutcome, WriteMailError> {
         self.transfer_messages(
             instance_id,
             mail_account_id,
-            source_mailbox_id,
-            destination_name,
-            uids,
-            fallback_message_ids,
+            transfer,
             TransferMode::Copy {
                 storage_limits,
                 now,
@@ -378,11 +380,10 @@ impl InstanceDatabases {
         .await
     }
 
-    /// Moves the listed UIDs from `source_mailbox_id` to `destination_name`.
+    /// Moves the Messages of `transfer` to its destination.
     ///
-    /// `fallback_message_ids` provides fresh IDs when a different destination mailbox
-    /// already holds the same message; its length must be at least `uids.len()`. A move is
-    /// never refused for storage, so a lowered limit leaves mail free to be reorganised.
+    /// A move is never refused for storage, so a lowered limit leaves mail free to be
+    /// reorganised.
     ///
     /// # Errors
     ///
@@ -392,38 +393,20 @@ impl InstanceDatabases {
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: MailboxId,
-        destination_name: &str,
-        uids: &[Uid],
-        fallback_message_ids: &[MessageId],
+        transfer: MessageTransfer<'_>,
     ) -> Result<TransferOutcome, WriteMailError> {
-        self.transfer_messages(
-            instance_id,
-            mail_account_id,
-            source_mailbox_id,
-            destination_name,
-            uids,
-            fallback_message_ids,
-            TransferMode::Move,
-        )
-        .await
+        self.transfer_messages(instance_id, mail_account_id, transfer, TransferMode::Move)
+            .await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shared COPY and MOVE helper parameterized over the transfer mode"
-    )]
     async fn transfer_messages(
         &self,
         instance_id: InstanceId,
         mail_account_id: &MailAccountId,
-        source_mailbox_id: MailboxId,
-        destination_name: &str,
-        uids: &[Uid],
-        fallback_message_ids: &[MessageId],
+        transfer: MessageTransfer<'_>,
         mode: TransferMode,
     ) -> Result<TransferOutcome, WriteMailError> {
-        let Ok(destination_name) = destination_name.parse::<MailboxPath>() else {
+        let Ok(destination_name) = transfer.destination_name.parse::<MailboxPath>() else {
             return Ok(TransferOutcome::DestinationNotFound);
         };
         let mut connection = self.open(instance_id).await?;
@@ -433,23 +416,23 @@ impl InstanceDatabases {
                     return Ok(Some(TransferOutcome::SourceNotFound));
                 };
                 let tree = MailboxTree::read(connection, mail_account_id).await?;
-                let Some(source) = tree.with_id(source_mailbox_id) else {
+                let Some(source) = tree.with_id(transfer.source_mailbox_id) else {
                     return Ok(Some(TransferOutcome::SourceNotFound));
                 };
                 let Some(destination) = tree.at_path(&destination_name) else {
                     return Ok(Some(TransferOutcome::DestinationNotFound));
                 };
-                Ok(try_transfer_messages(
-                    connection,
-                    mail_account_id,
-                    &account,
-                    source,
-                    destination,
-                    uids,
-                    fallback_message_ids,
-                    mode,
+                Ok(
+                    try_transfer_messages(
+                        connection,
+                        &account,
+                        source,
+                        destination,
+                        transfer,
+                        mode,
+                    )
+                    .await?,
                 )
-                .await?)
             }
         })
         .await
@@ -527,7 +510,6 @@ impl InstanceDatabases {
                     assign_thread(connection, mail_account_id, &message.message).await?;
                 Ok(try_append_message(
                     connection,
-                    mail_account_id,
                     &account,
                     mailbox,
                     thread_id,
@@ -900,14 +882,12 @@ async fn try_store_flags(
     account: &AccountState,
     mailbox_id: &str,
     uids: &[Uid],
-    mode: FlagUpdateMode,
-    deleted: bool,
-    target_keywords: &[String],
+    update: FlagUpdate<'_>,
 ) -> Result<Option<(StoreFlagsOutcome, bool)>, sqlx::Error> {
     let entries = load_flag_entries(connection, mailbox_id, uids).await?;
     let updates: Vec<FlagDelta> = entries
         .iter()
-        .map(|entry| compute_flag_delta(entry, mode, deleted, target_keywords))
+        .map(|entry| compute_flag_delta(entry, update))
         .collect();
     if updates.iter().all(|delta| !delta.any_changed()) {
         return Ok(Some((
@@ -1004,12 +984,12 @@ async fn load_flag_entries(
         .collect()
 }
 
-fn compute_flag_delta(
-    entry: &LoadedFlagEntry,
-    mode: FlagUpdateMode,
-    deleted: bool,
-    target_keywords: &[String],
-) -> FlagDelta {
+fn compute_flag_delta(entry: &LoadedFlagEntry, update: FlagUpdate<'_>) -> FlagDelta {
+    let FlagUpdate {
+        mode,
+        deleted,
+        keywords: target_keywords,
+    } = update;
     let new_deleted = match mode {
         FlagUpdateMode::Replace => deleted,
         FlagUpdateMode::Add => entry.deleted || deleted,
@@ -1094,22 +1074,15 @@ async fn apply_flag_deltas(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "single transaction attempt for COPY or MOVE"
-)]
 async fn try_transfer_messages(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     source: &TreeMailbox,
     destination: &TreeMailbox,
-    uids: &[Uid],
-    fallback_message_ids: &[MessageId],
+    transfer: MessageTransfer<'_>,
     mode: TransferMode,
 ) -> Result<Option<TransferOutcome>, sqlx::Error> {
-    let remove_source = mode.removes_source();
-    let entries = load_transfer_entries(connection, source.id, uids).await?;
+    let entries = load_transfer_entries(connection, source.id, transfer.uids).await?;
     let destination_uid_validity = decode_nonzero(destination.uid_validity)?.into();
     if entries.is_empty() {
         return Ok(Some(TransferOutcome::Completed {
@@ -1120,12 +1093,21 @@ async fn try_transfer_messages(
         }));
     }
     let first_uid = decode_uid(destination.uid_next)?;
-    let existing_in_dest = if source.id == destination.id {
+    let existing_in_destination = if source.id == destination.id {
         HashSet::new()
     } else {
         load_mailbox_message_ids(connection, destination.id).await?
     };
     let count = i64::try_from(entries.len()).expect("entry count fits in i64");
+    let plan = TransferPlan {
+        source_id: source.id,
+        destination_id: destination.id,
+        first_uid,
+        entries,
+        existing_in_destination,
+        fallback_message_ids: transfer.fallback_message_ids,
+        removes_source: mode.removes_source(),
+    };
     account
         .counter
         .write(connection, async |transaction, change| {
@@ -1134,17 +1116,10 @@ async fn try_transfer_messages(
                 now,
             } = mode
             {
-                let duplicated: Vec<u64> = entries
+                let duplicated: Vec<u64> = plan
+                    .entries
                     .iter()
-                    .filter(|entry| {
-                        needs_duplicate(
-                            source,
-                            destination,
-                            remove_source,
-                            &existing_in_dest,
-                            entry,
-                        )
-                    })
+                    .filter(|entry| plan.duplicates(entry))
                     .map(|entry| entry.size)
                     .collect();
                 if !duplicated.is_empty()
@@ -1152,7 +1127,7 @@ async fn try_transfer_messages(
                         transaction,
                         storage_limits,
                         now,
-                        mail_account_id,
+                        account.counter.mail_account_id(),
                         StorageAddition::Copies { sizes: &duplicated },
                     )
                     .await?
@@ -1170,18 +1145,8 @@ async fn try_transfer_messages(
             {
                 return Ok(Attempt::Conflict);
             }
-            let (source_uids, destination_uids) = apply_transfer(
-                transaction,
-                change,
-                source,
-                destination,
-                first_uid,
-                &entries,
-                &existing_in_dest,
-                fallback_message_ids,
-                remove_source,
-            )
-            .await?;
+            let (source_uids, destination_uids) =
+                apply_transfer(transaction, change, &plan).await?;
             Ok(Attempt::Commit(TransferOutcome::Completed {
                 destination_uid_validity,
                 source_uids,
@@ -1219,15 +1184,26 @@ struct TransferEntry {
     size: u64,
 }
 
-/// Whether the entry's Message is copied as a new Message instead of shared with the destination.
-fn needs_duplicate(
-    source: &TreeMailbox,
-    destination: &TreeMailbox,
-    remove_source: bool,
-    existing_in_dest: &HashSet<String>,
-    entry: &TransferEntry,
-) -> bool {
-    (source.id == destination.id && !remove_source) || existing_in_dest.contains(&entry.message_id)
+/// A `COPY` or `MOVE` as one attempt will write it, from the Mailboxes as the attempt read them.
+struct TransferPlan<'a> {
+    source_id: MailboxId,
+    destination_id: MailboxId,
+    /// The UID the first entry gets in the destination. The others follow in order.
+    first_uid: Uid,
+    entries: Vec<TransferEntry>,
+    /// The Messages already in the destination, left empty when it is also the source.
+    existing_in_destination: HashSet<String>,
+    fallback_message_ids: &'a [MessageId],
+    removes_source: bool,
+}
+
+impl TransferPlan<'_> {
+    /// Whether the entry's Message is copied as a new Message instead of shared with the
+    /// destination.
+    fn duplicates(&self, entry: &TransferEntry) -> bool {
+        (self.source_id == self.destination_id && !self.removes_source)
+            || self.existing_in_destination.contains(&entry.message_id)
+    }
 }
 
 async fn load_transfer_entries(
@@ -1277,83 +1253,55 @@ async fn load_mailbox_message_ids(
     Ok(ids.into_iter().collect())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "applies all row inserts and change log records in one atomic transfer"
-)]
 async fn apply_transfer(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     change: &mut MailAccountChange,
-    source: &TreeMailbox,
-    destination: &TreeMailbox,
-    first_uid: Uid,
-    entries: &[TransferEntry],
-    existing_in_dest: &HashSet<String>,
-    fallback_message_ids: &[MessageId],
-    remove_source: bool,
+    plan: &TransferPlan<'_>,
 ) -> Result<(Vec<Uid>, Vec<Uid>), sqlx::Error> {
-    let mut source_uids = Vec::with_capacity(entries.len());
-    let mut destination_uids = Vec::with_capacity(entries.len());
-    let mut fallback_iter = fallback_message_ids.iter();
-    let destination_id = destination.id.to_string();
-    for (offset, entry) in entries.iter().enumerate() {
+    let mut source_uids = Vec::with_capacity(plan.entries.len());
+    let mut destination_uids = Vec::with_capacity(plan.entries.len());
+    let mut fallback_iter = plan.fallback_message_ids.iter();
+    let destination_id = plan.destination_id.to_string();
+    for (offset, entry) in plan.entries.iter().enumerate() {
         let offset = u32::try_from(offset).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-        let new_uid = first_uid
+        let new_uid = plan
+            .first_uid
             .get()
             .checked_add(offset)
             .and_then(Uid::new)
             .ok_or_else(|| {
                 sqlx::Error::Protocol("destination mailbox UID range exhausted".into())
             })?;
-        let new_uid_i64 = i64::from(new_uid.get());
-        let target_message_id = transfer_single_entry(
-            transaction,
-            change,
-            source,
-            destination,
-            entry,
-            new_uid_i64,
-            existing_in_dest,
-            &mut fallback_iter,
-            remove_source,
-        )
-        .await?;
+        let target_message_id =
+            transfer_single_entry(transaction, change, plan, entry, &mut fallback_iter).await?;
         let placement = Placement {
             mailbox_id: &destination_id,
-            uid: new_uid_i64,
+            uid: i64::from(new_uid.get()),
             deleted: entry.deleted,
         };
         place_message(transaction, change, &target_message_id, placement).await?;
         source_uids.push(entry.uid);
         destination_uids.push(new_uid);
     }
-    record_transfer_mailbox_changes(change, source.id, destination.id, remove_source);
+    record_transfer_mailbox_changes(change, plan);
     Ok((source_uids, destination_uids))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "transfers one entry and records its Email/Thread change log entries"
-)]
 async fn transfer_single_entry(
     transaction: &mut Transaction<'_, sqlx::Sqlite>,
     change: &mut MailAccountChange,
-    source: &TreeMailbox,
-    destination: &TreeMailbox,
+    plan: &TransferPlan<'_>,
     entry: &TransferEntry,
-    _new_uid_i64: i64,
-    existing_in_dest: &HashSet<String>,
     fallback_iter: &mut std::slice::Iter<'_, MessageId>,
-    remove_source: bool,
 ) -> Result<String, sqlx::Error> {
-    if remove_source {
+    if plan.removes_source {
         sqlx::query("DELETE FROM mailbox_messages WHERE mailbox_id = ? AND uid = ?")
-            .bind(Text(source.id))
+            .bind(Text(plan.source_id))
             .bind(i64::from(entry.uid.get()))
             .execute(&mut **transaction)
             .await?;
     }
-    if !needs_duplicate(source, destination, remove_source, existing_in_dest, entry) {
+    if !plan.duplicates(entry) {
         change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
         return Ok(entry.message_id.clone());
     }
@@ -1362,23 +1310,18 @@ async fn transfer_single_entry(
         .ok_or_else(|| sqlx::Error::Protocol("missing fallback message ID".into()))?;
     let new_id_str = duplicate_id.to_string();
     copy_message(transaction, change, &entry.message_id, &new_id_str).await?;
-    if remove_source {
+    if plan.removes_source {
         change.record(DataType::Email, &entry.message_id, ChangeKind::Updated);
     }
     Ok(new_id_str)
 }
 
-fn record_transfer_mailbox_changes(
-    change: &mut MailAccountChange,
-    source_id: MailboxId,
-    destination_id: MailboxId,
-    remove_source: bool,
-) {
-    if remove_source {
-        change.record(DataType::Mailbox, source_id, ChangeKind::Counts);
+fn record_transfer_mailbox_changes(change: &mut MailAccountChange, plan: &TransferPlan<'_>) {
+    if plan.removes_source {
+        change.record(DataType::Mailbox, plan.source_id, ChangeKind::Counts);
     }
-    if !remove_source || destination_id != source_id {
-        change.record(DataType::Mailbox, destination_id, ChangeKind::Counts);
+    if !plan.removes_source || plan.destination_id != plan.source_id {
+        change.record(DataType::Mailbox, plan.destination_id, ChangeKind::Counts);
     }
 }
 
@@ -1463,13 +1406,8 @@ async fn load_expunge_targets(
         .collect()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "single transaction attempt for APPEND, with the storage check it makes"
-)]
 async fn try_append_message(
     connection: &mut SqliteConnection,
-    mail_account_id: &MailAccountId,
     account: &AccountState,
     mailbox: &TreeMailbox,
     thread_id: ThreadId,
@@ -1488,7 +1426,7 @@ async fn try_append_message(
                 transaction,
                 storage_limits,
                 now,
-                mail_account_id,
+                account.counter.mail_account_id(),
                 StorageAddition::Message {
                     object: &message.message.message_object,
                     size: message.message.size,

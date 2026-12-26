@@ -9,7 +9,8 @@ use haku_core::{
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
 use haku_storage::{
     CreateMailboxInput, DeliveryFingerprint, EmailSetRequest, ImportEmailInput, InstanceDatabases,
-    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, UpdateMailboxInput,
+    MailboxSetRequest, MessageDelivery, MessageObjectKey, NewMessage, NewUpload,
+    UpdateMailboxInput,
 };
 use sqlx::SqlitePool;
 
@@ -75,10 +76,12 @@ async fn jmap_email_import_is_indexed_for_imap_search() -> TestResult {
     db.record_upload(
         instance(1),
         &account,
-        &blob,
-        512,
-        "message/rfc822",
-        now,
+        NewUpload {
+            blob_id: &blob,
+            size: 512,
+            media_type: "message/rfc822",
+            uploaded_at: now,
+        },
         StorageLimits::default(),
     )
     .await?;

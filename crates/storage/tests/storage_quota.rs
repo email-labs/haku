@@ -12,8 +12,8 @@ use haku_core::{
 use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId, SubmissionId};
 use haku_storage::{
     AppendMessage, DeliveryFingerprint, EmailImportFailure, ImportEmailInput, InstanceDatabases,
-    MessageDelivery, NewMessage, NewSubmission, RecordSubmissionError, SendingLimits,
-    SubmissionStorageCheck, UPLOAD_RETENTION_SECONDS,
+    MessageDelivery, MessageTransfer, NewMessage, NewSubmission, NewUpload, RecordSubmissionError,
+    SendingLimits, SubmissionStorageCheck, UPLOAD_RETENTION_SECONDS,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -306,10 +306,12 @@ async fn copy(
             .copy_messages(
                 instance,
                 account,
-                inbox.id,
-                "INBOX",
-                &[uid],
-                &[new_id],
+                MessageTransfer {
+                    source_mailbox_id: inbox.id,
+                    destination_name: "INBOX",
+                    uids: &[uid],
+                    fallback_message_ids: &[new_id],
+                },
                 limits,
                 NOW,
             )
@@ -337,10 +339,12 @@ async fn upload(
         .record_upload(
             instance,
             account,
-            &candidate.message.message_object,
-            100,
-            "message/rfc822",
-            NOW,
+            NewUpload {
+                blob_id: &candidate.message.message_object,
+                size: 100,
+                media_type: "message/rfc822",
+                uploaded_at: NOW,
+            },
             limits,
         )
         .await
@@ -551,10 +555,12 @@ async fn seed_upload_for_case(
     db.record_upload(
         instance,
         account,
-        &message(3, 3).message.message_object,
-        100,
-        "message/rfc822",
-        NOW - UPLOAD_RETENTION_SECONDS,
+        NewUpload {
+            blob_id: &message(3, 3).message.message_object,
+            size: 100,
+            media_type: "message/rfc822",
+            uploaded_at: NOW - UPLOAD_RETENTION_SECONDS,
+        },
         StorageLimits::default(),
     )
     .await?;

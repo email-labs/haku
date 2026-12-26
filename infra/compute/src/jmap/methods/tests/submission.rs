@@ -5,8 +5,8 @@ use haku_core::{email_address::EmailAddress, storage_quota::StorageLimits};
 use haku_id::{JobId, MailAccountId, MailboxId, MessageId, SubmissionId, ThreadId};
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
-    NewJmapSubmission, NewSubmission, RecordSubmissionError, SendingLimits, SubmissionGuard,
-    SubmissionSource,
+    NewJmapSubmission, NewSubmission, NewUpload, RecordSubmissionError, SendingLimits,
+    SubmissionGuard, SubmissionSource,
 };
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -264,10 +264,12 @@ async fn an_imported_email_with_a_bare_line_ending_is_refused_and_nothing_is_que
         .record_upload(
             fixture.instance,
             &account,
-            &blob,
-            u64::try_from(raw.len())?,
-            "message/rfc822",
-            crate::delivery::received_at().context("system clock")?,
+            NewUpload {
+                blob_id: &blob,
+                size: u64::try_from(raw.len())?,
+                media_type: "message/rfc822",
+                uploaded_at: crate::delivery::received_at().context("system clock")?,
+            },
             StorageLimits::default(),
         )
         .await?;

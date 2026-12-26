@@ -6,7 +6,7 @@ use haku_id::{InstanceId, MailAccountId, MailboxId, MessageId};
 
 use haku_protocol::jmap::{Limits, request::parse_request};
 use haku_storage::{
-    DeliveryFingerprint, InstanceDatabases, MessageDelivery, MessageStorage, NewMessage,
+    DeliveryFingerprint, InstanceDatabases, MessageDelivery, MessageStorage, NewMessage, NewUpload,
 };
 use serde_json::{Value, json};
 
@@ -583,10 +583,12 @@ async fn seed_upload(fixture: &Fixture, raw: &[u8]) -> Result<String> {
         .record_upload(
             instance(),
             &fixture.mail_account_id,
-            &blob_key,
-            u64::try_from(raw.len())?,
-            "message/rfc822",
-            now,
+            NewUpload {
+                blob_id: &blob_key,
+                size: u64::try_from(raw.len())?,
+                media_type: "message/rfc822",
+                uploaded_at: now,
+            },
             StorageLimits::default(),
         )
         .await?;
