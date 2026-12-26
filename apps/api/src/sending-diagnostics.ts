@@ -21,6 +21,9 @@ const failed = (cause: unknown) =>
     cause,
   });
 
+/** Whether a sending Job recorded a failed outcome for at least one recipient. The Job may still be active. */
+const hasFailedRecipient = sql`EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${jobs.recipients} -> 'progress', '[]'::jsonb)) AS p WHERE p ->> 'outcome' IN ('confirmed_failed', 'unconfirmed', 'retry_exhausted'))`;
+
 /** Prints one queue summary per Instance. */
 export const queueSummary = Effect.fn("queueSummary")(function* () {
   const registry = yield* Registry;
@@ -65,7 +68,7 @@ export const inspectQueue = Effect.fn("inspectQueue")(function* (id: string | nu
     'queue_age_ms', (extract(epoch FROM coalesce(${jobs.completedAt}, clock_timestamp()) - ${jobs.createdAt}) * 1000)::bigint,
     'pending_compute_updates', jsonb_array_length(${jobs.pendingComputeUpdates}),
     'state', CASE
-      WHEN ${jobs.completedAt} IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${jobs.recipients} -> 'progress', '[]'::jsonb)) AS p WHERE p ->> 'outcome' IN ('confirmed_failed', 'unconfirmed', 'retry_exhausted')) THEN 'failed'
+      WHEN ${jobs.completedAt} IS NOT NULL AND ${hasFailedRecipient} THEN 'failed'
       WHEN ${jobs.completedAt} IS NOT NULL THEN 'completed'
       WHEN ${jobs.claimedBy} IS NOT NULL AND ${jobs.claimExpiresAt} <= clock_timestamp() THEN 'stalled'
       ELSE 'active' END,
@@ -105,7 +108,7 @@ export const inspectQueue = Effect.fn("inspectQueue")(function* (id: string | nu
   if (id === null) {
     const active = yield* query(sql`${jobs.completedAt} IS NULL`, QUEUE_LIMIT);
     const recent = yield* query(
-      sql`${jobs.completedAt} IS NOT NULL AND ${jobs.completedAt} >= statement_timestamp() - interval '7 days' AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${jobs.recipients} -> 'progress', '[]'::jsonb)) AS p WHERE p ->> 'outcome' IN ('confirmed_failed', 'unconfirmed', 'retry_exhausted'))`,
+      sql`${jobs.completedAt} IS NOT NULL AND ${jobs.completedAt} >= statement_timestamp() - interval '7 days' AND ${hasFailedRecipient}`,
       QUEUE_LIMIT - active.length,
     );
     result = [...active, ...recent];
