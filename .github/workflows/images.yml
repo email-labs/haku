@@ -19,21 +19,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - name: Build the release images
+        uses: docker/bake-action@v6
+        with:
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: runtime
+          load: true
+          set: |
+            api.cache-from=type=gha,scope=docker-release-api
+            api.cache-to=type=gha,mode=max,scope=docker-release-api
+            edge.cache-from=type=gha,scope=docker-release-services
+            edge.cache-to=type=gha,mode=max,scope=docker-release-services
+            compute.cache-from=type=gha,scope=docker-release-services
+            worker.cache-from=type=gha,scope=docker-release-services
+            relay.cache-from=type=gha,scope=docker-release-services
+      - name: Check that the images run as non-root and start
+        run: deploy/docker/smoke-images.sh
+      # Without HAKU_CI_COMPOSE, Compose runs the images built above against the `postgres:18` that
+      # deployments use, instead of mounted host builds against Alpine.
+      - name: Receive and send mail through the release images
+        env:
+          COMPOSE_PROJECT_NAME: haku-ci
+          HAKU_TEST_SKIP_BUILD: "1"
+        run: deploy/docker/test.sh 02-delivery-lifecycle
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/bake-action@v6
+      # The layers verified above come from the builder or its cache, so this only adds tags and labels.
+      - name: Publish the verified images
+        uses: docker/bake-action@v6
         env:
           GIT_SHA: ${{ github.sha }}
           SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
         with:
+          source: .
           files: deploy/docker/docker-bake.hcl
           targets: publish
           push: true
           set: |
-            *.args.CARGO_PROFILE=release
             publish-edge.cache-from=type=gha,scope=docker-release-services
-            publish-edge.cache-to=type=gha,mode=max,scope=docker-release-services
             publish-compute.cache-from=type=gha,scope=docker-release-services

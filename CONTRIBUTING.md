@@ -70,6 +70,7 @@ CI runs on every pull request. Besides the conventions in this document, it runs
 - The Drizzle migrations, with the Rust services' PostgreSQL queries checked against the migrated schema.
 - Rust dependency licenses, advisories and bans with `cargo-deny`, including dependency bans specific to the portable crates.
 - End-to-end tests against Docker Compose, with [`deploy/docker/test.sh`](deploy/docker/test.sh), [`deploy/docker/test-console.sh`](deploy/docker/test-console.sh) and [`deploy/docker/jmap-test-suite.sh`](deploy/docker/jmap-test-suite.sh).
+- When a change touches Dockerfiles, manifests, lockfiles or Compose definitions, a build of the production images, checked with [`deploy/docker/smoke-images.sh`](deploy/docker/smoke-images.sh).
 
 A failing check blocks the merge. The rules behind the lints are in the [coding standards](CODING_STANDARDS.md).
 
