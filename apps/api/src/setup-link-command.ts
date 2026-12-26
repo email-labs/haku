@@ -3,13 +3,14 @@
 import { Data, Effect, Layer } from "effect";
 import { SecureRandom } from "effect/crypto";
 
+import { InvalidArguments } from "./command";
 import { consoleOrigin, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { issueSetupLink } from "./setup";
 
 class SetupLinkFailed extends Data.TaggedError("SetupLinkFailed")<{
   message: string;
-  cause?: unknown;
+  cause: unknown;
 }> {}
 
 /**
@@ -19,7 +20,7 @@ class SetupLinkFailed extends Data.TaggedError("SetupLinkFailed")<{
 export const setupLinkCommand = (args: readonly string[]) =>
   Effect.gen(function* () {
     if (args.length > 0) {
-      return yield* new SetupLinkFailed({ message: "Usage: haku setup-link" });
+      return yield* new InvalidArguments({ message: "Usage: haku setup-link" });
     }
     const registry = yield* registryUrl;
     const link = yield* issueSetupLink(yield* consoleOrigin).pipe(

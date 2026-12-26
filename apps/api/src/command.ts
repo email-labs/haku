@@ -1,6 +1,37 @@
-/** Runtime boundary for the control-plane commands. */
+/** Runtime boundary for the control-plane commands: reads their arguments and reports their failures. */
 
-import { Effect, Logger } from "effect";
+import { parseArgs, type ParseArgsConfig } from "node:util";
+import { InstanceId } from "@haku/id";
+import { Data, Effect, Logger, Schema } from "effect";
+
+/** The arguments a command was given cannot be run. The message says what it accepts. */
+export class InvalidArguments extends Data.TaggedError("InvalidArguments")<{
+  message: string;
+  cause?: unknown;
+}> {}
+
+/** Splits a command line into options and positionals, as `parseArgs` does, or fails without quoting it. */
+export const parseArguments = <T extends ParseArgsConfig & { readonly args: readonly string[] }>(
+  config: T,
+) =>
+  Effect.try({
+    try: () => parseArgs(config),
+    catch: (cause) => new InvalidArguments({ message: "Unknown or malformed option", cause }),
+  });
+
+/** Decodes one argument, or fails with the message that says what it must be. */
+export const decodeArgument = <A>(
+  schema: Schema.ConstraintDecoder<A>,
+  value: unknown,
+  message: string,
+) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError((cause) => new InvalidArguments({ message, cause })),
+  );
+
+/** Decodes the `--instance` option, which has no default, or fails with `InvalidArguments`. */
+export const decodeInstanceOption = (value: string | undefined) =>
+  decodeArgument(InstanceId.schema, value, "--instance must be an Instance ID");
 
 /**
  * Reports sanitized command errors and sets the process exit status. Logs go to stderr, which

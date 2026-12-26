@@ -1,11 +1,10 @@
 /** Chooses the Storage Quota limits that self-hosted first startup records for an Instance. */
 
 import { createInterface } from "node:readline/promises";
-import { parseArgs } from "node:util";
 import { storageBytes } from "@haku/contract/storage-quotas";
-import { Data, Effect, Schema } from "effect";
+import { Effect } from "effect";
 
-class InvalidStorageSetup extends Data.TaggedError("InvalidStorageSetup")<{ message: string }> {}
+import { decodeArgument, InvalidArguments, parseArguments } from "./command";
 
 /** The terminal the first-startup prompt talks to. */
 export interface Terminal {
@@ -46,20 +45,17 @@ const suggestedMailAccountDefault = { bytes: 1024n ** 3n, text: "1 GiB" };
 /** Reads `unlimited`, a byte count, or a size such as `10 GiB` or `500MB`. */
 export const parseLimit = (value: string, name: string) => {
   const text = value.trim().toLowerCase();
-  const invalid = new InvalidStorageSetup({
-    message: `${name} must be a size such as 10GiB, a byte count or unlimited`,
-  });
+  const message = `${name} must be a size such as 10GiB, a byte count or unlimited`;
   if (text === "unlimited") {
     return Effect.succeed(null);
   }
   const match = /^(\d+)\s*([a-z]*)$/.exec(text);
   const unit = units[match?.[2] || "b"];
   if (match?.[1] === undefined || unit === undefined) {
-    return Effect.fail(invalid);
+    return Effect.fail(new InvalidArguments({ message }));
   }
-  return Schema.decodeUnknownEffect(storageBytes)((BigInt(match[1]) * unit).toString()).pipe(
+  return decodeArgument(storageBytes, (BigInt(match[1]) * unit).toString(), message).pipe(
     Effect.map(BigInt),
-    Effect.mapError(() => invalid),
   );
 };
 
@@ -94,7 +90,7 @@ const unattendedFirstStartup = (flags: StorageFlags) => {
   return missing.length === 0
     ? Effect.void
     : Effect.fail(
-        new InvalidStorageSetup({
+        new InvalidArguments({
           message:
             `First startup needs Storage Quota limits and nobody is there to be asked: set ${missing.join(" and ")}. ` +
             "Give a size such as 10GiB, or unlimited to set no limit.",
@@ -141,13 +137,9 @@ export const resolveStorageSetup = Effect.fn("resolveStorageSetup")(function* (i
 export const parseStorageFlags = Effect.fn("parseStorageFlags")(function* (
   args: readonly string[],
 ) {
-  const { values } = yield* Effect.try({
-    try: () =>
-      parseArgs({
-        args: [...args],
-        options: { limit: { type: "string" }, "mail-account-default": { type: "string" } },
-      }),
-    catch: () => new InvalidStorageSetup({ message: "Unknown or malformed option" }),
+  const { values } = yield* parseArguments({
+    args,
+    options: { limit: { type: "string" }, "mail-account-default": { type: "string" } },
   });
   const flags: { limit?: string; mailAccountDefault?: string } = {};
   if (values.limit !== undefined) {
