@@ -51,7 +51,7 @@ Once a workspace exists, its manifest is the source of truth for versions. This 
 | Typeface | Ioskeley Mono v2.2.0 (SIL OFL 1.1) for all text, self-hosted in `packages/ui/src/fonts` from the release's `IoskeleyMono-Web.zip` (weights 300, 400, 500 and 700 only); no npm package exists | Candidate |
 | Icons | Carbon (`@carbon/icons-react` 11.93.0 exact, Apache-2.0), behind `Glyph` | Decided ([icon design](design.md#feel)); it depends on `@ibm/telemetry-js`, whose install script must stay blocked (Bun blocks it unless the package is trusted) |
 | Syntax highlighting | Shiki 4.6.1 (JavaScript regex engine, a few grammars), behind `CodeBlock` in `@haku/ui` | Candidate |
-| Charts | Recharts 3.8.0 (exact), behind the shadcn `chart` primitive and `BarChart` in `@haku/ui` | Candidate; the shadcn chart component is built on it. It adds a sizeable bundle (D3 helpers, about 100 KB gzipped), so load chart screens lazily |
+| Charts | Recharts 3.11.3 (exact), behind the shadcn `chart` primitive and `BarChart` in `@haku/ui` | Candidate; the shadcn chart component is built on it. It adds a sizeable bundle (D3 helpers, about 100 KB gzipped), so load chart screens lazily |
 | Third-party component registry | Kibo UI, through the shadcn CLI | Candidate |
 | Command menu | cmdk, through shadcn `command` | Candidate |
 | Dithered components | dithercn, through the shadcn CLI (`@dithercn`) | Candidate; MIT, copied in and modified, with its notice in `packages/ui/THIRD_PARTY_NOTICES.md` ([research](research/dithercn-licence.md)) |

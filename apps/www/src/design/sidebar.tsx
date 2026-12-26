@@ -1,7 +1,7 @@
 import { Glyph } from "@haku/ui/components/glyph";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
+import { cn } from "@haku/ui/lib/utils";
 import { Collapsible, CollapsibleTrigger } from "@haku/ui/components/collapsible";
 import { Text } from "@haku/ui/components/text";
 

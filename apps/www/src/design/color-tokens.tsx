@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@haku/ui/lib/utils";
 import { Text } from "@haku/ui/components/text";
 import { useCopy } from "@haku/ui/hooks/use-copy";
 
