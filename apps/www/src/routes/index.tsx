@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { buttonVariants } from "@haku/ui/components/button";
 import { Text } from "@haku/ui/components/text";
-import { cn } from "cn";
+import { cn } from "@haku/ui/lib/utils";
 
 import { AsciiBackground } from "@haku/ui/lib/ascii/background";
 import { SpinningEnvelope } from "@haku/ui/lib/ascii/envelope";
