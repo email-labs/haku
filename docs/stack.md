@@ -133,7 +133,7 @@ Constraints:
 | Backups | Consistent instance snapshots and message manifests | Candidate |
 | Packaging | OCI images, multi-stage builds | Candidate |
 | CI | GitHub Actions ([checks](../CONTRIBUTING.md#checks)) | Direction |
-| JMAP conformance | `jmapio/jmap-test-suite`, pinned in [`jmap-test-suite.sh`](../deploy/docker/jmap-test-suite.sh) (unlicensed, not vendored) | Direction |
+| JMAP conformance | `jmapio/jmap-test-suite`, pinned in [`jmap-test-suite.commit`](../deploy/docker/jmap-test-suite.commit) (unlicensed, not vendored) | Direction |
 | Local integration | Docker Compose | Direction |
 | Dependency updates | Dependabot, weekly, for bun (`bun.lock`), Cargo, the Docker images in `deploy/docker` and GitHub Actions, configured in [`dependabot.yml`](../.github/dependabot.yml). It ignores the control-plane pins until [#137](https://github.com/email-labs/haku/issues/137) relaxes them, so those are upgraded by hand, and aws-lc-rs 1.20 and later until `mail-auth` builds the same `aws-lc-sys` version | Direction. Renovate was not chosen; Dependabot reads `bun.lock` but not the binary `bun.lockb` |
 

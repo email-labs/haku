@@ -15,15 +15,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
+      - uses: ./.github/actions/setup-bun
       - name: Check prebuilt Console assets cache
         id: console-dist
-        uses: actions/cache/restore@v4
-        with:
-          path: apps/console/dist/client
-          key: console-dist-v3-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/*/src/**', 'packages/*/package.json') }}
+        uses: ./.github/actions/restore-console-dist
       - run: bun install --frozen-lockfile
       - name: Format, lint, typecheck, build and fast unit tests
         env:
@@ -33,16 +28,14 @@ jobs:
         if: steps.console-dist.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: apps/console/dist/client
-          key: console-dist-v3-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/*/src/**', 'packages/*/package.json') }}
+          path: ${{ steps.console-dist.outputs.path }}
+          key: ${{ steps.console-dist.outputs.key }}
 
   console-tests:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
+      - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       - run: bun run --filter @haku/console test -- --pool=threads
 
@@ -56,15 +49,10 @@ jobs:
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
+      - uses: ./.github/actions/setup-bun
       - name: Check prebuilt Console assets cache
         id: console-dist
-        uses: actions/cache/restore@v4
-        with:
-          path: apps/console/dist/client
-          key: console-dist-v3-${{ hashFiles('bun.lock', 'apps/console/src/**', 'apps/console/package.json', 'apps/console/vite.config.ts', 'packages/*/src/**', 'packages/*/package.json') }}
+        uses: ./.github/actions/restore-console-dist
       - name: Start PostgreSQL and install Bun dependencies in parallel
         run: |
           set -euo pipefail
@@ -120,29 +108,14 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_TERM_COLOR: always
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
+      - uses: ./.github/actions/setup-bun
       - name: Restore prebuilt CI binary pack
         id: bin-pack
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            target/ci/haku-compute
-            target/ci/haku-edge
-            target/ci/haku-worker
-            target/ci/haku-relay
-            target/ci/healthcheck
-            target/ci/dkim-verifier
-          key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
+        uses: ./.github/actions/restore-ci-bins
       - name: Start PostgreSQL and install dependencies in parallel
-        env:
-          BIN_PACK_HIT: ${{ steps.bin-pack.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           (
@@ -161,30 +134,18 @@ jobs:
           bun install --frozen-lockfile &
           p2=$!
           s=0
-          if [ "$BIN_PACK_HIT" != "1" ]; then
-            rustup toolchain install 1.100.1 --profile minimal --no-self-update &
-            p3=$!
-            wait "$p3" || s=1
-          fi
           wait "$p1" || s=1
           wait "$p2" || s=1
           exit "$s"
-      - uses: taiki-e/install-action@v2
+      - uses: ./.github/actions/setup-rust
         if: steps.bin-pack.outputs.cache-hit != 'true'
         with:
-          tool: mold
-      - uses: Swatinem/rust-cache@v2
-        if: steps.bin-pack.outputs.cache-hit != 'true'
-        with:
-          prefix-key: v2-rust
+          toolchain: minimal
           shared-key: ci-bins
-          cache-workspace-crates: true
-          save-if: "false"
+          save-cache: "false"
       - name: Build Compute and Edge
         if: steps.bin-pack.outputs.cache-hit != 'true'
-        run: |
-          python3 deploy/ci/sync-cargo-mtimes.py
-          cargo build --locked --profile ci --bin haku-compute --bin haku-edge
+        run: deploy/ci/build-bins.sh haku-compute haku-edge
       - name: Provision through Compute, receive through Edge and read over JMAP
         # GitHub rejects a script over 21,000 characters that contains an expression.
         env:

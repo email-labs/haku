@@ -1,6 +1,7 @@
 # CI-only overlay that mounts host-built Rust binaries and the workspace Bun app into
 # lightweight base images, skipping multi-stage Docker builds on pull requests while
 # preserving the full Compose network, distroless runtime, and PostgreSQL topology.
+# deploy/ci/prepare-compose.sh makes the haku-ci-* images.
 services:
   postgres:
     image: postgres:18-alpine
@@ -21,7 +22,7 @@ services:
       start_interval: 200ms
 
   migrate:
-    image: oven/bun:1.4.5-slim
+    image: haku-ci-bun
     working_dir: /app/apps/api
     volumes:
       - .:/app:ro
@@ -30,7 +31,7 @@ services:
     image: postgres:18-alpine
 
   api:
-    image: oven/bun:1.4.5-slim
+    image: haku-ci-bun
     working_dir: /app/apps/api
     volumes:
       - .:/app:ro

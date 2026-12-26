@@ -21,18 +21,11 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
-      - uses: taiki-e/install-action@v2
+      - uses: ./.github/actions/setup-rust
         with:
-          tool: mold,nextest,cargo-deny@0.22.3
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-rust
-          cache-workspace-crates: true
-      - name: Sync workspace mtimes for incremental cache hits
-        run: python3 deploy/ci/sync-cargo-mtimes.py
-      - name: Formatting and dependency policy
+          toolchain: full
+          tools: nextest,cargo-deny@0.22.3
+      - name: Formatting, dependency policy and the modification time sync
         run: |
           set -euo pipefail
           cargo fmt --all -- --check &
@@ -44,17 +37,18 @@ jobs:
             cargo deny --locked --manifest-path crates/id/Cargo.toml --config deny-portable.toml check bans
           ) &
           p2=$!
+          python3 deploy/ci/test_sync_cargo_mtimes.py &
+          p3=$!
           s=0
           wait "$p1" || s=1
           wait "$p2" || s=1
+          wait "$p3" || s=1
           exit "$s"
       - name: Build the portable crates for WebAssembly
         run: |
           cargo build --locked --target wasm32-unknown-unknown -p haku-core -p haku-protocol --all-features
           cargo build --locked --target wasm32-unknown-unknown -p haku-id --no-default-features
       - name: Clippy and non-registry workspace tests
-        env:
-          RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           # Every crate but those test-registry runs, so a new crate is tested by default.
@@ -65,137 +59,64 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
-    env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v4
       - name: Check prebuilt CI binary pack cache
         id: bin-pack
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-ci-bins
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            target/ci/haku-compute
-            target/ci/haku-edge
-            target/ci/haku-worker
-            target/ci/haku-relay
-            target/ci/healthcheck
-            target/ci/dkim-verifier
-          key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: mold
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-rust
+          toolchain: minimal
           shared-key: ci-bins
-          cache-workspace-crates: true
-      - name: Sync workspace mtimes for incremental cache hits
-        run: python3 deploy/ci/sync-cargo-mtimes.py
       - name: Build Edge, Compute, Worker, Relay, Healthcheck and DKIM verifier
-        run: |
-          cargo build --locked --profile ci --bin haku-edge --bin haku-compute --bin haku-worker --bin haku-relay
-          if [ ! -x target/ci/healthcheck ] || [ deploy/docker/healthcheck.rs -nt target/ci/healthcheck ]; then
-            rustc -O deploy/docker/healthcheck.rs -o target/ci/healthcheck
-          fi
-          deploy/ci/build-dkim-verifier.sh ci target/ci/dkim-verifier
+        run: deploy/ci/build-bins.sh
       - name: Save prebuilt CI binary pack
         if: steps.bin-pack.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            target/ci/haku-compute
-            target/ci/haku-edge
-            target/ci/haku-worker
-            target/ci/haku-relay
-            target/ci/healthcheck
-            target/ci/dkim-verifier
-          key: ci-bin-pack-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**', 'infra/**', 'deploy/docker/healthcheck.rs') }}
-      - name: Check cached CI Docker base images
-        id: docker-base
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/ci-base-images.tar
-          key: ci-docker-base-v1-pg18-bun145-py314-d13
-          lookup-only: true
-      - name: Pack CI Docker base images
-        if: steps.docker-base.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          for image in postgres:18-alpine oven/bun:1.4.5-slim python:3.14-alpine gcr.io/distroless/cc-debian13:nonroot; do
-            docker pull --quiet "$image" &
-          done
-          wait
-          ctx=$(mktemp -d)
-          mkdir -p "$ctx/instances"
-          printf 'FROM gcr.io/distroless/cc-debian13:nonroot\nCOPY --chown=nonroot:nonroot instances /var/lib/haku/instances\n' > "$ctx/Dockerfile"
-          docker build --quiet -t haku-ci-compute-base "$ctx" >/dev/null
-          rm -rf "$ctx"
-          docker save \
-            postgres:18-alpine \
-            oven/bun:1.4.5-slim \
-            python:3.14-alpine \
-            gcr.io/distroless/cc-debian13:nonroot \
-            haku-ci-compute-base \
-            -o "$RUNNER_TEMP/ci-base-images.tar"
-      - name: Save CI Docker base images cache
-        if: steps.docker-base.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/ci-base-images.tar
-          key: ci-docker-base-v1-pg18-bun145-py314-d13
+          path: ${{ steps.bin-pack.outputs.path }}
+          key: ${{ steps.bin-pack.outputs.key }}
 
   test-registry:
     runs-on: ubuntu-24.04
     env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
       HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
       HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
-      - name: Start PostgreSQL and install Rust toolchain in parallel
+      # Its image downloads while Rust is set up.
+      - name: Start PostgreSQL in the background
         run: |
-          set -euo pipefail
-          (
-            docker run -d --name pg-ci -p 127.0.0.1:5432:5432 \
-              -e POSTGRES_HOST_AUTH_METHOD=trust \
-              postgres:18-alpine \
-              postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-            for _ in $(seq 1 100); do
-              if pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then
-                break
-              fi
-              sleep 0.2
-            done
-            for f in apps/api/drizzle/*/migration.sql; do
-              psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
-            done
-            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
-              --set=compute_password=ci --set=worker_password=ci \
-              --file=deploy/docker/registry-roles.sql
-          ) &
-          p1=$!
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update &
-          p2=$!
-          s=0
-          wait "$p1" || s=1
-          wait "$p2" || s=1
-          exit "$s"
-      - uses: taiki-e/install-action@v2
+          docker run --detach --name pg-ci --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_HOST_AUTH_METHOD=trust \
+            postgres:18-alpine \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            >"$RUNNER_TEMP/postgres.log" 2>&1 &
+      - uses: ./.github/actions/setup-rust
         with:
-          tool: mold,nextest
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-rust
-          cache-workspace-crates: true
-      - name: Sync workspace mtimes for incremental cache hits
-        run: python3 deploy/ci/sync-cargo-mtimes.py
+          toolchain: minimal
+          tools: nextest
+      - name: Prepare the Platform Registry
+        run: |
+          for _ in $(seq 1 300); do
+            if pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ! pg_isready -U postgres -h 127.0.0.1; then
+            cat "$RUNNER_TEMP/postgres.log" >&2
+            exit 1
+          fi
+          for f in apps/api/drizzle/*/migration.sql; do
+            psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --file="$f"
+          done
+          psql "$HAKU_REGISTRY_URL" --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
+            --set=compute_password=ci --set=worker_password=ci \
+            --file=deploy/docker/registry-roles.sql
       - name: Run Compute, Jobs and Worker tests
         run: |
           cargo nextest run --locked --all-features -p haku-compute -p haku-jobs -p haku-worker

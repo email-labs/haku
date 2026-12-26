@@ -112,14 +112,17 @@ cat >"$WORK_DIR/jmap-config.json" <<JSON
 JSON
 
 # Fetch and build jmap-test-suite at the pinned commit (unlicensed, not vendored),
-# or reuse a prebuilt checkout supplied via JMAP_TEST_SUITE_DIR.
-JMAP_TEST_SUITE_COMMIT=0f2c117dc5f3621bfa50cb0b8b4d4ac87a4154be
+# unless JMAP_TEST_SUITE_DIR already holds a build of that commit.
+JMAP_TEST_SUITE_COMMIT=$(<deploy/docker/jmap-test-suite.commit)
 JMAP_TEST_SUITE_DIR="${JMAP_TEST_SUITE_DIR:-$WORK_DIR/jmap-test-suite}"
-if [ ! -f "$JMAP_TEST_SUITE_DIR/dist/cli.js" ]; then
+if [ "$(git -C "$JMAP_TEST_SUITE_DIR" rev-parse HEAD 2>/dev/null)" != "$JMAP_TEST_SUITE_COMMIT" ] ||
+  [ ! -f "$JMAP_TEST_SUITE_DIR/dist/cli.js" ]; then
   git init --quiet "$JMAP_TEST_SUITE_DIR"
-  git -C "$JMAP_TEST_SUITE_DIR" remote add origin https://github.com/jmapio/jmap-test-suite
-  git -C "$JMAP_TEST_SUITE_DIR" fetch --quiet --depth 1 origin "$JMAP_TEST_SUITE_COMMIT"
-  git -C "$JMAP_TEST_SUITE_DIR" checkout --quiet FETCH_HEAD
+  # Removed first, so an interrupted build is never taken for a finished one.
+  rm -rf "$JMAP_TEST_SUITE_DIR/dist"
+  git -C "$JMAP_TEST_SUITE_DIR" fetch --quiet --depth 1 \
+    https://github.com/jmapio/jmap-test-suite "$JMAP_TEST_SUITE_COMMIT"
+  git -C "$JMAP_TEST_SUITE_DIR" checkout --quiet --detach FETCH_HEAD
   (
     cd "$JMAP_TEST_SUITE_DIR"
     npm install --quiet
