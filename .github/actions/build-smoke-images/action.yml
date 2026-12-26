@@ -4,10 +4,10 @@ description: Builds the runtime Docker Bake targets with shared GHA cache scopes
 runs:
   using: composite
   steps:
-    - uses: docker/setup-buildx-action@v3
+    - uses: docker/setup-buildx-action@v4
     # The scopes are shared between ci.yml and images.yml so pull requests inherit the cache of main.
     - name: Build the production images
-      uses: docker/bake-action@v6
+      uses: docker/bake-action@v7
       with:
         source: .
         files: deploy/docker/docker-bake.hcl
