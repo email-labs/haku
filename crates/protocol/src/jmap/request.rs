@@ -54,14 +54,6 @@ pub struct Request {
     pub created_ids: Option<Map<String, Value>>,
 }
 
-impl Request {
-    /// Returns whether the client listed the capability in `using`.
-    #[must_use]
-    pub fn uses(&self, capability: &str) -> bool {
-        self.using.iter().any(|used| used == capability)
-    }
-}
-
 /// A JMAP API response (RFC 8620 section 3.4).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,8 +468,7 @@ mod tests {
             .map(|call| &call.call_id)
             .collect();
         assert_eq!(ids, ["first", "second"]);
-        assert!(request.uses("urn:ietf:params:jmap:core"));
-        assert!(!request.uses("urn:ietf:params:jmap:mail"));
+        assert_eq!(request.using, ["urn:ietf:params:jmap:core"]);
         Ok(())
     }
 

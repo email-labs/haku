@@ -46,18 +46,6 @@ pub struct FetchResponse<'m> {
 }
 
 impl<'m> FetchResponse<'m> {
-    /// Octets this response allocated itself, beyond what it borrows from the message.
-    #[must_use]
-    pub fn owned_len(&self) -> usize {
-        self.chunks
-            .iter()
-            .map(|chunk| match chunk {
-                Chunk::Owned(bytes) => bytes.len(),
-                Chunk::Borrowed(_) => 0,
-            })
-            .sum()
-    }
-
     /// Joins the chunks, for tests and small responses.
     #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {

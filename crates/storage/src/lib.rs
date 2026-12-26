@@ -91,6 +91,7 @@ pub struct RemoveMailAccountError(#[from] sqlx::Error);
 pub struct DeleteInstanceError(#[from] std::io::Error);
 
 /// A mail account could not be looked up.
+#[cfg(feature = "test-util")]
 #[derive(Debug, thiserror::Error)]
 #[error("could not read the mail account")]
 pub struct ReadMailAccountError(#[from] sqlx::Error);
@@ -365,6 +366,7 @@ impl InstanceDatabases {
     /// # Errors
     ///
     /// Returns an error if the database cannot be opened, migrated or read.
+    #[cfg(feature = "test-util")]
     pub async fn mail_account_exists(
         &self,
         instance_id: InstanceId,

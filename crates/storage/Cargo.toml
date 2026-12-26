@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Exposes `InstanceDatabases::mail_account_exists` to tests.
+test-util = []
+
 [dependencies]
 aws-lc-rs.workspace = true
 haku-core.workspace = true
@@ -17,6 +21,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 haku-id = { workspace = true, features = ["test-util"] }
+haku-storage = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio.workspace = true
 

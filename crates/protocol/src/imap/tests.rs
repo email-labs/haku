@@ -13,7 +13,7 @@ use haku_id::MailboxId;
 use secrecy::ExposeSecret;
 
 use super::{
-    AppendRequest, Authentication, CachedImapMetadata, Event, ExpungeRequest, FetchRequest,
+    AppendRequest, Authentication, CachedImapMetadata, Chunk, Event, ExpungeRequest, FetchRequest,
     MailboxRead, SearchRequest, SearchResult, Session, StoreRequest, TransferRequest,
 };
 
@@ -673,7 +673,15 @@ fn large_message_is_borrowed_not_copied() {
     };
     let response = session.fetch_response(&request.messages[0], None, Some(&body));
     // The response allocates only its framing, whatever the message size.
-    assert!(response.owned_len() < 256, "{}", response.owned_len());
+    let owned: usize = response
+        .chunks
+        .iter()
+        .map(|chunk| match chunk {
+            Chunk::Owned(bytes) => bytes.len(),
+            Chunk::Borrowed(_) => 0,
+        })
+        .sum();
+    assert!(owned < 256, "{owned}");
     assert!(response.to_vec().len() > 2 * body.len());
 }
 

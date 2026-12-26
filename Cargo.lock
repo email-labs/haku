@@ -784,6 +784,7 @@ name = "haku-delivery"
 version = "0.1.0"
 dependencies = [
  "haku-core",
+ "haku-delivery",
  "haku-telemetry",
  "http",
  "httparse",
@@ -913,6 +914,7 @@ dependencies = [
  "aws-lc-rs",
  "haku-core",
  "haku-id",
+ "haku-storage",
  "sqlx",
  "tempfile",
  "thiserror",
