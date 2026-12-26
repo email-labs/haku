@@ -1446,4 +1446,35 @@ impl Fixture {
         .await?;
         Ok(())
     }
+
+    pub(crate) fn into_parts(self) -> (std::sync::Arc<Compute>, SchemaCleanup) {
+        (
+            std::sync::Arc::new(self.compute),
+            SchemaCleanup {
+                _directory: self.directory,
+                registry: self.registry,
+                schema: self.schema,
+            },
+        )
+    }
+}
+
+/// Drops a fixture's private PostgreSQL schema once a shared [`Compute`] finishes.
+pub(crate) struct SchemaCleanup {
+    _directory: TempDir,
+    registry: PgPool,
+    schema: String,
+}
+
+impl SchemaCleanup {
+    pub(crate) async fn cleanup(self, compute: std::sync::Arc<Compute>) -> Result<()> {
+        compute.registry.close().await;
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP SCHEMA {} CASCADE",
+            self.schema
+        )))
+        .execute(&self.registry)
+        .await?;
+        Ok(())
+    }
 }

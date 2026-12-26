@@ -209,7 +209,8 @@ fn registry_error(error: &JobRegistryError) -> StatusCode {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
+    use std::sync::Arc;
+
     use axum::{
         Json,
         body::{Body, to_bytes},
@@ -223,7 +224,7 @@ mod tests {
     use haku_storage::{DkimMode, SendingLimits};
     use sqlx::types::Text;
 
-    use super::{prepare, queue};
+    use super::prepare;
     use crate::submission::tests::{DOMAIN, Fixture, NOW};
 
     async fn answer(response: Response) -> anyhow::Result<(StatusCode, Vec<u8>)> {
@@ -277,18 +278,19 @@ mod tests {
             .await?;
         add_connection(&fixture).await?;
 
-        let refusal = queue(&fixture.compute, request(&fixture, from)?)
+        let req = request(&fixture, from)?;
+        let (compute, cleanup) = fixture.into_parts();
+        let response = prepare(State(Arc::clone(&compute)), Ok(Json(req)))
             .await
-            .err()
-            .context("the Test Send was queued without a key-encryption key")?;
-        let (status, body) = answer(refusal.into_response()).await?;
+            .into_response();
+        let (status, body) = answer(response).await?;
 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body)?,
             serde_json::json!({"error": "dkim_kek_missing"})
         );
-        fixture.cleanup().await
+        cleanup.cleanup(compute).await
     }
 
     #[tokio::test]
@@ -340,21 +342,27 @@ mod tests {
         .await?;
         add_connection(&fixture).await?;
 
-        let result = queue(&fixture.compute, request(&fixture, sender.clone())?).await;
-        assert!(matches!(result, Ok(None)));
-        let databases = &fixture.compute.databases;
+        let instance = fixture.instance;
+        let req = request(&fixture, sender.clone())?;
+        let (compute, cleanup) = fixture.into_parts();
+        let response = prepare(State(Arc::clone(&compute)), Ok(Json(req)))
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
         assert_eq!(
-            databases
-                .instance_storage_usage(fixture.instance, 1_800_000_000)
+            compute
+                .databases
+                .instance_storage_usage(instance, 1_800_000_000)
                 .await?,
             0
         );
         assert_eq!(
-            databases
-                .mail_account_storage_usage(fixture.instance, &sender)
+            compute
+                .databases
+                .mail_account_storage_usage(instance, &sender)
                 .await?,
             Some(0)
         );
-        fixture.cleanup().await
+        cleanup.cleanup(compute).await
     }
 }

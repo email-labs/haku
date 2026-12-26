@@ -246,6 +246,10 @@ class Versions(BrokenCopy):
         self.replace(CI, r"actions/checkout@v4", f"actions/checkout@{'a' * 40}", count=0)
         self.assertEqual(run(self.root).stderr, "")
 
+    def test_unrelated_commit_sha_in_other_script_is_allowed(self):
+        self.write("deploy/ci/other-helper.sh", f"#!/usr/bin/env bash\nOTHER_REV={'b' * 40}\n")
+        self.assertEqual(run(self.root).stderr, "")
+
 
 class Dockerfiles(BrokenCopy):
     def test_dependency_without_its_manifest(self):
@@ -261,6 +265,18 @@ class Dockerfiles(BrokenCopy):
         self.replace("packages/id/package.json", r'"dependencies": \{', dependencies)
         self.replace("package.json", r'"packages/id"', '"packages/id", "packages/new"')
         self.write("packages/new/package.json", '{"name": "@haku/new"}')
+        self.assert_problems(
+            "packages/new is not copied for apps/api",
+            "packages/new is not copied for apps/console",
+            "packages/new/package.json is not copied for apps/api, before `bun install`",
+            "packages/new/package.json is not copied for apps/console, before `bun install`",
+        )
+
+    def test_semver_workspace_dependency_is_detected(self):
+        dependencies = '"dependencies": { "@haku/new": "^0.1.0",'
+        self.replace("packages/id/package.json", r'"dependencies": \{', dependencies)
+        self.replace("package.json", r'"packages/id"', '"packages/id", "packages/new"')
+        self.write("packages/new/package.json", '{"name": "@haku/new", "version": "0.1.0"}')
         self.assert_problems(
             "packages/new is not copied for apps/api",
             "packages/new is not copied for apps/console",

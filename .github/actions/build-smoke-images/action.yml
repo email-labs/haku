@@ -1,0 +1,26 @@
+name: Build and smoke-check production Docker images
+description: Builds the runtime Docker Bake targets with shared GHA cache scopes and runs the image smoke check.
+
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v3
+    # The scopes are shared between ci.yml and images.yml so pull requests inherit the cache of main.
+    - name: Build the production images
+      uses: docker/bake-action@v6
+      with:
+        source: .
+        files: deploy/docker/docker-bake.hcl
+        targets: runtime
+        load: true
+        set: |
+          api.cache-from=type=gha,scope=docker-release-api
+          api.cache-to=type=gha,mode=max,scope=docker-release-api
+          edge.cache-from=type=gha,scope=docker-release-services
+          edge.cache-to=type=gha,mode=max,scope=docker-release-services
+          compute.cache-from=type=gha,scope=docker-release-services
+          worker.cache-from=type=gha,scope=docker-release-services
+          relay.cache-from=type=gha,scope=docker-release-services
+    - name: Check that the images run as non-root and start
+      shell: bash
+      run: deploy/docker/smoke-images.sh

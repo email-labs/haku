@@ -11,6 +11,7 @@ import { billingStorageQuotaClient } from "../../src/billing-storage-quotas-clie
 import { skipWithoutLiveCompute } from "./settings";
 
 const {
+  CI,
   HAKU_STORAGE_API_URL,
   HAKU_MANAGEMENT_API_KEY,
   HAKU_CONTROL_PLANE_SECRET,
@@ -20,14 +21,17 @@ const {
   HAKU_TEST_STORAGE_USAGE = "0",
 } = process.env;
 
-const skip = skipWithoutLiveCompute({
-  HAKU_STORAGE_API_URL,
-  HAKU_MANAGEMENT_API_KEY,
-  HAKU_CONTROL_PLANE_SECRET,
-  HAKU_BILLING_SECRET,
-  HAKU_SEED_INSTANCE_ID,
-  HAKU_SEED_MAIL_ACCOUNT_ID,
-});
+const skip = skipWithoutLiveCompute(
+  {
+    HAKU_STORAGE_API_URL,
+    HAKU_MANAGEMENT_API_KEY,
+    HAKU_CONTROL_PLANE_SECRET,
+    HAKU_BILLING_SECRET,
+    HAKU_SEED_INSTANCE_ID,
+    HAKU_SEED_MAIL_ACCOUNT_ID,
+  },
+  Boolean(CI),
+);
 
 const clients = () => {
   assert.ok(

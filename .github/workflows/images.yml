@@ -18,24 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build the release images
-        uses: docker/bake-action@v6
-        with:
-          source: .
-          files: deploy/docker/docker-bake.hcl
-          targets: runtime
-          load: true
-          set: |
-            api.cache-from=type=gha,scope=docker-release-api
-            api.cache-to=type=gha,mode=max,scope=docker-release-api
-            edge.cache-from=type=gha,scope=docker-release-services
-            edge.cache-to=type=gha,mode=max,scope=docker-release-services
-            compute.cache-from=type=gha,scope=docker-release-services
-            worker.cache-from=type=gha,scope=docker-release-services
-            relay.cache-from=type=gha,scope=docker-release-services
-      - name: Check that the images run as non-root and start
-        run: deploy/docker/smoke-images.sh
+      - uses: ./.github/actions/build-smoke-images
       # Without HAKU_CI_COMPOSE, Compose runs the images built above against the `postgres:18` that
       # deployments use, instead of mounted host builds against Alpine.
       - name: Receive and send mail through the release images
