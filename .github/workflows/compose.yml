@@ -95,31 +95,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: setup
-            fast-setup: "0"
-            other-only: "0"
-            args: "e2e/setup.spec.ts e2e/github-sign-in.spec.ts"
-          - name: domains
-            fast-setup: "1"
-            other-only: "0"
-            args: "e2e/domains.spec.ts"
-          - name: mail-accounts
-            fast-setup: "1"
-            other-only: "0"
-            args: "e2e/mail-accounts.spec.ts e2e/domains-phone.spec.ts"
-          - name: settings
-            fast-setup: "1"
-            other-only: "0"
-            args: "e2e/settings.spec.ts"
-          - name: auth
-            fast-setup: "1"
-            other-only: "0"
-            args: "e2e/sign-in.spec.ts e2e/email-sign-in.spec.ts e2e/palette.spec.ts"
-          - name: other
-            fast-setup: "1"
-            other-only: "1"
-            args: "--project=console"
+        # `setup` goes through setup in the browser. Playwright divides every other spec over the rest.
+        shard: [setup, 1/3, 2/3, 3/3]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -192,9 +169,8 @@ jobs:
           HAKU_CI_COMPOSE: "1"
           HAKU_CI_SKIP_TEARDOWN: "1"
           HAKU_TEST_SKIP_BUILD: "1"
-          HAKU_E2E_FAST_SETUP: ${{ matrix.fast-setup }}
-          HAKU_E2E_OTHER_ONLY: ${{ matrix.other-only }}
-        run: deploy/docker/test-console.sh ${{ matrix.args }}
+          HAKU_E2E_FAST_SETUP: ${{ matrix.shard == 'setup' && '0' || '1' }}
+        run: deploy/docker/test-console.sh ${{ matrix.shard == 'setup' && '--project=setup' || format('--project=console --shard={0}', matrix.shard) }}
 
   jmap-test-suite:
     runs-on: ubuntu-24.04

@@ -1,11 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
-const setupMatch =
-  process.env["HAKU_E2E_FAST_SETUP"] === "1" ? "setup-fast.spec.ts" : "setup.spec.ts";
-const consoleIgnore =
-  process.env["HAKU_E2E_OTHER_ONLY"] === "1"
-    ? /(?:setup(?:-fast)?|github-sign-in|domains(?:-phone)?|email-sign-in|mail-accounts|sign-in|settings|palette)\.spec\.ts/
-    : /setup(?:-fast)?\.spec\.ts/;
+const setupSpecs = { setup: "setup.spec.ts", "setup-fast": "setup-fast.spec.ts" } as const;
+/** `setup` goes through the whole journey in the browser, and `setup-fast` asks the API. */
+const setup = process.env["HAKU_E2E_FAST_SETUP"] === "1" ? "setup-fast" : "setup";
 
 /** Drives the console of the Compose install that `deploy/docker/test-console.sh` starts. */
 export default defineConfig({
@@ -14,9 +11,10 @@ export default defineConfig({
   // Every test shares the one install, and setup runs once.
   workers: 1,
   projects: [
-    { name: "setup", testMatch: setupMatch },
+    // An install can be set up only once, so the other way to do it is not a project of this run.
+    { name: setup, testMatch: setupSpecs[setup] },
     // Everything else needs the Administrator that setup creates.
-    { name: "console", testIgnore: consoleIgnore, dependencies: ["setup"] },
+    { name: "console", testIgnore: Object.values(setupSpecs), dependencies: [setup] },
   ],
   use: {
     baseURL: `http://localhost:${process.env["HAKU_CONSOLE_PORT"] ?? "8090"}`,

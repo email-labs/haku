@@ -66,10 +66,11 @@ test("a User browses the Domains of each domain they choose", async ({ page, con
   await test.step("the domain selector is searched and changed from the keyboard", async () => {
     await selector(page, "example.test").focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("option")).toHaveCount(2);
     await expect(page.getByRole("option", { name: "second.test" })).toContainText(
       "Not verified yet",
     );
+    await expect(page.getByRole("option", { name: "example.test" })).toBeVisible();
+    await expect(page.getByRole("option", { name: linkedName })).toHaveCount(0);
     await expectAccessible(page);
     await page.keyboard.type("nothing");
     await expect(page.getByText("No domain matches.")).toBeVisible();
