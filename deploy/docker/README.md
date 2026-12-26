@@ -189,21 +189,30 @@ the retry waits like any other and the recipient may get a second copy.
 
 ## Test
 
-[`test.sh`](test.sh) starts the setup with fresh secrets under its own project
-name. It activates external SMTP over implicit TLS and STARTTLS and the Relay
-against a local scripted receiver. It compares the Relay's signed capture with
-the prepared Message Object, exercises admission limits and claim loss during
-upload, and checks delivery and retries after partial acceptance, temporary
-failure and a lost final reply. It also reads `deliveryStatus` over JMAP. It also sends a message through Edge, waits for
-an IMAP IDLE update and reads the message over IMAP. The script removes its
-containers and volumes afterwards. It needs Docker, OpenSSL and Python 3.
-[`seed.compose.yaml`](seed.compose.yaml) adds the
+[`test.sh`](test.sh) runs the scenarios in [`scenarios/`](scenarios), each on empty volumes with
+fresh secrets under its own project name:
+
+| Scenario | Checks |
+| --- | --- |
+| [`01-sending-core`](scenarios/01-sending-core.sh) | The console is served. Test Send activates external SMTP over implicit TLS and STARTTLS against a local scripted receiver, and reports each refusal without credentials |
+| [`02-delivery-lifecycle`](scenarios/02-delivery-lifecycle.sh) | An interrupted Test Send and a rotated password. A message received through Edge wakes IMAP IDLE and JMAP push. SMTP Submission and JMAP deliver the prepared bytes, and JMAP reads `deliveryStatus` |
+| [`03-outage-retries`](scenarios/03-outage-retries.sh) | Retries after partial acceptance, a temporary failure, a lost final reply and a Compute outage, with a growing wait between them, and the failure notices |
+| [`04-dkim-relay`](scenarios/04-dkim-relay.sh) | DKIM selectors, and the Relay: its signed capture against the prepared Message Object, admission limits, claim loss during upload and retries |
+
+```sh
+deploy/docker/test.sh                    # every scenario, stopping at the first that fails
+deploy/docker/test.sh 03-outage-retries  # one scenario
+deploy/docker/test.sh --list             # their names
+```
+
+It removes the containers and volumes after each scenario. It needs Docker, OpenSSL and
+Python 3, and Cargo for `04-dkim-relay`. [`seed.compose.yaml`](seed.compose.yaml) adds the
 [seed](../../apps/api/README.md#seed-a-mail-account), which creates the Instance, Domain and
 Mail Account it uses. `jmap-test-suite.sh` uses it too.
 
-```sh
-deploy/docker/test.sh
-```
+To add a scenario, add an executable script to `scenarios/` that sources
+[`lib/compose-harness.sh`](lib/compose-harness.sh), and name it in the matrix of
+[`compose.yml`](../../.github/workflows/compose.yml), which fails until its names match `--list`.
 
 [`test-console.sh`](test-console.sh) starts `api`, Compute and Edge on empty volumes and
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set

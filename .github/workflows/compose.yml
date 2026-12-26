@@ -22,16 +22,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - phase: sending-core
+          - scenario: 01-sending-core
             mode: compose-sending
-          - phase: delivery-lifecycle
+          - scenario: 02-delivery-lifecycle
             mode: compose
-          - phase: outage-retries
+          - scenario: 03-outage-retries
             mode: compose
-          - phase: dkim-relay
+          - scenario: 04-dkim-relay
             mode: compose-dkim
     steps:
       - uses: actions/checkout@v4
+      - name: Check that the matrix is the discovered scenario list
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
+        run: |
+          mapfile -t scenarios < <(deploy/docker/test.sh --list)
+          if [ "${#scenarios[@]}" != "$JOB_TOTAL" ] || [ "${scenarios[$JOB_INDEX]}" != "$SCENARIO" ]; then
+            echo "The matrix must list these scenarios in this order: ${scenarios[*]}" >&2
+            exit 1
+          fi
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
@@ -86,9 +97,8 @@ jobs:
           HAKU_CI_COMPOSE: "1"
           HAKU_CI_SKIP_TEARDOWN: "1"
           HAKU_TEST_SKIP_BUILD: "1"
-          HAKU_COMPOSE_PHASE: ${{ matrix.phase }}
           HAKU_DKIM_VERIFIER_BIN: ${{ matrix.mode == 'compose-dkim' && 'target/ci/dkim-verifier' || '' }}
-        run: deploy/docker/test.sh
+        run: deploy/docker/test.sh ${{ matrix.scenario }}
 
   console:
     runs-on: ubuntu-24.04

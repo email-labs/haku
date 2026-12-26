@@ -15,14 +15,13 @@ FIXTURES = Path(os.environ["HAKU_SMTP_FIXTURES"])
 INSTANCE = os.environ["HAKU_SEED_INSTANCE_ID"]
 ADDRESS = os.environ["HAKU_SEED_MAIL_ADDRESS"]
 COMPOSE = ["docker", "compose"]
-PG_CID = os.environ.get("HAKU_PG_CONTAINER")
-API_CID = os.environ.get("HAKU_API_CONTAINER")
-PSQL = (["docker", "exec", "-i", PG_CID] if PG_CID else COMPOSE + ["exec", "-T", "postgres"]) + [
-    "psql", "-U", "haku", "-d", "haku", "-XAtq",
+SERVICE_EXEC = "deploy/docker/lib/service-exec.sh"
+PSQL = [
+    SERVICE_EXEC, "postgres", "psql", "-U", "haku", "-d", "haku", "-XAtq",
     "-v", "ON_ERROR_STOP=1",
 ]
-TEST = (["docker", "exec", "-i", API_CID] if API_CID else COMPOSE + ["exec", "-T", "api"]) + [
-    "haku", "sending", "test",
+TEST = [
+    SERVICE_EXEC, "api", "haku", "sending", "test",
     "--domain", "example.test", "--from", ADDRESS, "--connection", "relay", "--to",
 ]
 
