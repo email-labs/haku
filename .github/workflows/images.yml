@@ -17,7 +17,7 @@ jobs:
     if: github.repository == 'email-labs/haku'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/build-smoke-images
       # Without HAKU_CI_COMPOSE, Compose runs the images built above against the `postgres:18` that
       # deployments use, instead of mounted host builds against Alpine.
@@ -26,14 +26,14 @@ jobs:
           COMPOSE_PROJECT_NAME: haku-ci
           HAKU_TEST_SKIP_BUILD: "1"
         run: deploy/docker/test.sh 02-delivery-lifecycle
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # The layers verified above come from the builder or its cache, so this only adds tags and labels.
       - name: Publish the verified images
-        uses: docker/bake-action@v6
+        uses: docker/bake-action@v7
         env:
           GIT_SHA: ${{ github.sha }}
           SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
