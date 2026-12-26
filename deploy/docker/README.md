@@ -122,7 +122,8 @@ which GitHub accounts it accepts.
 ## Prebuilt Edge and Compute
 
 CI publishes Linux amd64 images to GitHub Container Registry after pushes to
-`main`. Use the prebuilt Compose override from the repository root.
+`main`, once the release images have handled mail in this Compose setup. Use the
+prebuilt Compose override from the repository root.
 
 ```sh
 docker compose -f compose.yaml -f deploy/docker/prebuilt.compose.yaml pull compute edge

@@ -22,6 +22,11 @@ group "ci" {
   targets = ["api", "compute", "edge", "worker", "relay", "dkim-verifier"]
 }
 
+# Every image a deployment runs.
+group "runtime" {
+  targets = ["api", "compute", "edge", "worker", "relay"]
+}
+
 group "publish" {
   targets = ["publish-edge", "publish-compute"]
 }
