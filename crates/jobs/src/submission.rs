@@ -13,7 +13,7 @@ use sqlx::{
 use crate::{
     claims::{
         BUSY_INSTANCE_LIMIT, Eligibility, JobKind, JobRegistryError, candidate, claim_seconds,
-        lock_renewal, now_sql, owns_domain, reserve, window_end_sql,
+        lock_renewal, now_sql, owns_domain, renew_claim, reserve, window_end_sql,
     },
     progress::RecipientProgress,
     retry::RetryPolicy,
@@ -294,16 +294,7 @@ impl<'a> DeliveryQueue<'a> {
         if !self.lock_claim(&mut tx, claim).await? {
             return Ok(false);
         }
-        let renewed = sqlx::query(
-            "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
-             WHERE job_id = $1 AND claim_expires_at > clock_timestamp()",
-        )
-        .bind(Text(claim.job_id))
-        .bind(claim_seconds())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
+        let renewed = renew_claim(&mut tx, claim.job_id).await?;
         tx.commit().await?;
         Ok(renewed)
     }

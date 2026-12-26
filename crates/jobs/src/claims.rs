@@ -167,6 +167,25 @@ pub(crate) async fn lock_renewal(
     Ok(())
 }
 
+/// Extends the Job's claim, and returns false once it has expired.
+///
+/// The caller holds the Job's row lock and has checked that the claim is its own.
+pub(crate) async fn renew_claim(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: JobId,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
+         WHERE job_id = $1 AND claim_expires_at > clock_timestamp()",
+    )
+    .bind(Text(job_id))
+    .bind(claim_seconds())
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 pub(crate) fn claim_seconds() -> f64 {
     Duration::from_secs(CLAIM_SECONDS).as_secs_f64()
 }
