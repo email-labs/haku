@@ -8,7 +8,7 @@ use sqlx::{
 
 use crate::claims::{
     BUSY_INSTANCE_LIMIT, Eligibility, JobKind, JobRegistryError, candidate, claim_seconds,
-    lock_renewal, reserve,
+    lock_renewal, renew_claim, reserve,
 };
 
 use super::{RECOVERY_BATCH, RecoveredTest, TestClaim, TestQueue};
@@ -122,16 +122,7 @@ impl TestQueue<'_> {
         if self.lock_claim(&mut tx, claim).await?.is_none() {
             return Ok(false);
         }
-        let renewed = sqlx::query(
-            "UPDATE jobs SET claim_expires_at = clock_timestamp() + make_interval(secs => $2)
-             WHERE job_id = $1 AND claim_expires_at > clock_timestamp()",
-        )
-        .bind(Text(claim.job_id))
-        .bind(claim_seconds())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            == 1;
+        let renewed = renew_claim(&mut tx, claim.job_id).await?;
         tx.commit().await?;
         Ok(renewed)
     }
