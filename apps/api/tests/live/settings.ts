@@ -7,10 +7,11 @@
  */
 export const skipWithoutLiveCompute = (
   settings: Readonly<Record<string, string | undefined>>,
+  inCi: boolean,
 ): string | false => {
   const missing = Object.keys(settings).filter((name) => !settings[name]);
   if (missing.length === 0) return false;
   const reason = `live-Compute tests need ${missing.join(", ")}`;
-  if (process.env.CI) throw new Error(reason);
+  if (inCi) throw new Error(reason);
   return reason;
 };

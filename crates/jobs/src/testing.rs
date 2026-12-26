@@ -50,13 +50,16 @@ mod tests {
     use super::required_in_ci;
 
     #[test]
-    fn a_missing_registry_skips_only_outside_ci() {
+    fn a_missing_registry_skips_outside_ci() {
         assert_eq!(
             required_in_ci("URL", Err(VarError::NotPresent), false),
             None
         );
-        let in_ci =
-            std::panic::catch_unwind(|| required_in_ci("URL", Err(VarError::NotPresent), true));
-        assert!(in_ci.is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "URL must be set in CI, where no test may skip")]
+    fn a_missing_registry_panics_in_ci() {
+        let _ = required_in_ci("URL", Err(VarError::NotPresent), true);
     }
 }

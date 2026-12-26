@@ -34,9 +34,9 @@ case "${1:-}" in
     ;;
   console-dist)
     bun=$(jq -er '.packageManager' package.json)
-    hash=$(hash_inputs bun.lock package.json apps/console packages \
-      ':(exclude)apps/console/e2e' ':(exclude)apps/console/test' ':(exclude,glob)packages/**/test/**')
-    echo "console-dist-v4-$bun-$hash"
+    # Include all Console and package files because Tailwind scans workspace files automatically.
+    hash=$(hash_inputs bun.lock package.json apps/console packages)
+    echo "console-dist-v5-$bun-$hash"
     ;;
   playwright)
     # Each Playwright version has its own browser revisions.

@@ -241,7 +241,7 @@ def without_typescript_comments(text: str) -> str:
     return re.sub(rf"({strings})|//[^\n]*|/\*.*?\*/", lambda match: match[1] or "", text, flags=re.DOTALL)
 
 
-def elements(source: str) -> list[str]:
+def playwright_literal_elements(source: str) -> list[str]:
     """The comma-separated elements of the array or object literal at the start of `source`."""
     parts, depth, start = [], 0, 1
     for token in re.finditer(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`|[\[\](){},]', source):
@@ -257,16 +257,16 @@ def elements(source: str) -> list[str]:
     raise Unreadable(f"{PLAYWRIGHT}: unbalanced brackets")
 
 
-def fields(source: str) -> dict[str, str]:
+def playwright_object_fields(source: str) -> dict[str, str]:
     """The keys of the object literal at the start of `source`, with the source of each value."""
     pair = re.compile(r"[\"']?([\w-]+)[\"']?\s*:\s*(.*)", re.DOTALL)
-    pairs = [pair.fullmatch(element) for element in elements(source)]
+    pairs = [pair.fullmatch(element) for element in playwright_literal_elements(source)]
     if not all(pairs):
         raise Unreadable(f"{PLAYWRIGHT}: expected only `key: value` in {source[:60]!r}")
     return {match[1]: match[2] for match in pairs}
 
 
-def after(text: str, start: str) -> str:
+def playwright_after(text: str, start: str) -> str:
     """The text from the bracket that ends `start`."""
     position = text.find(start)
     if position < 0:
@@ -277,7 +277,7 @@ def after(text: str, start: str) -> str:
 def check_playwright_config(repository: Repository) -> Iterator[str]:
     """The `console` project runs every spec but the setup specs, which the setup project runs."""
     text = without_typescript_comments(repository.read(PLAYWRIGHT))
-    config = fields(after(text, "defineConfig({"))
+    config = playwright_object_fields(playwright_after(text, "defineConfig({"))
     if config.get("testDir") != '"./e2e"':
         yield f'{PLAYWRIGHT}: testDir must be "./e2e"'
     filters = {"testMatch", "testIgnore", "grep", "grepInvert"}
@@ -289,7 +289,9 @@ def check_playwright_config(repository: Repository) -> Iterator[str]:
         "setup": {"testMatch": "setupSpecs[setup]"},
         '"console"': {"testIgnore": "Object.values(setupSpecs)"},
     }
-    projects = [fields(project) for project in elements(config.get("projects", "[]"))]
+    projects = [
+        playwright_object_fields(project) for project in playwright_literal_elements(config.get("projects", "[]"))
+    ]
     names = [project.get("name", "") for project in projects]
     if sorted(names) != sorted(allowed):
         yield f"{PLAYWRIGHT}: the projects must be {' and '.join(allowed)}, the ones {CI} runs"
@@ -298,7 +300,10 @@ def check_playwright_config(repository: Repository) -> Iterator[str]:
         if project.get("name") in allowed and found != allowed[project["name"]]:
             yield f"{PLAYWRIGHT}: the project {project['name']} can drop specs, because its filters are {found}"
 
-    setup_specs = {name: json.loads(spec) for name, spec in fields(after(text, "setupSpecs = {")).items()}
+    setup_specs = {
+        name: json.loads(spec)
+        for name, spec in playwright_object_fields(playwright_after(text, "setupSpecs = {")).items()
+    }
     choice = re.search(r"const setup = [^;]*\?([^;]*);", text)
     used = set(re.findall(r'"([\w-]+)"', choice[1])) if choice else set()
     for name, spec in setup_specs.items():
@@ -416,10 +421,14 @@ def check_jmap_version(repository: Repository) -> Iterator[str]:
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         yield f"{JMAP_COMMIT} does not hold a full commit SHA"
         return
-    # An action pinned to a commit follows an `@`, and is not the suite.
-    pattern = rf"(?<![\w@])[0-9a-f]{{40}}(?!\w)|{commit[:7]}[0-9a-f]*"
-    for place, text in lines_with(repository, repository.glob(*VERSION_USERS), pattern):
-        yield f"{place}: `{text}` is a commit, but the JMAP suite's belongs in {JMAP_COMMIT}"
+    # Reject the JMAP commit itself anywhere, any 40-char SHA on a line mentioning jmap, or any SHA in jmap-test-suite.sh.
+    jmap_pattern = rf"(?i)jmap.*?(?<![\w@])[0-9a-f]{{40}}(?!\w)|(?<![\w@]){re.escape(commit[:7])}[0-9a-f]*(?!\w)"
+    other_users = [name for name in repository.glob(*VERSION_USERS) if name != JMAP_SCRIPT]
+    for place, text in lines_with(repository, other_users, jmap_pattern):
+        yield f"{place}: `{text}` repeats the JMAP suite commit, which belongs in {JMAP_COMMIT}"
+    script_pattern = rf"(?<![\w@])[0-9a-f]{{40}}(?!\w)|(?<![\w@]){re.escape(commit[:7])}[0-9a-f]*(?!\w)"
+    for place, text in lines_with(repository, [JMAP_SCRIPT], script_pattern):
+        yield f"{place}: `{text}` is a hardcoded commit in {JMAP_SCRIPT}, which belongs in {JMAP_COMMIT}"
     for name in (JMAP_SCRIPT, CI):
         if JMAP_COMMIT not in strip_comments(repository.read(name)):
             yield f"{name} does not read the JMAP suite's commit from {JMAP_COMMIT}"
@@ -485,7 +494,7 @@ def workspace_dependencies(repository: Repository, directory: str, production: b
     while pending:
         manifest = repository.packages[pending.pop()]
         versions = {name: version for kind in kinds for name, version in manifest.get(kind, {}).items()}
-        needed = {directories[name] for name, version in versions.items() if version.startswith("workspace:")}
+        needed = {directories[name] for name in versions if name in directories}
         pending += needed - found
         found |= needed
     return found - {directory}
