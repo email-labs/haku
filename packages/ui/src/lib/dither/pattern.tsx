@@ -1,6 +1,5 @@
 // Derived from dithercn (MIT). See THIRD_PARTY_NOTICES.md.
-import { getThresholdMap } from "@haku/ui/lib/dither/matrices";
-import type { DitherMatrix } from "@haku/ui/lib/dither/matrices";
+import { BAYER_4 } from "@haku/ui/lib/dither/matrices";
 import { cssColor } from "@haku/ui/lib/dither/tokens";
 import type { DitherColor } from "@haku/ui/lib/dither/tokens";
 
@@ -10,19 +9,18 @@ import type { DitherColor } from "@haku/ui/lib/dither/tokens";
  * `level` is the share of cells inked, from 0 (none) to 1 (all).
  */
 
-const pathCache = new Map<string, string>();
+const pathCache = new Map<number, string>();
 
 /**
  * One SVG path covering the inked cells of one matrix tile, in cell units.
  * Runs of neighbouring cells in a row merge into one rectangle.
  */
-export const ditherPath = (level: number, matrix: DitherMatrix = "bayer4") => {
-  const key = `${matrix}:${level}`;
-  const cached = pathCache.get(key);
+const ditherPath = (level: number) => {
+  const cached = pathCache.get(level);
   if (cached !== undefined) {
     return cached;
   }
-  const { size, thresholds } = getThresholdMap(matrix);
+  const { size, thresholds } = BAYER_4;
   let path = "";
   for (let y = 0; y < size; y += 1) {
     let start = -1;
@@ -36,13 +34,11 @@ export const ditherPath = (level: number, matrix: DitherMatrix = "bayer4") => {
       }
     }
   }
-  pathCache.set(key, path);
+  pathCache.set(level, path);
   return path;
 };
 
-export interface DitherMaskOptions {
-  /** Threshold matrix. Default `"bayer4"`. */
-  matrix?: DitherMatrix;
+interface DitherMaskOptions {
   /**
    * Cell size in CSS pixels. When set, the image has that intrinsic size
    * and tiles without a `mask-size`. Leave it unset to size the tile
@@ -55,20 +51,18 @@ export interface DitherMaskOptions {
  * A CSS `mask-image` value: one matrix tile with the cells below `level`
  * filled. Paint the element with the ink colour and mask it.
  */
-export const ditherMask = (level: number, { matrix = "bayer4", cell }: DitherMaskOptions = {}) => {
-  const { size } = getThresholdMap(matrix);
+export const ditherMask = (level: number, { cell }: DitherMaskOptions = {}) => {
+  const { size } = BAYER_4;
   const dimensions = cell === undefined ? "" : ` width="${size * cell}" height="${size * cell}"`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}"${dimensions} shape-rendering="crispEdges"><path d="${ditherPath(level, matrix)}"/></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}"${dimensions} shape-rendering="crispEdges"><path d="${ditherPath(level)}"/></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 };
 
-export interface DitherPatternProps {
+interface DitherPatternProps {
   /** The id to reference, as in `fill="url(#id)"`. */
   id: string;
   /** Share of cells inked, 0 to 1. */
   level: number;
-  /** Threshold matrix. Default `"bayer4"`. */
-  matrix?: DitherMatrix;
   /** Cell size in SVG user units (CSS pixels when the SVG is not scaled). Default 3. */
   cell?: number;
   /** Ink colour. Default `--dither-ink`. */
@@ -85,12 +79,11 @@ export interface DitherPatternProps {
 export const DitherPattern = ({
   id,
   level,
-  matrix = "bayer4",
   cell = 3,
   color = "--dither-ink",
   background,
 }: DitherPatternProps) => {
-  const { size } = getThresholdMap(matrix);
+  const { size } = BAYER_4;
   const tile = size * cell;
   return (
     <pattern
@@ -103,11 +96,7 @@ export const DitherPattern = ({
       {background === undefined ? null : (
         <rect width={tile} height={tile} style={{ fill: cssColor(background) }} />
       )}
-      <path
-        d={ditherPath(level, matrix)}
-        transform={`scale(${cell})`}
-        style={{ fill: cssColor(color) }}
-      />
+      <path d={ditherPath(level)} transform={`scale(${cell})`} style={{ fill: cssColor(color) }} />
     </pattern>
   );
 };

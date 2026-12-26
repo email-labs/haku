@@ -5,8 +5,8 @@
 import { useId } from "react";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 
-import { bloomFilter, cssColor, fillStyle, MOTION, SERIES_COLORS } from "@haku/ui/lib/dither";
-import type { Bloom, DitherColor, FillVariant } from "@haku/ui/lib/dither";
+import { cssColor, fillStyle, MOTION, SERIES_COLORS } from "@haku/ui/lib/dither";
+import type { DitherColor, FillVariant } from "@haku/ui/lib/dither";
 import { cn } from "@haku/ui/lib/utils";
 import { Skeleton } from "@haku/ui/components/skeleton";
 import { textVariants } from "@haku/ui/components/text";
@@ -36,8 +36,6 @@ interface ProgressShared {
   fill?: FillVariant;
   /** Colour of the fill and track: a palette name or any CSS colour. Default `ink`. */
   color?: DitherColor;
-  /** Soft glow in the fill's colour: `off`, `low` or `high`. Default `off`. */
-  bloom?: Bloom;
   /** Split the bar into this many blocks with a one-cell gap, like a step meter. Default: one continuous bar. */
   segments?: number;
   /** Grow to the value on mount and ease between values. Default true; off under reduced motion. */
@@ -170,13 +168,11 @@ const Parts = ({
   parts,
   fill,
   cell,
-  bloom,
   animate,
 }: {
   parts: readonly StackedPart[];
   fill: FillVariant;
   cell: string;
-  bloom: Bloom;
   animate: boolean;
 }) => (
   <div className="absolute inset-0 flex">
@@ -187,13 +183,7 @@ const Parts = ({
           className={cn("relative h-full shrink-0", growClass(animate))}
           style={{ width: `${part.share * 100}%`, ...growStyle(animate) }}
         >
-          <div
-            className="absolute inset-y-0 left-0"
-            style={{
-              filter: bloomFilter(part.color, bloom),
-              right: cell,
-            }}
-          >
+          <div className="absolute inset-y-0 left-0" style={{ right: cell }}>
             <FillRun fill={part.fill ?? fill} color={part.color} cell={cell} cap />
           </div>
         </div>
@@ -261,7 +251,6 @@ const Track = ({
   parts,
   fill,
   color,
-  bloom,
   segments,
   animate,
   cell,
@@ -271,7 +260,6 @@ const Track = ({
   parts: readonly StackedPart[] | null;
   fill: FillVariant;
   color: DitherColor;
-  bloom: Bloom;
   segments: number | undefined;
   animate: boolean;
   cell: string;
@@ -279,13 +267,12 @@ const Track = ({
 }) => {
   let content: ReactNode = null;
   if (parts !== null) {
-    content = <Parts parts={parts} fill={fill} cell={cell} bloom={bloom} animate={animate} />;
+    content = <Parts parts={parts} fill={fill} cell={cell} animate={animate} />;
   } else if (ratio !== null) {
     content = (
       <div
         className={cn("absolute inset-y-0 left-0", growClass(animate))}
         style={{
-          filter: bloomFilter(color, bloom),
           width: `${ratio * 100}%`,
           ...growStyle(animate),
         }}
@@ -337,7 +324,6 @@ export const ProgressBar = ({
   hideLabel = false,
   fill = "gradient",
   color = "ink",
-  bloom = "off",
   segments,
   animate = true,
   cell,
@@ -395,7 +381,6 @@ export const ProgressBar = ({
         parts={stacked}
         fill={fill}
         color={color}
-        bloom={bloom}
         segments={segments}
         animate={animate}
         cell={length}

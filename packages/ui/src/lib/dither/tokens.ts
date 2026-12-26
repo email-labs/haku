@@ -4,18 +4,15 @@
  * `--dither-ink`; the others are `--dither-color-<name>` from the
  * `dither-tokens` stylesheet, tuned separately for light and dark.
  */
-export const DITHER_COLOR_NAMES = [
-  "ink",
-  "blue",
-  "purple",
-  "green",
-  "pink",
-  "orange",
-  "red",
-  "grey",
-] as const;
-
-export type DitherColorName = (typeof DITHER_COLOR_NAMES)[number];
+export type DitherColorName =
+  | "ink"
+  | "blue"
+  | "purple"
+  | "green"
+  | "pink"
+  | "orange"
+  | "red"
+  | "grey";
 
 /**
  * Used when a named colour's variable is missing, as in a stylesheet from
@@ -33,7 +30,7 @@ const FALLBACKS = {
 } as const satisfies Record<DitherColorName, string>;
 
 /** The CSS variable behind each named colour. */
-export const DITHER_COLORS = {
+const DITHER_COLORS = {
   blue: "--dither-color-blue",
   green: "--dither-color-green",
   grey: "--dither-color-grey",
