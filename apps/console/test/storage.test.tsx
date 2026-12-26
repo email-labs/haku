@@ -265,10 +265,9 @@ test("every page of a full domain says so and leads to its Settings", async () =
   });
   const router = open(`/${organizationId}/${first.id}/mail-accounts`);
   for (const page of ["domains", `domains/${domain.id}`, "settings", "mail-accounts"]) {
-    // Each page has the alert before the next one is opened.
-    // oxlint-disable-next-line no-await-in-loop
+    // oxlint-disable-next-line no-await-in-loop -- each page has the alert before the next one is opened
     await router.navigate({ to: `/${organizationId}/${first.id}/${page}` });
-    // oxlint-disable-next-line no-await-in-loop
+    // oxlint-disable-next-line no-await-in-loop -- each page has the alert before the next one is opened
     await fullAlert();
   }
   fireEvent.click(screen.getByRole("link", { name: "Open Settings" }));
