@@ -1,20 +1,18 @@
 /** Sets up a fresh install from the terminal, asking for what its options leave out. */
 
-import { parseArgs } from "node:util";
 import { setupAnswers } from "@haku/contract/setup";
-import { Data, Effect, Layer, Option, Schema } from "effect";
+import { Data, Effect, Layer, Option, type Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { FetchHttpClient } from "effect/http";
 
 import { authLayer } from "./auth";
+import { decodeArgument, InvalidArguments, parseArguments } from "./command";
 import { authSecretSetting, consoleOrigin, controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { domainsLayer } from "./domains";
 import { requireSetupOpen, setUp } from "./setup";
 import { printSignInLink } from "./sign-in-link-command";
 import { askLimit, parseLimit, processTerminal, type Terminal } from "./storage-quota-setup";
-
-class InvalidSetupAnswer extends Data.TaggedError("InvalidSetupAnswer")<{ message: string }> {}
 
 /** Setup could not finish, and wrote nothing. */
 class SetupFailed extends Data.TaggedError("SetupFailed")<{ message: string; cause: unknown }> {}
@@ -33,12 +31,6 @@ type OptionName = keyof typeof options;
 /** Raw option values, as typed. */
 export type SetupFlags = { readonly [Name in OptionName]?: string | undefined };
 
-const parseFlags = (args: readonly string[]) =>
-  Effect.try({
-    try: (): SetupFlags => parseArgs({ args: [...args], options }).values,
-    catch: () => new InvalidSetupAnswer({ message: "Unknown or malformed option" }),
-  });
-
 /** An answer that is text, with what a valid one looks like. */
 type TextQuestion = {
   readonly option: OptionName;
@@ -53,9 +45,7 @@ const textAnswer = Effect.fn("setupTextAnswer")(function* (
   { option, question, expected, schema, suggestion }: TextQuestion,
 ) {
   const parse = (value: string) =>
-    Schema.decodeUnknownEffect(schema)(value.trim()).pipe(
-      Effect.mapError(() => new InvalidSetupAnswer({ message: `--${option} must be ${expected}` })),
-    );
+    decodeArgument(schema, value.trim(), `--${option} must be ${expected}`);
   const given = flags[option];
   if (given !== undefined) {
     return yield* parse(given);
@@ -83,7 +73,7 @@ export const resolveSetupAnswers = Effect.fn("resolveSetupAnswers")(function* (i
   const { flags, terminal } = input;
   const missing = Object.keys(options).filter((name) => !Object.hasOwn(flags, name));
   if (missing.length > 0 && !terminal.interactive) {
-    return yield* new InvalidSetupAnswer({
+    return yield* new InvalidArguments({
       message: `Nobody is there to be asked: give ${missing.map((name) => `--${name}`).join(", ")}`,
     });
   }
@@ -144,7 +134,7 @@ const setUpWithoutLink = (cause: unknown) =>
 /** The `haku setup` Server Command, which ends with a Sign-in Link for the Administrator. Shell access to the container authorizes it. */
 export const setupCommand = (argv: readonly string[]) =>
   Effect.gen(function* () {
-    const flags = yield* parseFlags(argv);
+    const { values: flags } = yield* parseArguments({ args: argv, options });
     const url = yield* registryUrl;
     const compute = yield* controlPlaneConfig;
     const publicUrl = yield* consoleOrigin;

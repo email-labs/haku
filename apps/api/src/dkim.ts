@@ -6,17 +6,12 @@
  *        [--force] [--mode provider|haku]
  */
 
-import { parseArgs } from "node:util";
-import { InstanceId } from "@haku/id";
 import { Data, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
+import { decodeArgument, decodeInstanceOption, InvalidArguments, parseArguments } from "./command";
 import { askCompute, type ComputeConfig, type ComputeRefused } from "./compute";
 import { controlPlaneConfig, domainName } from "./config";
-
-class InvalidArguments extends Data.TaggedError("InvalidArguments")<{
-  message: string;
-}> {}
 
 class DkimRequestRefused extends Data.TaggedError("DkimRequestRefused")<{
   message: string;
@@ -68,21 +63,16 @@ const DkimDomain = Schema.Struct({
 
 /** Parses the command line, or fails with the reason it cannot be run. */
 const parseCommand = Effect.fn("parseCommand")(function* (args: ReadonlyArray<string>) {
-  const parsed = yield* Effect.try({
-    try: () =>
-      parseArgs({
-        args: [...args],
-        allowPositionals: true,
-        strict: true,
-        options: {
-          instance: { type: "string" },
-          domain: { type: "string" },
-          selector: { type: "string" },
-          mode: { type: "string" },
-          force: { type: "boolean", default: false },
-        },
-      }),
-    catch: () => new InvalidArguments({ message: "Unknown or malformed option" }),
+  const parsed = yield* parseArguments({
+    args,
+    allowPositionals: true,
+    options: {
+      instance: { type: "string" },
+      domain: { type: "string" },
+      selector: { type: "string" },
+      mode: { type: "string" },
+      force: { type: "boolean", default: false },
+    },
   });
   const [action] = parsed.positionals;
   if (!isAction(action)) {
@@ -102,11 +92,11 @@ const parseCommand = Effect.fn("parseCommand")(function* (args: ReadonlyArray<st
   if (action === "mode" && chosenMode === undefined) {
     return yield* new InvalidArguments({ message: "mode needs --mode provider or --mode haku" });
   }
-  const validInstance = yield* Schema.decodeUnknownEffect(InstanceId.schema)(instance).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
-  );
-  const validDomain = yield* Schema.decodeUnknownEffect(domainName)(domain.toLowerCase()).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--domain must be a domain name" })),
+  const validInstance = yield* decodeInstanceOption(instance);
+  const validDomain = yield* decodeArgument(
+    domainName,
+    domain.toLowerCase(),
+    "--domain must be a domain name",
   );
   return {
     action: actions[action],

@@ -1,43 +1,32 @@
 /** Reads and updates Storage Quota settings using the Registry and Compute. */
 
-import { parseArgs } from "node:util";
 import { storageBytes } from "@haku/contract/storage-quotas";
-import { InstanceId } from "@haku/id";
-import { Data, Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { everyOrganization } from "./caller";
+import { decodeArgument, decodeInstanceOption, InvalidArguments, parseArguments } from "./command";
 import { controlPlaneConfig, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { storageQuotas } from "./storage-quotas";
-
-class InvalidArguments extends Data.TaggedError("InvalidArguments")<{ message: string }> {}
 
 const limit = (value: string | undefined) => {
   if (value === undefined || value === "unlimited") {
     return Effect.succeed(value === undefined ? undefined : null);
   }
-  return Schema.decodeUnknownEffect(storageBytes)(value).pipe(
-    Effect.mapError(
-      () => new InvalidArguments({ message: "Limits must be byte counts or unlimited" }),
-    ),
-  );
+  return decodeArgument(storageBytes, value, "Limits must be byte counts or unlimited");
 };
 
 const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: readonly string[]) {
-  const { values, positionals } = yield* Effect.try({
-    try: () =>
-      parseArgs({
-        args: [...args],
-        allowPositionals: true,
-        options: {
-          instance: { type: "string" },
-          address: { type: "string" },
-          limit: { type: "string" },
-          "mail-account-default": { type: "string" },
-        },
-      }),
-    catch: () => new InvalidArguments({ message: "Unknown or malformed option" }),
+  const { values, positionals } = yield* parseArguments({
+    args,
+    allowPositionals: true,
+    options: {
+      instance: { type: "string" },
+      address: { type: "string" },
+      limit: { type: "string" },
+      "mail-account-default": { type: "string" },
+    },
   });
   const [action] = positionals;
   const { instance, address } = values;
@@ -48,9 +37,7 @@ const parseCommand = Effect.fn("parseStorageQuotaCommand")(function* (args: read
   ) {
     return yield* new InvalidArguments({ message: "Use read or set with --instance <id>" });
   }
-  const id = yield* Schema.decodeUnknownEffect(InstanceId.schema)(instance).pipe(
-    Effect.mapError(() => new InvalidArguments({ message: "--instance must be an Instance ID" })),
-  );
+  const id = yield* decodeInstanceOption(instance);
   const limitBytes = yield* limit(values.limit);
   const mailAccountDefaultBytes = yield* limit(values["mail-account-default"]);
   if (action === "read" && (limitBytes !== undefined || mailAccountDefaultBytes !== undefined)) {

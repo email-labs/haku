@@ -5,6 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 
+import { InvalidArguments } from "./command";
 import { registryUrl, sendingStaleSeconds, testSendConfig } from "./config";
 import { Registry, registryLayer } from "./database";
 import { domains, sendingCatalog, sendingReadiness, testSendResults } from "./schema";
@@ -14,10 +15,6 @@ import { inspectQueue, queueSummary } from "./sending-diagnostics";
 class SendingStatusFailed extends Data.TaggedError("SendingStatusFailed")<{
   message: string;
   cause: unknown;
-}> {}
-
-class InvalidSendingCommand extends Data.TaggedError("InvalidSendingCommand")<{
-  message: string;
 }> {}
 
 const statusRows = Schema.Array(
@@ -165,7 +162,7 @@ export const sendingCommand = (argv: readonly string[]) =>
         Effect.provide(FetchHttpClient.layer),
       );
     }
-    return yield* new InvalidSendingCommand({
+    return yield* new InvalidArguments({
       message: "Usage: sending status | sending queue | sending inspect <id> | sending test",
     });
   });

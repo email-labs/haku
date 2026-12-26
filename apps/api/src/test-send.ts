@@ -5,6 +5,7 @@ import { InstanceId, TestSendId } from "@haku/id";
 import { and, eq, sql } from "drizzle-orm";
 import { Console, Data, Effect, Schema } from "effect";
 
+import { decodeArgument, InvalidArguments } from "./command";
 import { askCompute, type ComputeConfig, type ComputeRefused } from "./compute";
 import { domainName, type testSendConfig } from "./config";
 import { Registry } from "./database";
@@ -99,13 +100,11 @@ const parseTestArgs = Effect.fn("parseTestArgs")(function* (args: readonly strin
     const key = args[index];
     const value = args[index + 1];
     if (!key || !Object.hasOwn(testArguments.fields, key) || !value || values.has(key)) {
-      return yield* new TestSendFailed({ message: usage });
+      return yield* new InvalidArguments({ message: usage });
     }
     values.set(key, value);
   }
-  return yield* Schema.decodeUnknownEffect(testArguments)(Object.fromEntries(values)).pipe(
-    Effect.mapError((cause) => new TestSendFailed({ message: usage, cause })),
-  );
+  return yield* decodeArgument(testArguments, Object.fromEntries(values), usage);
 });
 
 const selectCandidate = Effect.fn("selectCandidate")(function* (

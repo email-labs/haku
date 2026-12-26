@@ -4,13 +4,14 @@ import { Data, DateTime, Effect, Layer, Option } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { authLayer } from "./auth";
+import { InvalidArguments } from "./command";
 import { authSecretSetting, consoleOrigin, registryUrl } from "./config";
 import { registryLayer } from "./database";
 import { issueSignInLink } from "./sign-in-links";
 
 class SignInLinkFailed extends Data.TaggedError("SignInLinkFailed")<{
   message: string;
-  cause?: unknown;
+  cause: unknown;
 }> {}
 
 /**
@@ -32,7 +33,7 @@ export const signInLinkCommand = (args: readonly string[]) =>
   Effect.gen(function* () {
     const [email, ...rest] = args;
     if (email === undefined || rest.length > 0) {
-      return yield* new SignInLinkFailed({ message: "Usage: haku sign-in-link <email>" });
+      return yield* new InvalidArguments({ message: "Usage: haku sign-in-link <email>" });
     }
     const url = yield* registryUrl;
     const secret = yield* authSecretSetting;
