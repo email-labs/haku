@@ -21,7 +21,7 @@ case "${1:-}" in
     inputs=(
       Cargo.toml Cargo.lock rust-toolchain.toml crates infra
       deploy/docker/healthcheck.rs
-      deploy/ci/build-bins.sh deploy/ci/build-dkim-verifier.sh deploy/ci/prepare-compose.sh
+      deploy/ci/build-bins.sh deploy/ci/build-dkim-verifier.sh
       # Holds the compiler and linker flags.
       .github/actions/setup-rust/action.yml
     )

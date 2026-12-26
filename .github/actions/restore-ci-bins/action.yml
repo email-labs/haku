@@ -1,11 +1,22 @@
 name: Restore the CI binary pack
 description: >-
-  Restores the service binaries, health check and DKIM verifier that the Rust workflow built from
-  the same inputs. To save the pack, pass `path` and `key` to actions/cache/save.
+  Restores the service binaries, health check and DKIM verifier that the `build` job of ci.yml built
+  from the same inputs, and fails when it cannot. To save the pack, pass `path` and `key` to
+  actions/cache/save.
+
+inputs:
+  artifact:
+    description: >-
+      The artifact holding the pack, when this workflow run built it. Without it, or once the artifact
+      has expired, the pack comes from the cache.
+    default: ""
+  lookup-only:
+    description: "`true` only looks for the pack in the cache, and does not fail when it is not there."
+    default: "false"
 
 outputs:
   cache-hit:
-    description: "`true` when the pack was restored."
+    description: "`true` when the cache has the pack."
     value: ${{ steps.restore.outputs.cache-hit }}
   key:
     description: The cache key of the pack for this checkout.
@@ -27,8 +38,24 @@ runs:
           printf 'target/ci/%s\n' haku-compute haku-edge haku-worker haku-relay healthcheck dkim-verifier
           echo "END"
         } >> "$GITHUB_OUTPUT"
+    # An artifact lasts a day, but its jobs can be run again for longer.
+    - id: download
+      if: inputs.artifact != ''
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: target/ci
+    - name: Make the downloaded binaries executable
+      if: steps.download.outcome == 'success'
+      shell: bash
+      # Artifacts do not keep file modes.
+      run: chmod +x target/ci/*
     - id: restore
+      if: steps.download.outcome != 'success'
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.pack.outputs.path }}
         key: ${{ steps.pack.outputs.key }}
+        lookup-only: ${{ inputs.lookup-only }}
+        fail-on-cache-miss: ${{ inputs.lookup-only != 'true' }}

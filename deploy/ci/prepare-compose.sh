@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Prepares what the CI overlays of the Compose tests mount and run, all at once: Docker images, the
-# Rust binaries (unless HAKU_CI_SKIP_RUST_BUILD=1) and the Bun workspace with the Console (which
-# HAKU_CI_SKIP_CONSOLE_BUILD=1 leaves out).
+# Prepares what the CI overlays of the Compose tests mount and run, all at once: Docker images and
+# the Bun workspace with the Console (which HAKU_CI_SKIP_CONSOLE_BUILD=1 leaves out). The Rust
+# binaries must already be in target/ci, from build-bins.sh or the CI binary pack.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -35,6 +35,14 @@ case "$MODE" in
     exit 2
     ;;
 esac
+
+# Docker would mount a missing binary as an empty directory.
+for bin in "${bins[@]}"; do
+  if [ ! -x "target/ci/$bin" ]; then
+    echo "target/ci/$bin is missing or not executable. Build it with deploy/ci/build-bins.sh $bin" >&2
+    exit 1
+  fi
+done
 
 # Runs Bun containers on the version the workspace uses.
 prepare_bun_image() {
@@ -82,12 +90,6 @@ prepare_images() {
   return "$status"
 }
 
-build_rust() {
-  if [ "${HAKU_CI_SKIP_RUST_BUILD:-0}" != "1" ]; then
-    deploy/ci/build-bins.sh "${bins[@]}"
-  fi
-}
-
 build_js() {
   bun install --frozen-lockfile
   bun build --target=bun apps/api/src/haku.ts --outfile=apps/api/dist/haku.js >/dev/null
@@ -98,8 +100,6 @@ build_js() {
 
 pids=()
 prepare_images &
-pids+=($!)
-build_rust &
 pids+=($!)
 build_js &
 pids+=($!)

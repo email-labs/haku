@@ -3,7 +3,7 @@
 #   test.sh [all]       every scenario, in order, stopping at the first that fails
 #   test.sh <scenario>  one scenario
 #   test.sh --list      print the name of every scenario
-# Adding a file to that directory adds a scenario, and compose.yml must then name it in its matrix.
+# Adding a file to that directory adds a scenario, and ci.yml must then name it in its matrix.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

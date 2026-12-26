@@ -213,7 +213,7 @@ Mail Account it uses. `jmap-test-suite.sh` uses it too.
 
 To add a scenario, add an executable script to `scenarios/` that sources
 [`lib/compose-harness.sh`](lib/compose-harness.sh), and name it in the matrix of
-[`compose.yml`](../../.github/workflows/compose.yml), which fails until its names match `--list`.
+[`ci.yml`](../../.github/workflows/ci.yml), which fails until its names match `--list`.
 
 [`test-console.sh`](test-console.sh) starts `api`, Compute and Edge on empty volumes and
 runs the browser tests in [`apps/console/e2e`](../../apps/console/e2e). They set
@@ -243,7 +243,7 @@ against [`jmap-expected-failures.json`](jmap-expected-failures.json), failing on
 unexpected failure or unexpected pass. The suite has no license file, so the script
 fetches it at the commit pinned in [`jmap-test-suite.commit`](jmap-test-suite.commit)
 instead of vendoring it. It needs Node.js 22+, npm, Git, Docker, OpenSSL and Python 3. In CI
-([`.github/workflows/compose.yml`](../../.github/workflows/compose.yml)), `smee.io`
+([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)), `smee.io`
 is mapped to loopback in `/etc/hosts` so the suite skips its external push-webhook
 callback tests.
 

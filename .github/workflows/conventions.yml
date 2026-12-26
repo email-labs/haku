@@ -19,11 +19,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-bun
-      - uses: actions/cache@v4
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
+          install-cache: true
       - run: bun install --frozen-lockfile
       # Dependabot's branch names, commit messages and titles cannot be made to follow
       # the conventions, so these checks skip the pull requests it opens.
