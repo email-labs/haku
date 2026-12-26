@@ -26,7 +26,7 @@ use haku_storage::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Reader, server_fail, server_fail_caused_by};
+use super::{Reader, mailbox_rights, server_fail, server_fail_caused_by};
 use crate::message_index::index_message;
 
 impl Reader<'_> {
@@ -730,7 +730,7 @@ fn to_storage_email_patch(patch: EmailPatch, created_ids: &Map<String, Value>) -
 }
 
 fn created_mailbox_object(created: CreatedMailbox, meta: &MailboxCreate) -> Value {
-    let is_inbox = meta.role.as_ref().and_then(Option::as_deref) == Some("inbox");
+    let role = meta.role.as_ref().and_then(Option::as_deref);
     let mut object = Map::new();
     object.insert("id".into(), created.id.to_string().into());
     if meta.parent_id.is_none() {
@@ -749,20 +749,7 @@ fn created_mailbox_object(created: CreatedMailbox, meta: &MailboxCreate) -> Valu
     object.insert("unreadEmails".into(), json!(0));
     object.insert("totalThreads".into(), json!(0));
     object.insert("unreadThreads".into(), json!(0));
-    object.insert(
-        "myRights".into(),
-        json!({
-            "mayReadItems": true,
-            "mayAddItems": true,
-            "mayRemoveItems": true,
-            "maySetSeen": true,
-            "maySetKeywords": true,
-            "mayCreateChild": true,
-            "mayRename": !is_inbox,
-            "mayDelete": !is_inbox,
-            "maySubmit": true,
-        }),
-    );
+    object.insert("myRights".into(), mailbox_rights(role));
     Value::Object(object)
 }
 
