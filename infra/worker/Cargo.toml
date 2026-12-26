@@ -18,7 +18,6 @@ haku-id = { workspace = true, features = ["generate"] }
 haku-jobs.workspace = true
 haku-storage.workspace = true
 rustls.workspace = true
-tokio-util.workspace = true
 haku-telemetry.workspace = true
 http.workspace = true
 reqwest.workspace = true

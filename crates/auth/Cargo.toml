@@ -22,7 +22,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
+hickory-proto.workspace = true
 
 [lints]
 workspace = true
