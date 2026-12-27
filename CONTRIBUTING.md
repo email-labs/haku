@@ -53,7 +53,7 @@ Enforced by: commitlint, configured in [`.commitlintrc.json`](.commitlintrc.json
 
 Work happens on a branch named `<type>/<short-kebab-description>`, using the commit types, such as `feat/imap-idle` or `docs/coding-standards`. Nothing is committed to `main` directly.
 
-Enforced by: the pre-commit hook and the `conventions` workflow. While the repository is private, GitHub does not protect `main`, so nothing on GitHub stops a direct push ([#72](https://github.com/email-labs/haku/issues/72)).
+Enforced by: the pre-commit hook, the `conventions` workflow and the [ruleset](https://github.com/email-labs/haku/rules/30623242) that protects `main` on GitHub. It refuses direct pushes, force pushes and deletion, for administrators too.
 
 ## Dependabot
 
@@ -109,7 +109,7 @@ Enforced by: the `conventions` workflow for the title, and review for the descri
   - every commit leaves `main` working, so fixups are squashed away with an interactive rebase before the merge,
   - the commit body says why, where the subject does not.
 
-Enforced by: the repository's merge settings for rebase merging, the `conventions` workflow for merge commits and each commit's format and sign-off, and, once the repository is public, branch protection for passing checks.
+Enforced by: the ruleset that protects `main`, which requires a pull request, rebase merging and passing `ci-ok` and `conventions` checks, and the `conventions` workflow for merge commits and each commit's format and sign-off.
 
 ## Documentation
 
