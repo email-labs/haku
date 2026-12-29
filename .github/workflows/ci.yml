@@ -26,7 +26,7 @@ jobs:
       packaging: ${{ steps.packaging.outputs.changed }}
     steps:
       # The checkout of a pull request is its merge into the base branch, so the first parent is the base.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - name: Look for changes to how the production images are packaged
@@ -54,7 +54,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: full
@@ -102,7 +102,7 @@ jobs:
       # Empty when the pack is already cached.
       artifact: ${{ steps.bin-pack.outputs.cache-hit != 'true' && 'ci-bins' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Look up the CI binary pack
         id: bin-pack
         uses: ./.github/actions/restore-ci-bins
@@ -120,14 +120,14 @@ jobs:
         run: deploy/ci/build-bins.sh
       - name: Save the CI binary pack
         if: steps.bin-pack.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.bin-pack.outputs.path }}
           key: ${{ steps.bin-pack.outputs.key }}
       # A cache entry may not be readable at once, or at all when the cache is full.
       - name: Hand the binary pack to the rest of this run
         if: steps.bin-pack.outputs.cache-hit != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-bins
           path: ${{ steps.bin-pack.outputs.path }}
@@ -145,7 +145,7 @@ jobs:
       HAKU_TEST_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
       HAKU_TEST_WORKER_REGISTRY_URL: postgres://worker@127.0.0.1:5432/postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Its image downloads while Rust is set up.
       - name: Start PostgreSQL in the background
         run: deploy/ci/start-postgres.sh start &
@@ -170,7 +170,7 @@ jobs:
   ts-checks:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
         with:
           # The conventions workflow never runs on `main`, so this job saves the cache they share.
@@ -185,7 +185,7 @@ jobs:
         run: deploy/ci/check-workspaces.sh
       - name: Save prebuilt Console assets
         if: steps.console-dist.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ steps.console-dist.outputs.path }}
           key: ${{ steps.console-dist.outputs.key }}
@@ -193,7 +193,7 @@ jobs:
   console-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       - run: bun run --filter @haku/console test -- --pool=threads
@@ -207,7 +207,7 @@ jobs:
     env:
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
       - name: Check prebuilt Console assets cache
         id: console-dist
@@ -260,7 +260,7 @@ jobs:
     if: needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/build-smoke-images
 
   compose:
@@ -279,7 +279,7 @@ jobs:
           - scenario: 04-dkim-relay
             mode: compose-dkim
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check that the matrix is the discovered scenario list
         env:
           SCENARIO: ${{ matrix.scenario }}
@@ -322,7 +322,7 @@ jobs:
         # `setup` goes through setup in the browser. Playwright divides every other spec over the rest.
         shard: [setup, 1/3, 2/3, 3/3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
       - name: Restore prebuilt CI binary pack
         uses: ./.github/actions/restore-ci-bins
@@ -338,7 +338,7 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore Playwright Chromium cache
         id: playwright-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright.outputs.key }}
@@ -351,7 +351,7 @@ jobs:
         run: bun run --cwd apps/console playwright install --only-shell chromium
       - name: Save Playwright Chromium cache
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright.outputs.key }}
@@ -368,14 +368,14 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
       - name: Restore prebuilt CI binary pack
         uses: ./.github/actions/restore-ci-bins
         with:
           artifact: ${{ needs.build.outputs.artifact }}
       - name: Cache jmap-test-suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/jmap-test-suite
           key: jmap-test-suite-${{ hashFiles('deploy/docker/jmap-test-suite.commit') }}
@@ -400,7 +400,7 @@ jobs:
     env:
       HAKU_REGISTRY_URL: postgres://postgres@127.0.0.1:5432/postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-bun
       - name: Restore prebuilt CI binary pack
         uses: ./.github/actions/restore-ci-bins
