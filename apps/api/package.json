@@ -32,6 +32,6 @@
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "typescript": "^6.0.0"
+    "typescript": "^7.1.2"
   }
 }
